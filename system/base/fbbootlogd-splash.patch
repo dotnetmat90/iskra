@@ -130,7 +130,7 @@ index 8c1bc9a1..abba9ff3 100644
              display_map: None,
              text_screen: TextScreen::new(None, config),
              shift: false,
-+            splash: Some(Instant::now()),
++            splash: (!cfg!(target_arch = "aarch64")).then(Instant::now), // ponytail: off on ARM64, see ROADMAP (its redraws starve logd on one vCPU)
 +            log: Vec::new(),
          }
      }

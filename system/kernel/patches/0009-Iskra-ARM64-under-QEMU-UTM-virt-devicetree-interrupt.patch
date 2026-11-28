@@ -1,0 +1,359 @@
+From d51e0b27f9566e50fb830cd22aac65a8e8ee8e14 Mon Sep 17 00:00:00 2001
+From: iskra <iskra@localhost>
+Date: Sat, 28 Nov 2026 12:26:16 +0100
+Subject: [PATCH] Iskra: ARM64 under QEMU/UTM virt (devicetree interrupts, GIC,
+ shared INTx)
+
+Fixes that let Iskra boot on QEMU/UTM `virt` machines (acpi=off, devicetree):
+
+- dtb get_interrupt: a node without `interrupt-parent` inherits it from an
+  ancestor (devicetree spec 2.4.1); the fdt crate took its devicetree parent
+  and panicked, so the timer and the serial port never got interrupts.
+- GIC enable/disable wrote back what it read from ISENABLER/ICENABLER (write
+  1 to set/clear), so disabling one interrupt disabled every enabled one in
+  the same 32-interrupt register.
+- IRQ reservation: chips mark every mapped interrupt `used`, which the irq
+  scheme read as "taken", so every devicetree IRQ open failed with EEXIST.
+  Reservations are now a holder count, so PCI INTx lines can be shared.
+- Interrupts serviced in userspace are masked and EOId at once (as on x86);
+  the driver ACK unmasks them, once every active holder of a shared line has
+  ACKed. Deferring the EOI blocked all interrupts, the timer included.
+---
+ src/arch/aarch64/device/generic_timer.rs      |  2 +-
+ src/arch/aarch64/device/irqchip/gic.rs        | 12 +++---
+ .../aarch64/device/irqchip/irq_bcm2835.rs     |  4 +-
+ src/arch/aarch64/device/serial.rs             |  2 +-
+ src/arch/riscv64/device/serial.rs             |  2 +-
+ src/dtb/irqchip.rs                            | 24 +++++++++--
+ src/dtb/mod.rs                                | 35 +++++++++++++++-
+ src/scheme/irq.rs                             | 41 +++++++++++++++++--
+ 8 files changed, 102 insertions(+), 20 deletions(-)
+
+diff --git a/src/arch/aarch64/device/generic_timer.rs b/src/arch/aarch64/device/generic_timer.rs
+index 4eeec257..393e8b50 100644
+--- a/src/arch/aarch64/device/generic_timer.rs
++++ b/src/arch/aarch64/device/generic_timer.rs
+@@ -51,7 +51,7 @@ pub unsafe fn init(fdt: &Fdt<'_>) {
+         return;
+     };
+     let irq_index = if use_virtual { 2 } else { 1 };
+-    let Some(irq) = get_interrupt(&node, irq_index) else {
++    let Some(irq) = get_interrupt(fdt, &node, irq_index) else {
+         error!("architected timer is missing interrupt index {}", irq_index);
+         return;
+     };
+diff --git a/src/arch/aarch64/device/irqchip/gic.rs b/src/arch/aarch64/device/irqchip/gic.rs
+index a89befc1..d7b318a0 100644
+--- a/src/arch/aarch64/device/irqchip/gic.rs
++++ b/src/arch/aarch64/device/irqchip/gic.rs
+@@ -358,21 +358,21 @@ impl GicDistIf {
+ 
+     pub unsafe fn irq_enable(&mut self, irq: u32) {
+         unsafe {
++            // Iskra: ISENABLER/ICENABLER are write-1-to-set/clear; reading returns every enabled
++            // interrupt, so read-modify-write enabled (or, for ICENABLER, disabled) all of them.
+             let offset = GICD_ISENABLER + (4 * (irq / 32));
+             let shift = 1 << (irq % 32);
+-            let mut val = self.read(offset);
+-            val |= shift;
+-            self.write(offset, val);
++            self.write(offset, shift);
+         }
+     }
+ 
+     pub unsafe fn irq_disable(&mut self, irq: u32) {
+         unsafe {
++            // Iskra: ISENABLER/ICENABLER are write-1-to-set/clear; reading returns every enabled
++            // interrupt, so read-modify-write enabled (or, for ICENABLER, disabled) all of them.
+             let offset = GICD_ICENABLER + (4 * (irq / 32));
+             let shift = 1 << (irq % 32);
+-            let mut val = self.read(offset);
+-            val |= shift;
+-            self.write(offset, val);
++            self.write(offset, shift);
+         }
+     }
+ 
+diff --git a/src/arch/aarch64/device/irqchip/irq_bcm2835.rs b/src/arch/aarch64/device/irqchip/irq_bcm2835.rs
+index ed9a9b2e..6e975882 100644
+--- a/src/arch/aarch64/device/irqchip/irq_bcm2835.rs
++++ b/src/arch/aarch64/device/irqchip/irq_bcm2835.rs
+@@ -74,7 +74,7 @@ impl Bcm2835ArmInterruptController {
+             return Err(Error::new(EINVAL));
+         }
+     }
+-    unsafe fn parse_inner(fdt: &Fdt, node: &FdtNode) -> Result<(usize, usize, Option<usize>)> {
++    unsafe fn parse_inner<'a>(fdt: &Fdt<'a>, node: &FdtNode<'a>) -> Result<(usize, usize, Option<usize>)> {
+         unsafe {
+             //assert address_cells == 0x1, size_cells == 0x1
+             let mem = node
+@@ -90,7 +90,7 @@ impl Bcm2835ArmInterruptController {
+ 
+             if let Some(interrupt_parent) = node.raw_property("interrupt-parent") {
+                 let phandle = PHandle::new(interrupt_parent.as_value::<u32>().unwrap());
+-                let irq = get_interrupt(node, 0).unwrap();
++                let irq = get_interrupt(fdt, node, 0).unwrap();
+                 let ic_idx = IRQ_CHIP.phandle_to_ic_idx(phandle).unwrap();
+                 //PHYS_NONSECURE_PPI only
+                 let virq = IRQ_CHIP.irq_chip_list.chips[ic_idx]
+diff --git a/src/arch/aarch64/device/serial.rs b/src/arch/aarch64/device/serial.rs
+index 122c5411..dfcc4a94 100644
+--- a/src/arch/aarch64/device/serial.rs
++++ b/src/arch/aarch64/device/serial.rs
+@@ -32,7 +32,7 @@ pub unsafe fn init(fdt: &Fdt<'_>) {
+             error!("diagnostic serial port not found in devicetree");
+             return;
+         };
+-        let Some(irq) = get_interrupt(&node, 0) else {
++        let Some(irq) = get_interrupt(fdt, &node, 0) else {
+             error!("diagnostic serial port interrupt not found");
+             return;
+         };
+diff --git a/src/arch/riscv64/device/serial.rs b/src/arch/riscv64/device/serial.rs
+index f0981529..a71c0ab9 100644
+--- a/src/arch/riscv64/device/serial.rs
++++ b/src/arch/riscv64/device/serial.rs
+@@ -29,7 +29,7 @@ impl InterruptHandler for Com1Irq {
+ pub unsafe fn init(fdt: &Fdt) -> Option<()> {
+     unsafe {
+         if let Some(node) = fdt.all_compatible(&["ns16550a", "snps,dw-apb-uart"]).next() {
+-            let intr = get_interrupt(&node, 0).unwrap();
++            let intr = get_interrupt(fdt, &node, 0).unwrap();
+             let interrupt_parent = interrupt_parent(fdt, node)?;
+             let phandle = interrupt_parent.property::<PHandle>()?;
+             let ic_idx = IRQ_CHIP.phandle_to_ic_idx(phandle)?;
+diff --git a/src/dtb/irqchip.rs b/src/dtb/irqchip.rs
+index b320d1f6..4c0c0e1a 100644
+--- a/src/dtb/irqchip.rs
++++ b/src/dtb/irqchip.rs
+@@ -82,6 +82,11 @@ pub struct IrqDescItem {
+     pub child_ic_idx: Option<usize>, //ic idx in irq chip list
+     pub ic_irq: u32,                 //hwirq in ic
+     pub used: bool,
++    /// Iskra: number of /scheme/irq handles holding this interrupt. Separate from `used`, which
++    /// irq chips set for every interrupt they map (so is_reserved() refused every devicetree IRQ
++    /// open with EEXIST). A count, not a flag: PCI INTx lines are shared between devices (QEMU
++    /// virt has four for all slots), and the line stays enabled while any holder remains.
++    pub holders: u8,
+ }
+ 
+ pub struct IrqDesc {
+@@ -325,6 +330,12 @@ impl IrqChipCore {
+                     if let Some(ic_idx) = desc.basic.child_ic_idx {
+                         self.irq_chip_list.chips[ic_idx].ic.irq_handler(virq, token);
+                     } else {
++                        // Iskra: handled in userspace. Mask the line and end the interrupt now (as
++                        // x86 does); acknowledge() unmasks it once the driver has serviced it.
++                        // Deferring the EOI to the driver kept the CPU priority raised and blocked
++                        // every other interrupt, the scheduler timer included, until then.
++                        self.irq_disable(virq);
++                        self.irq_eoi(virq);
+                         irq_trigger(virq as u8, token);
+                     }
+                 }
+@@ -364,7 +375,7 @@ impl IrqChipCore {
+ 
+ pub unsafe fn acknowledge(irq: usize) {
+     unsafe {
+-        IRQ_CHIP.irq_eoi(irq as u32);
++        IRQ_CHIP.irq_enable(irq as u32);
+     }
+ }
+ 
+@@ -376,6 +387,7 @@ const INIT_IRQ_DESC: IrqDesc = IrqDesc {
+         ic_irq: 0,
+         child_ic_idx: None,
+         used: false,
++        holders: 0,
+     },
+     handler: INIT_HANDLER,
+ };
+@@ -409,17 +421,21 @@ pub fn register_irq(virq: u32, handler: Box<dyn InterruptHandler>) {
+ 
+ #[inline]
+ pub fn is_reserved(_cpu_id: LogicalCpuId, index: u8) -> bool {
+-    unsafe { IRQ_CHIP.irq_desc[index as usize].basic.used }
++    unsafe { IRQ_CHIP.irq_desc[index as usize].basic.holders > 0 }
+ }
+ 
+ #[inline]
+ pub fn set_reserved(_cpu_id: LogicalCpuId, index: u8, reserved: bool) {
+     unsafe {
+-        IRQ_CHIP.irq_desc[index as usize].basic.used = reserved;
++        let desc = &mut IRQ_CHIP.irq_desc[index as usize].basic;
+         if reserved {
++            desc.holders = desc.holders.saturating_add(1);
+             IRQ_CHIP.irq_enable(index as u32);
+         } else {
+-            IRQ_CHIP.irq_disable(index as u32);
++            desc.holders = desc.holders.saturating_sub(1);
++            if desc.holders == 0 {
++                IRQ_CHIP.irq_disable(index as u32);
++            }
+         }
+     }
+ }
+diff --git a/src/dtb/mod.rs b/src/dtb/mod.rs
+index 8c3e79f2..28c97ed5 100644
+--- a/src/dtb/mod.rs
++++ b/src/dtb/mod.rs
+@@ -594,7 +594,40 @@ pub fn interrupt_parent<'a>(fdt: &Fdt<'a>, node: FdtNode<'a>) -> Option<FdtNode<
+ }
+ 
+ #[cfg(dtb)]
+-pub fn get_interrupt(node: &FdtNode, idx: usize) -> Option<IrqCell> {
++fn find_by_phandle<'a>(node: FdtNode<'a>, phandle: u32) -> Option<FdtNode<'a>> {
++    let own = node.raw_property("phandle").and_then(|p| p.as_value::<u32>().ok());
++    if own == Some(phandle) {
++        return Some(node);
++    }
++    node.children().iter().find_map(|child| find_by_phandle(child, phandle))
++}
++
++#[cfg(dtb)]
++pub fn get_interrupt<'a>(fdt: &Fdt<'a>, node: &FdtNode<'a>, idx: usize) -> Option<IrqCell> {
++    // Iskra: a node without its own `interrupt-parent` inherits it from an ancestor (devicetree
++    // spec 2.4.1). The fdt crate instead takes the node's devicetree parent as its interrupt
++    // parent, which has no `#interrupt-cells` on QEMU's virt machine (`interrupt-parent` is only
++    // on /), and panics. So decode plain `interrupts` here with interrupt_parent(), which walks up.
++    if node.raw_property("interrupts-extended").is_none() {
++        let phandle = node
++            .raw_property("interrupt-parent")
++            .or_else(|| fdt.find_node("/soc").and_then(|n| n.raw_property("interrupt-parent")))
++            .or_else(|| fdt.find_node("/").and_then(|n| n.raw_property("interrupt-parent")))?
++            .as_value::<u32>()
++            .ok()?;
++        let parent = find_by_phandle(fdt.find_node("/")?, phandle)?;
++        let cells = parent.raw_property("#interrupt-cells")?.as_value::<u32>().ok()? as usize;
++        let raw = node.raw_property("interrupts")?.value;
++        let spec = raw.chunks_exact(4 * cells.max(1)).nth(idx)?;
++        let v: alloc::vec::Vec<u32> =
++            spec.chunks_exact(4).map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect();
++        return match v.as_slice() {
++            [a] => Some(IrqCell::L1(*a)),
++            [a, b] => Some(IrqCell::L2(*a, *b)),
++            [a, b, c] => Some(IrqCell::L3(*a, *b, *c)),
++            _ => None,
++        };
++    }
+     let interrupts = node.property::<Interrupts>()?;
+     match interrupts {
+         Interrupts::Legacy(interrupts) => interrupts
+diff --git a/src/scheme/irq.rs b/src/scheme/irq.rs
+index daedb374..2fdffd42 100644
+--- a/src/scheme/irq.rs
++++ b/src/scheme/irq.rs
+@@ -83,6 +83,10 @@ enum Handle {
+         ack: AtomicUsize,
+         irq: u8,
+         reservation: Option<IrqReservation>,
++        /// Iskra: the holder services this line (subscribed for events or read a count). Only
++        /// such holders must ACK before a shared line is unmasked; a handle merely kept open
++        /// (e.g. virtio-core's handle used for cloning) would otherwise keep it masked forever.
++        active: core::sync::atomic::AtomicBool,
+     },
+     Avail(LogicalCpuId),
+     TopLevel,
+@@ -97,6 +101,14 @@ struct IrqReservation {
+ }
+ 
+ impl Handle {
++    fn mark_active(&self) {
++        if let Self::Irq { active, .. } = self {
++            active.store(true, Ordering::SeqCst);
++        }
++    }
++    fn is_active(&self) -> bool {
++        matches!(self, Self::Irq { active, .. } if active.load(Ordering::SeqCst))
++    }
+     fn as_irq_handle(&self) -> Option<(&AtomicUsize, u8)> {
+         match self {
+             &Self::Irq { ref ack, irq, .. } => Some((ack, irq)),
+@@ -154,6 +166,7 @@ impl IrqScheme {
+                         ack: AtomicUsize::new(0),
+                         irq: irq_number,
+                         reservation: None,
++                        active: core::sync::atomic::AtomicBool::new(false),
+                     },
+                     InternalFlags::empty(),
+                 )
+@@ -181,6 +194,7 @@ impl IrqScheme {
+                         ack: AtomicUsize::new(0),
+                         irq: irq_number,
+                         reservation,
++                        active: core::sync::atomic::AtomicBool::new(false),
+                     },
+                     InternalFlags::empty(),
+                 )
+@@ -218,9 +232,7 @@ impl IrqScheme {
+                 debug!("open_phandle_irq  virq={}", irq_number);
+                 let reservation = if flags & O_STAT == 0 {
+                     let cpu_id = LogicalCpuId::BSP;
+-                    if is_reserved(cpu_id, irq_number) {
+-                        return Err(Error::new(EEXIST));
+-                    }
++                    // Iskra: devicetree interrupts may be shared (PCI INTx); set_reserved counts.
+                     set_reserved(cpu_id, irq_number, true);
+                     Some(IrqReservation {
+                         cpu_id,
+@@ -234,6 +246,7 @@ impl IrqScheme {
+                         ack: AtomicUsize::new(0),
+                         irq: irq_number,
+                         reservation,
++                        active: core::sync::atomic::AtomicBool::new(false),
+                     },
+                     InternalFlags::empty(),
+                 )
+@@ -350,6 +363,7 @@ impl crate::scheme::KernelScheme for IrqScheme {
+                         ack: AtomicUsize::new(0),
+                         irq: plain_irq_number,
+                         reservation: None,
++                        active: core::sync::atomic::AtomicBool::new(false),
+                     },
+                     InternalFlags::empty(),
+                 )
+@@ -449,6 +463,7 @@ impl crate::scheme::KernelScheme for IrqScheme {
+         let handles_guard = HANDLES.read(token.token());
+         let handle = handles_guard.get(id)?;
+         let (handle_ack, handle_irq) = handle.as_irq_handle().ok_or(Error::new(EBADF))?;
++        handle.mark_active();
+ 
+         let current = COUNTS.lock()[handle_irq as usize];
+         if flags.contains(EVENT_READ) && handle_ack.load(Ordering::SeqCst) != current {
+@@ -491,7 +506,8 @@ impl crate::scheme::KernelScheme for IrqScheme {
+         }
+         let ack = buffer.read_usize()?;
+ 
+-        match HANDLES.read(token.token()).get(file)? {
++        let handles = HANDLES.read(token.token());
++        match handles.get(file)? {
+             &Handle::Irq {
+                 irq: handle_irq,
+                 ack: ref handle_ack,
+@@ -503,6 +519,23 @@ impl crate::scheme::KernelScheme for IrqScheme {
+                     return Ok(0);
+                 }
+                 handle_ack.store(ack, Ordering::SeqCst);
++                handles.get(file)?.mark_active();
++                // Iskra: on devicetree platforms a line is masked while userspace services it and
++                // may be shared (PCI INTx). Unmask it only once every holder has seen the latest
++                // interrupt; otherwise one driver's ACK re-enables a line another device still
++                // asserts, and the interrupt storms before that device's driver can clear it.
++                #[cfg(dtb)]
++                {
++                    let all_acked = handles
++                        .iter()
++                        .filter(|(_, h)| h.is_active())
++                        .filter_map(|(_, h)| h.as_irq_handle())
++                        .filter(|&(_, irq)| irq == handle_irq)
++                        .all(|(a, _)| a.load(Ordering::SeqCst) == current);
++                    if !all_acked {
++                        return Ok(size_of::<usize>());
++                    }
++                }
+                 unsafe {
+                     acknowledge(handle_irq as usize);
+                 }
+-- 
+2.43.0
+

@@ -8,7 +8,7 @@ upstream code is listed here, with the reason.
 | File | Change | Why |
 |---|---|---|
 | `recipes/gui/orbdata/recipe.toml` | After copying upstream's data, copy `branding/share/` over `/usr/share/` if that folder exists | Iskra wallpaper, start-button icon and Orbital colours. Config `[[files]]` entries can only hold text, and a second package shipping the same paths would conflict. |
-| `recipes/core/base/recipe.toml` | `rev` pinned to 6cf80970 (the commit of the prebuilt package) and `patches = ["../../iskra/base/fbbootlogd-splash.patch"]` | Boot splash from the start of userspace (DESIGN.md); `config/iskra.toml` builds base from source. |
+| `recipes/core/base/recipe.toml` | `rev` pinned to 6cf80970 (the commit of the prebuilt package) and `patches = ["../../iskra/base/fbbootlogd-splash.patch", "../../iskra/base/legacy-intx.patch"]` | Boot splash from the start of userspace (DESIGN.md); `config/iskra.toml` builds base from source. |
 | `recipes/gui/orbital/recipe.toml` | `rev` pinned to 56620bba (the commit of the prebuilt package) and `patches = ["../../iskra/orbital/hide-pointer-at-start.patch"]` | No pointer during the boot splash; `config/iskra.toml` builds orbital from source. |
 
 ## Patches to Redox components (`system/`)
@@ -16,6 +16,10 @@ upstream code is listed here, with the reason.
 | Project | Change | Why |
 |---|---|---|
 | Redox kernel @ 8d5f7753 (`system/kernel/`, applied by `prepare.sh`) | `src/arch/x86_shared/svm.rs`: AMD SVM self-tests at boot and the `Vm` object; `src/scheme/sys/vmm.rs` + `sys/mod.rs`: `/scheme/sys/vmm` for userspace VMMs; interrupt injection, long mode, AMD-Vi IOMMU and PCI passthrough. Behind feature `iskra_svm_selftest` | Hypervisor (ROADMAP.md Phase 3). Built by `config/iskra-hv.toml`. |
+| `recipes/core/relibc/recipe.toml` | `rev` pinned to fa338783 (the commit of the prebuilt package) and `patches = ["../../iskra/relibc/thread-dtors-reentrant.patch"]` | Built from source on ARM64 (`config/iskra-arm64.toml`). |
+| Redox kernel patch 0009 (`system/kernel/patches/`) | `dtb/mod.rs`: interrupts decoded with the inherited `interrupt-parent`; `gic.rs`: write-1 ISENABLER/ICENABLER; `dtb/irqchip.rs`, `scheme/irq.rs`: holder-counted shared IRQs, userspace IRQs masked and EOId at once, unmasked when every active holder ACKed | ARM64 under QEMU/UTM `virt`. All upstreamable. |
+| Redox base @ 6cf80970 (`system/base/legacy-intx.patch`) | `pcid`: `InterruptVector::is_legacy`, `share_legacy`; `nvmed`: ACK legacy INTx (was `false /* FIXME */`); `virtio-core`: legacy INTx with ISR read when there is no MSI-X; `virtio-gpud`: does not hold the config IRQ on INTx | ARM64 has no MSI-X in Redox yet. Upstreamable. |
+| Redox relibc @ fa338783 (`system/relibc/thread-dtors-reentrant.patch`) | `src/cxa.rs`: thread destructors run with the list unborrowed, and registration never allocates while it is borrowed | "RefCell already borrowed" killed Orbital, rm and mkdir on ARM64. Upstreamable. |
 | Redox base @ 6cf80970 (`system/base/fbbootlogd-splash.patch`) | `console-draw`: `V2DisplayMap::draw_raw` for direct framebuffer drawing; `fbbootlogd`: draws Iskra's spark on black instead of the boot log, keeps the log in memory and shows it on Esc; the animation stops after 60 s | Iskra boot splash. Upstream's fbbootlogd already suggests a quiet-mode splash; a configurable version could go upstream. |
 | Orbital @ 56620bba (`system/orbital/hide-pointer-at-start.patch`) | Starts with no pointer; a window hiding or showing the pointer takes effect at once when the pointer is over it (upstream waits for the next mouse event) | Clean boot splash and greeter fade-in. The second part is an upstream bug fix worth sending. |
 

@@ -1,0 +1,49 @@
+diff --git a/src/cxa.rs b/src/cxa.rs
+index c1d77247..8430da4c 100644
+--- a/src/cxa.rs
++++ b/src/cxa.rs
+@@ -81,14 +81,40 @@ pub unsafe extern "C" fn __cxa_thread_atexit_impl(
+     dso: *mut c_void,
+ ) {
+     let entry = CxaThreadAtExitFunc { func, obj, dso };
+-    DTORS.borrow_mut().push(entry);
++    // Iskra: never allocate while DTORS is borrowed. Growing the Vec calls the allocator, which
++    // may register its own thread destructor on first use and re-enter here ("RefCell already
++    // borrowed"). Grow outside the borrow, then push into spare capacity.
++    loop {
++        let (full, cap) = {
++            let dtors = DTORS.borrow();
++            (dtors.len() == dtors.capacity(), dtors.capacity())
++        };
++        if !full {
++            DTORS.borrow_mut().push(entry);
++            return;
++        }
++        let mut bigger: Vec<CxaThreadAtExitFunc> = Vec::with_capacity(cap * 2 + 4);
++        {
++            let mut dtors = DTORS.borrow_mut();
++            if dtors.len() + 1 <= bigger.capacity() && dtors.len() == dtors.capacity() {
++                bigger.extend(dtors.drain(..)); // fits: no allocation
++                core::mem::swap(&mut *dtors, &mut bigger);
++            }
++        }
++        drop(bigger); // the old (now empty) buffer, freed outside the borrow
++    }
+ }
+ 
+ // called internally
+ pub unsafe fn __cxa_thread_finalize() {
+-    let mut dtors = DTORS.borrow_mut();
+-    while let Some(entry) = dtors.pop() {
+-        (entry.func)(entry.obj);
++    // Iskra: release the borrow before each destructor runs. A destructor may register another
++    // one (Rust std does), which borrowed DTORS again and panicked "RefCell already borrowed".
++    loop {
++        let entry = DTORS.borrow_mut().pop();
++        match entry {
++            Some(entry) => (entry.func)(entry.obj),
++            None => break,
++        }
+     }
+ }
+ 

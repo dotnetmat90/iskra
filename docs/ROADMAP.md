@@ -27,7 +27,8 @@ end-to-end tests on both (x86 on KVM/Proxmox and PCs, ARM on Apple silicon under
   font, wallpaper and theme.
 - **Boot splash** (2026-11-28): spark from the start of userspace (patched `fbbootlogd`), pointer
   hidden (patched Orbital), greeter fade-in.
-- **ARM64 image builds** (`iskra-arm64.toml`); does not boot under UTM yet.
+- **ARM64 boots under UTM** on Apple silicon (2026-11-28): Apple's hypervisor, to the Iskra greeter;
+  see docs/UTM.md. Kernel patch 0009, base `legacy-intx.patch`, relibc `thread-dtors-reentrant.patch`.
 - **Design** for the whole desktop as HTML pages (`design/`).
 
 ## M0 · New repository (now)
@@ -43,11 +44,12 @@ end-to-end tests on both (x86 on KVM/Proxmox and PCs, ARM on Apple silicon under
 ## M1 · Hypervisor (continuing; steps 1–8 done)
 
 The hypervisor comes first: it is the most advanced part of Iskra, and the developer wizard (M6)
-and Linux apps build on it. First, in progress: **ARM64 booting under UTM** on Apple silicon, by fixing
-three aarch64 kernel bugs (device-tree interrupt-parent inheritance in the generic timer setup, the GIC
-marking every IRQ as used, device IRQs left un-EOI'd until the driver acked); these become kernel
-patches 0009+. The UTM VM needs `acpi=off` and an NVMe disk (virtio needs MSI-X, not yet on aarch64);
-`config/iskra-arm64.toml` builds the kernel from local source. Then, in order: virtio block and network devices, several vCPUs and a
+and Linux apps build on it. Done first: **ARM64 boots under UTM** on Apple silicon (docs/UTM.md):
+kernel patch 0009 (devicetree interrupt-parent inheritance, GIC enable/disable writing back every
+enabled IRQ, IRQ reservations as shared holder counts, userspace IRQs masked and EOId at once),
+legacy INTx for nvmed and virtio (no MSI-X on aarch64 yet), and a relibc thread-destructor fix.
+Open for ARM64: MSI/MSI-X on the GIC (v2m/ITS), the boot splash (off on ARM64: its redraws starve
+logd on one vCPU), and more than one vCPU (device interrupts were lost with 4). Then, in order: virtio block and network devices, several vCPUs and a
 local APIC, MSI/MSI-X for passthrough, a run on real AMD hardware and under nested KVM on Proxmox,
 then shared folders (virtio-fs or 9p) for the developer VM. The history so far, as written by the
 hypervisor work:

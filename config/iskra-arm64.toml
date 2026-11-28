@@ -8,3 +8,11 @@ include = ["iskra-base.toml"]
 
 [general]
 filesystem_size = 1536
+
+[packages]
+# Iskra kernel from local source (system/kernel: prepare.sh puts it at recipes/core/kernel/source);
+# patch 0009 has the ARM64 fixes for QEMU/UTM virt machines (devicetree interrupts, GIC, shared INTx).
+kernel = "local"
+# relibc from source, pinned, plus system/relibc/thread-dtors-reentrant.patch: the prebuilt one panics
+# in thread-exit destructors, which killed Orbital, rm and mkdir on ARM64.
+relibc = "source"
