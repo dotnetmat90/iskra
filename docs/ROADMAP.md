@@ -45,7 +45,8 @@ end-to-end tests on both (x86 on KVM/Proxmox and PCs, ARM on Apple silicon under
 
 The hypervisor comes first: it is the most advanced part of Iskra, and the developer wizard (M6)
 and Linux apps build on it. Done first: **ARM64 boots under UTM** on Apple silicon (docs/UTM.md):
-kernel patch 0009 (devicetree interrupt-parent inheritance, GIC enable/disable writing back every
+redoxfs (disk waits after 20 s of uptime failed: the login loop, also on x86), kernel patch 0009
+(devicetree interrupt-parent inheritance, GIC enable/disable writing back every
 enabled IRQ, IRQ reservations as shared holder counts, userspace IRQs masked and EOId at once),
 legacy INTx for nvmed and virtio (no MSI-X on aarch64 yet), and a relibc thread-destructor fix.
 Open for ARM64: MSI/MSI-X on the GIC (v2m/ITS), the boot splash (off on ARM64: its redraws starve

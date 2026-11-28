@@ -31,7 +31,8 @@ New VM, Virtualize, Other/Linux (or `make new virtual machine` from AppleScript)
 | QEMU arguments | `-machine acpi=off` | Redox routes PCI interrupts from the devicetree, not ACPI |
 | Serial | pseudo-TTY | boot log; `/dev/ttysN` on the Mac |
 
-Iskra boots to the greeter in under a minute. Log in as `user` (empty password).
+Iskra boots to the greeter in under a minute. Log in as `user` (empty password, press Enter):
+the desktop with the floating panel opens.
 
 ## Same thing in QEMU (Linux host, for debugging)
 

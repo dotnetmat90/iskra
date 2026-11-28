@@ -1,0 +1,45 @@
+diff --git a/src/disk/ring.rs b/src/disk/ring.rs
+index 5a64cdf..45ae7b7 100644
+--- a/src/disk/ring.rs
++++ b/src/disk/ring.rs
+@@ -19,10 +19,18 @@ use crate::{BLOCK_SIZE, DiskFile};
+ 
+ const POOL_SIZE: u32 = 4 * 1024 * 1024; // 4 MiB pool
+ 
+-const READ_DEADLINE: Option<TimeSpec> = Some(TimeSpec {
+-    tv_sec: 20,
+-    tv_nsec: 0,
+-});
++/// Iskra: how long a disk request may take. The ring's futex wait takes an absolute
++/// CLOCK_MONOTONIC deadline (the kernel stores it as the wake time), so this is added to "now";
++/// passed as is, every wait after 20 s of uptime timed out at once and reads failed with EIO.
++const READ_TIMEOUT_SECS: i64 = 20;
++
++fn read_deadline() -> Option<TimeSpec> {
++    let now = libredox::call::clock_gettime(flag::CLOCK_MONOTONIC).ok()?;
++    Some(TimeSpec {
++        tv_sec: now.tv_sec as i64 + READ_TIMEOUT_SECS,
++        tv_nsec: now.tv_nsec as i32,
++    })
++}
+ 
+ type BufferPool = redox_buffer_pool::BufferPool<'static, u32, NoHandle, ()>;
+ type BufferSlice<'pool> = redox_buffer_pool::BufferSlice<'pool, u32, NoHandle, ()>;
+@@ -243,7 +251,7 @@ impl DiskRing {
+                         if !notified {
+                             notify_on_tail(&mut notified, &mut self.sq);
+                         }
+-                        match self.cq.pop(READ_DEADLINE.as_ref()) {
++                        match self.cq.pop(read_deadline().as_ref()) {
+                             Ok(cqe) => process_cqe(cqe, &mut pending),
+                             Err(RingPopError::Empty) => {
+                                 log::error!("ring pop timed out");
+@@ -265,7 +273,7 @@ impl DiskRing {
+         }
+ 
+         while !pending.is_empty() {
+-            match self.cq.pop(READ_DEADLINE.as_ref()) {
++            match self.cq.pop(read_deadline().as_ref()) {
+                 Ok(cqe) => process_cqe(cqe, &mut pending),
+                 Err(RingPopError::Empty) => {
+                     log::error!("ring pop timed out");

@@ -1,0 +1,15 @@
+[package]
+description = "Official filesystem of the Redox project"
+
+[source]
+git = "https://gitlab.redox-os.org/redox-os/redoxfs.git"
+# Iskra: pinned to the commit of the prebuilt package, plus a fix for the read deadline.
+rev = "43f04bef2600c0c17a5b958d95868cd5eb2a168f"
+patches = ["../../iskra/redoxfs/ring-deadline-absolute.patch"]
+
+[build]
+template = "custom"
+script = """
+# Must be statically linked
+cookbook_cargo
+"""

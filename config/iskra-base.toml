@@ -5,6 +5,10 @@
 include = ["desktop.toml"]
 
 [packages]
+# redoxfs from source, pinned, plus system/redoxfs/ring-deadline-absolute.patch: the prebuilt
+# one turned every disk wait after 20 s of uptime into an EIO, so logins failed and the greeter
+# came back (on x86 and ARM64).
+redoxfs = "source"
 # Built locally so it picks up branding/share (see recipes/gui/orbdata/recipe.toml).
 orbdata = "source"
 # Iskra's own tools: `ai` (ask any AI provider from the terminal). Local recipe, always built here.
