@@ -1,0 +1,18 @@
+diff --git a/drivers/net/virtio-netd/src/scheme.rs b/drivers/net/virtio-netd/src/scheme.rs
+index 73acf46f..74653f6f 100644
+--- a/drivers/net/virtio-netd/src/scheme.rs
++++ b/drivers/net/virtio-netd/src/scheme.rs
+@@ -57,6 +57,13 @@ impl VirtioNet {
+         let buffer = used.buffers[0].owner::<Dma<[u8]>>().unwrap();
+         // TODO: Check the header.
+         let _header = unsafe { &*(buffer.as_ptr() as *const VirtHeader) };
++        // Iskra: a frame larger than the caller's buffer (seen with UTM's shared network) used to
++        // panic on the slice below and take the network down; drop it instead.
++        if payload_size > target.len() || header_size + payload_size > buffer.len() {
++            log::warn!("virtio-net: dropping a {payload_size}-byte frame (buffer {})", target.len());
++            self.rx.post(used.buffers);
++            return 0;
++        }
+         let packet = &buffer[header_size..(header_size + payload_size)];
+ 
+         // Copy the packet into the buffer.

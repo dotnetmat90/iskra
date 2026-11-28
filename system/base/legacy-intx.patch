@@ -113,6 +113,20 @@ index 1556add0..ff67da7d 100644
  
      let mut time_handle = File::open(&format!("/scheme/time/{}", libredox::flag::CLOCK_MONOTONIC))
          .expect("failed to open time handle");
+diff --git a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+index da5f70b1..56b60fe8 100644
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs
+@@ -215,6 +215,9 @@ impl<const N: usize> IrqReactor<N> {
+             if !self.hci.received_irq() {
+                 // continue only when an IRQ to this device was received
+                 trace!("no interrupt pending");
++                // Iskra: ACK anyway. On a shared legacy INTx line the kernel keeps the line masked
++                // until every holder ACKs, so skipping it here silenced USB input for good.
++                let _ = self.irq_file.as_mut().unwrap().irq_handle().write(&buffer);
+                 continue 'trb_loop;
+             }
+ 
 diff --git a/drivers/virtio-core/src/probe.rs b/drivers/virtio-core/src/probe.rs
 index d0d29480..60f2d6ee 100644
 --- a/drivers/virtio-core/src/probe.rs

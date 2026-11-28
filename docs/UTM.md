@@ -21,18 +21,22 @@ New VM, Virtualize, Other/Linux (or `make new virtual machine` from AppleScript)
 |---|---|---|
 | Architecture / machine | ARM64, `virt` | |
 | Hypervisor | on (Apple HVF) | the point of ARM64 |
-| CPU cores | 1 | device interrupts were lost with 4 (open) |
+| CPU cores | 4 | works since the GIC enable/disable fix (kernel patch 0009) |
 | Memory | 4 GB | |
 | UEFI boot | on | |
 | Drive | NVMe, the qcow2 above | |
 | Display | `virtio-gpu-pci` | UTM's firmware gives no framebuffer for `ramfb` |
-| Input | USB 3.0 | USB tablet (absolute pointer) and keyboard |
+| Input | USB support **disabled** | UTM's USB 3.0 puts tablet and keyboard on an NEC xHCI; the QEMU arguments below add a `qemu-xhci` with them instead |
 | Network | `virtio-net-pci`, shared | |
-| QEMU arguments | `-machine acpi=off` | Redox routes PCI interrupts from the devicetree, not ACPI |
+| QEMU arguments | `-machine acpi=off -device qemu-xhci,id=ixhci -device usb-tablet,bus=ixhci.0 -device usb-kbd,bus=ixhci.0` | devicetree PCI interrupts (not ACPI); USB tablet and keyboard on a controller Redox drives |
 | Serial | pseudo-TTY | boot log; `/dev/ttysN` on the Mac |
 
 Iskra boots to the greeter in under a minute. Log in as `user` (empty password, press Enter):
-the desktop with the floating panel opens.
+the desktop with the floating panel opens. The USB keyboard attaches about 20 s into boot.
+
+Known problems (2026-11-28): clicks on the panel icons start nothing (Super+Space and Enter in the
+command bar do); `xhcid` polls every 2 ms (upstream disabled its interrupts), which costs CPU;
+pipes in the shell make the second program abort; the boot splash is off on ARM64.
 
 ## Same thing in QEMU (Linux host, for debugging)
 
