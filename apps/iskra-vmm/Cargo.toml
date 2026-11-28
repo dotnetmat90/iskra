@@ -1,0 +1,22 @@
+[package]
+name = "iskra-vmm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Minimal VMMs for Iskra's /scheme/sys/vmm"
+
+[[bin]]
+name = "iskra-vmm-hello"
+path = "src/main.rs"
+
+[[bin]]
+name = "iskra-vmm-timer"
+path = "src/bin/iskra-vmm-timer.rs"
+
+[[bin]]
+name = "iskra-vmm-long"
+path = "src/bin/iskra-vmm-long.rs"
+
+[[bin]]
+name = "iskra-vmm-linux"
+path = "src/bin/iskra-vmm-linux.rs"

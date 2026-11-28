@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Iskra build tool for a Linux host (x86_64 server or arm64 VM).
+# Usage: ./iskra check | setup | fetch | build | run | test | shots OUTDIR [steps...]
+#
+# Iskra keeps only its own files. `fetch` checks out upstream Redox's build system at the commit in
+# REDOX_REV into .redox/ (git-ignored); every build copies Iskra's files over it (see overlay below)
+# and builds there.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")" && pwd)
+REDOX=${ISKRA_REDOX_DIR:-$ROOT/.redox}
+REDOX_URL=https://gitlab.redox-os.org/redox-os/redox.git
+REDOX_REV=$(cat "$ROOT/REDOX_REV")
+
+# Target architecture: x86_64 (default) or aarch64 (fast on Apple silicon: UTM virtualizes it).
+ARCH=${ISKRA_ARCH:-x86_64}
+CONFIG=${ISKRA_CONFIG:-iskra}
+BUILD=build/$ARCH/$CONFIG
+# Text that must appear on the serial console for a boot to count as good.
+BOOT_MARKER=${ISKRA_BOOT_MARKER:-"login:"}
+BOOT_TIMEOUT=${ISKRA_BOOT_TIMEOUT:-600}
+
+fetch() {
+  [ -d "$REDOX/.git" ] || git clone -q "$REDOX_URL" "$REDOX"
+  if ! git -C "$REDOX" cat-file -e "$REDOX_REV^{commit}" 2>/dev/null; then
+    git -C "$REDOX" fetch -q origin
+  fi
+  git -C "$REDOX" checkout -q --force "$REDOX_REV"
+}
+
+# Iskra's files into the Redox tree:
+#   overlay/  -> .redox/            (replacements for upstream files; listed in docs/PATCHES.md)
+#   config/   -> .redox/config/
+#   branding/ -> .redox/branding/   (orbdata copies branding/share into /usr/share)
+#   recipes/N, system/N -> .redox/recipes/iskra/N/
+#   apps/N    -> .redox/recipes/iskra/N/crate/  (a Cargo crate; other apps are copied as they are)
+overlay() {
+  [ -d "$REDOX/.git" ] || fetch
+  cp -r "$ROOT/overlay/." "$REDOX/"
+  cp "$ROOT"/config/*.toml "$REDOX/config/"
+  rm -rf "$REDOX/branding" && cp -r "$ROOT/branding" "$REDOX/branding"
+  rm -rf "$REDOX/recipes/iskra"
+  for d in "$ROOT"/recipes/* "$ROOT"/system/*; do
+    mkdir -p "$REDOX/recipes/iskra/${d##*/}" && cp -r "$d/." "$REDOX/recipes/iskra/${d##*/}/"
+  done
+  for d in "$ROOT"/apps/*; do
+    t=$REDOX/recipes/iskra/${d##*/}
+    mkdir -p "$t"
+    if [ -f "$d/Cargo.toml" ]; then cp -r "$d" "$t/crate"; else cp -r "$d/." "$t/"; fi
+  done
+}
+
+# ponytail: run/test reuse upstream `make qemu` (UEFI firmware, KVM auto-detect, devices).
+# Extra flags ride in through the QEMU variable because upstream builds QEMUFLAGS itself.
+qemu() {
+  local extra=$1; shift
+  # ISKRA_QEMU_CPU picks the CPU model, e.g. EPYC to emulate AMD SVM for the hypervisor self-test.
+  make -C "$REDOX" qemu ARCH=$ARCH CONFIG_NAME=$CONFIG QEMU="qemu-system-$ARCH $extra" \
+    ${ISKRA_QEMU_CPU:+QEMU_CPU=$ISKRA_QEMU_CPU} "$@"
+}
+
+case "${1:-}" in
+check)
+  # Read-only: is this host suitable, and can it expose VT-x/SVM to Iskra (needed for the hv work)?
+  lscpu | grep -E 'Architecture|Vendor ID|Model name|Virtualization' || true
+  [ -e /dev/kvm ] && echo "KVM: present" || echo "KVM: MISSING (no acceleration; VPS without nested virt?)"
+  for m in kvm_intel kvm_amd; do
+    f=/sys/module/$m/parameters/nested
+    [ -r $f ] && echo "nested ($m): $(cat $f)"
+  done
+  df -h . | tail -1
+  ;;
+setup)
+  sudo apt-get update
+  sudo apt-get install -y git make curl podman fuse3 uidmap qemu-system-x86 qemu-utils ovmf
+  # Rootless podman needs sub-ID ranges; some images and VMs ship without them.
+  if ! grep -q "^$USER:" /etc/subuid; then
+    sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
+    podman system migrate
+  fi
+  ;;
+fetch)
+  fetch
+  git -C "$REDOX" log -1 --format='Redox build system at %h (%cs)'
+  ;;
+build)
+  overlay
+  cd "$REDOX"
+  printf 'ARCH?=%s\nCONFIG_NAME?=%s\nREPO_BINARY?=1\nPODMAN_BUILD?=1\nFSTOOLS_IN_PODMAN?=1\n' "$ARCH" "$CONFIG" > .config
+  # orbdata copies branding/share at build time; drop its old output, and the repo tag so make
+  # re-runs packaging (it otherwise only does that when the config file changes).
+  # The kernel too: iskra and iskra-hv share its target dir but build it differently.
+  rm -rf recipes/gui/orbdata/target recipes/core/kernel/target "$BUILD/repo.tag"
+  # CI=1 turns off the cookbook's full-screen progress view, which crashes without a terminal.
+  make all CI=1
+  ls -lh "$BUILD/harddrive.img"
+  ;;
+run)
+  # Desktop over VNC on localhost only. From your machine:
+  #   ssh -L 5900:127.0.0.1:5900 <server>   then open vnc://localhost:5900
+  qemu "-display vnc=127.0.0.1:0"
+  ;;
+test)
+  # Headless boot on a throwaway snapshot; pass when the boot marker shows on serial.
+  log=$REDOX/$BUILD/serial.log
+  rm -f "$log"
+  # Own process group, so the trap can stop make and the QEMU it starts together.
+  setsid bash -c "$(declare -f qemu); REDOX='$REDOX' ARCH=$ARCH CONFIG=$CONFIG; qemu -snapshot gpu=no qemu_serial_logfile='$log'" \
+    < /dev/null > /dev/null 2>&1 &
+  pid=$!
+  trap 'kill -- -$pid 2>/dev/null || true' EXIT
+  for _ in $(seq "$BOOT_TIMEOUT"); do
+    if grep -q "$BOOT_MARKER" "$log" 2>/dev/null; then
+      echo "PASS: '$BOOT_MARKER' seen on serial"
+      exit 0
+    fi
+    kill -0 $pid 2>/dev/null || { echo "FAIL: QEMU exited early"; tail -20 "$log" 2>/dev/null; exit 1; }
+    sleep 1
+  done
+  echo "FAIL: no '$BOOT_MARKER' within ${BOOT_TIMEOUT}s"
+  tail -20 "$log" 2>/dev/null
+  exit 1
+  ;;
+shots)
+  shift
+  ISKRA_REDOX_DIR=$REDOX python3 "$ROOT/tools/shots.py" "$@"
+  ;;
+*)
+  sed -n 2,3p "$0"
+  exit 2
+  ;;
+esac

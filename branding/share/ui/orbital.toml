@@ -1,0 +1,17 @@
+cursor = "/usr/share/ui/left_ptr.png"
+bottom_left_corner = "/usr/share/ui/bottom_left_corner.png"
+bottom_right_corner = "/usr/share/ui/bottom_right_corner.png"
+bottom_side = "/usr/share/ui/bottom_side.png"
+left_side = "/usr/share/ui/left_side.png"
+right_side = "/usr/share/ui/right_side.png"
+window_max = "/usr/share/ui/window_max.png"
+window_max_unfocused = "/usr/share/ui/window_max_unfocused.png"
+window_close = "/usr/share/ui/window_close.png"
+window_close_unfocused = "/usr/share/ui/window_close_unfocused.png"
+
+# Iskra palette (DESIGN.md): neutral dark glass, white text. Colours are 0xAARRGGBB.
+background_color = { data = 0xFF000000 }      # black, so the boot splash starts black
+bar_color = { data = 0xD9181B24 }             # title bar, unfocused window
+bar_highlight_color = { data = 0xE6262A36 }   # title bar, focused window
+text_color = { data = 0xFFA9ADB8 }            # title text, unfocused
+text_highlight_color = { data = 0xFFFFFFFF }  # title text, focused

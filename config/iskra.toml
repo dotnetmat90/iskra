@@ -1,0 +1,14 @@
+# Iskra image (x86_64): iskra-base.toml plus the browsers.
+# Iskra is an independent fork and is not affiliated with or endorsed by the Redox OS nonprofit.
+
+include = ["iskra-base.toml"]
+
+[general]
+# Filesystem size in MiB (desktop default is 650; the browsers need the rest)
+filesystem_size = 2048
+
+[packages]
+# Browsers beyond the desktop's NetSurf. Both are upstream work-in-progress recipes;
+# upstream marks firefox "compiled, need testing". No aarch64 builds, so not in iskra-arm64.
+firefox = {}
+webkitgtk3 = {}
