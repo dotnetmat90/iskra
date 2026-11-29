@@ -3,6 +3,7 @@
 //! The kernel file is driven by offsets: below 1 TiB is guest memory, [`REGS`] the vCPU registers,
 //! [`RUN`] runs the guest until its next exit, [`INJECT`] queues an external interrupt.
 
+pub mod apic;
 pub mod net;
 pub mod virtio;
 
@@ -18,6 +19,8 @@ pub const INJECT: u64 = REGS + 0x2000;
 pub const ASSIGN: u64 = REGS + 0x3000;
 pub const PORTS: u64 = REGS + 0x4000;
 pub const MMIO: u64 = REGS + 0x5000;
+pub const VMID: u64 = REGS + 0x6000;
+pub const KICK: u64 = REGS + 0x7000;
 pub const DEVCFG: u64 = REGS + 0x10000;
 
 // SVM exit codes (AMD APM vol. 2, appendix C); the kernel's Intel VT-x back end reports its exits
@@ -117,12 +120,25 @@ fn bytes_mut<T>(v: &mut T) -> &mut [u8] {
     unsafe { std::slice::from_raw_parts_mut((v as *mut T).cast(), size_of::<T>()) }
 }
 
-/// One VM with one vCPU. Dropping it destroys the VM.
+/// A VM handle: the VM's first vCPU, or (from `open_vcpu`) another vCPU of the same VM. Guest
+/// memory lives until the last handle is dropped.
 pub struct Vm(File);
 
 impl Vm {
     pub fn new() -> io::Result<Self> {
         Ok(Vm(OpenOptions::new().read(true).write(true).open("/scheme/sys/vmm")?))
+    }
+    /// Another vCPU of this VM (SMP): same guest memory, its own registers, in reset state.
+    /// Open these before any vCPU runs. Also usable as a handle for memory access only.
+    pub fn open_vcpu(&self) -> io::Result<Vm> {
+        let mut b = [0u8; 8];
+        self.0.read_exact_at(&mut b, VMID)?;
+        let id = u64::from_ne_bytes(b);
+        Ok(Vm(OpenOptions::new().read(true).write(true).open(format!("/scheme/sys/vmm/vcpu/{id}"))?))
+    }
+    /// Make this vCPU leave the guest soon if it is running (an IPI to its CPU); any thread.
+    pub fn kick(&self) {
+        let _ = self.0.write_all_at(&0usize.to_ne_bytes(), KICK);
     }
     pub fn write_mem(&self, gpa: u64, data: &[u8]) -> io::Result<()> {
         self.0.write_all_at(data, gpa)

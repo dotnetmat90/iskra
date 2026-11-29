@@ -31,8 +31,12 @@
 //! Virtio devices (virtio.rs, net.rs): network with a user-mode NAT at 00:02.0 (`--no-net` to
 //! leave it out), entropy at 00:03.0, and a disk image at 00:04.0 with `--disk FILE`.
 //!
-//! Usage: iskra-vmm-linux [--ram MIB] [--chromium] [--disk FILE] [--no-net] [--pass BB:DD.F]
-//!        [bzImage] [initramfs] [extra kernel arguments...]
+//! SMP: `--cpus N` (1-16; `--chromium` defaults to up to 4, one fewer than the host has) runs
+//! one thread per vCPU, each with an x2APIC (apic.rs), the others started by Linux with INIT/SIPI
+//! from the MP table. Devices and their interrupts stay with vCPU 0 (8259s, no IOAPIC).
+//!
+//! Usage: iskra-vmm-linux [--ram MIB] [--cpus N] [--chromium] [--disk FILE] [--no-net]
+//!        [--pass BB:DD.F] [bzImage] [initramfs] [extra kernel arguments...]
 
 use std::{
     arch::x86_64::{__cpuid_count, _rdtsc},
@@ -40,12 +44,17 @@ use std::{
     env,
     fs::{self, File},
     io::{self, Read, Write},
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
+        Arc, Condvar, Mutex,
+    },
     thread::{self, sleep},
     time::{Duration, Instant},
 };
 
 use iskra_vmm::{
+    apic::{self, Ipi, Lapic, Start},
     net::VirtioNet,
     virtio::{Block, Entropy, VirtioPci},
     EXIT_CPUID, EXIT_HLT, EXIT_INTR, EXIT_IO, EXIT_MSR, EXIT_NPF, EXIT_SHUTDOWN, EXIT_VMMCALL, EXIT_XSETBV,
@@ -72,6 +81,10 @@ const CMDLINE: &str = "console=tty0 console=ttyS0 earlyprintk=serial,ttyS0,11520
     i8042.nopnp mitigations=off nopti panic=-1";
 
 const PIT_HZ: f64 = 1_193_182.0;
+/// MP floating pointer and configuration table (SMP), in the BIOS area Linux scans.
+const MP_TABLE_AT: u32 = 0xF_0000;
+/// The host TSC rate (measured at start), for timer arithmetic.
+static TSC_KHZ: AtomicU64 = AtomicU64::new(0);
 
 fn main() -> io::Result<()> {
     let mut args: Vec<String> = env::args().collect();
@@ -88,6 +101,12 @@ fn main() -> io::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--ram") {
         let v = args.get(i + 1).and_then(|v| v.parse::<u64>().ok());
         ram_mib = Some(v.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--ram wants MiB"))?);
+        args.drain(i..i + 2);
+    }
+    let mut cpus_arg = None;
+    if let Some(i) = args.iter().position(|a| a == "--cpus") {
+        let v = args.get(i + 1).and_then(|v| v.parse::<u32>().ok()).filter(|n| (1..=16).contains(n));
+        cpus_arg = Some(v.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--cpus wants 1-16"))?);
         args.drain(i..i + 2);
     }
     let mut disk = None;
@@ -110,6 +129,10 @@ fn main() -> io::Result<()> {
         None => false,
     };
     let ram = ram_mib.unwrap_or(if chromium { 2048 } else { RAM_DEFAULT_MIB }) << 20;
+    // vCPUs: --cpus, else (Chromium) up to 4 but leave the host one CPU; plain Linux gets 1.
+    let host_cpus = host_cpu_count();
+    let ncpus = cpus_arg.unwrap_or(if chromium { host_cpus.saturating_sub(1).clamp(1, 4) } else { 1 });
+    let smp = ncpus > 1;
     if !(64 << 20..=FB_AT).contains(&ram) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "--ram: 64 MiB up to 3328 MiB"));
     }
@@ -121,6 +144,7 @@ fn main() -> io::Result<()> {
 
     // Linux's own quick TSC calibration fails under emulation; measure the rate and pass it on.
     let tsc_khz = measure_tsc_khz();
+    TSC_KHZ.store(tsc_khz, Ordering::Relaxed);
     let extra = format!("tsc_early_khz={tsc_khz} {extra}");
 
     let kernel = fs::read(kernel_path)?;
@@ -128,15 +152,25 @@ fn main() -> io::Result<()> {
     let vm = Vm::new()?;
     // PCI is on for the virtio devices (and a passed-through device): configuration mechanism #1,
     // INTx only (no MSI without a local APIC).
-    let cmdline = CMDLINE.replace("pci=off", "pci=conf1,nomsi");
+    let mut cmdline = CMDLINE.replace("pci=off", "pci=conf1,nomsi");
+    if smp {
+        // Local APICs (x2APIC through MSRs, apic.rs) and several CPUs from the MP table; still no
+        // IOAPIC (noapic): device interrupts stay on the 8259s and vCPU 0.
+        cmdline = cmdline.replace("nolapic ", "").replace("nosmp ", "");
+    }
     let entry = load_linux(&vm, ram, &kernel, &initrd, &format!("{cmdline} {extra}"))?;
+    if smp {
+        let (sig, _, _, features) = cpuid(1, 0, 0, 0, ncpus, true);
+        vm.write_mem(MP_TABLE_AT as u64, &apic::mp_table(MP_TABLE_AT, ncpus, sig, features))?;
+    }
     let device = pass.map(|bdf| Passthrough::new(&vm, bdf)).transpose()?;
     eprintln!(
-        "[iskra-vmm-linux] {} ({} KiB) + initramfs ({} KiB), {} MiB RAM, entry {entry:#x}",
+        "[iskra-vmm-linux] {} ({} KiB) + initramfs ({} KiB), {} MiB RAM, {ncpus} vCPU{}, entry {entry:#x}",
         kernel_path,
         kernel.len() / 1024,
         initrd.len() / 1024,
-        ram >> 20
+        ram >> 20,
+        if smp { "s" } else { "" }
     );
 
     let mut regs = Regs::long64(PAGE_TABLES_AT);
@@ -150,15 +184,20 @@ fn main() -> io::Result<()> {
     regs.gpr[6] = BOOT_PARAMS_AT; // rsi
     vm.set_regs(&regs)?;
 
-    // Frames are read from guest memory here, between runs (reading while the guest runs is not
-    // safe on Iskra's /scheme/sys/vmm), and handed to the window thread.
-    let (frame_tx, frames) = mpsc::sync_channel::<Vec<u8>>(1);
+    // The other vCPUs (opened before any runs), and one handle that never runs, for reading guest
+    // memory from other threads (the display) while vCPUs are in the guest.
+    let mut vcpus = vec![Arc::new(vm)];
+    for _ in 1..ncpus {
+        vcpus.push(Arc::new(vcpus[0].open_vcpu()?));
+    }
+    let mem = Arc::new(vcpus[0].open_vcpu()?);
+
     let (ui_tx, ui) = mpsc::channel::<Ui>();
     let title = if chromium { "Chromium" } else { "Linux VM" };
-    thread::spawn(move || display(frames, ui_tx, title));
-    let mut next_frame = Instant::now();
+    let fb_mem = mem.clone();
+    thread::spawn(move || display(fb_mem, ui_tx, title));
 
-    // Terminal input arrives on its own thread so the VM never blocks on it.
+    // Terminal input arrives on its own thread so no vCPU ever blocks on it.
     let (input_tx, input) = mpsc::channel::<u8>();
     thread::spawn(move || {
         let mut stdin = io::stdin().lock();
@@ -185,30 +224,196 @@ fn main() -> io::Result<()> {
             Err(e) => eprintln!("[iskra-vmm-linux] --disk {path}: {e}"),
         }
     }
-    let start = Instant::now();
-    let mut exits: u64 = 0;
-    loop {
-        m.take_input(&input);
-        while let Ok(event) = ui.try_recv() {
-            m.ps2.ui(event);
+    let shared = Arc::new(Shared {
+        machine: Mutex::new(m),
+        apics: (0..ncpus).map(|i| Mutex::new(Lapic::new(i, i == 0))).collect(),
+        wake: (0..ncpus).map(|_| Condvar::new()).collect(),
+        vcpus,
+        ncpus,
+        smp,
+        ram,
+        start: Instant::now(),
+        exits: AtomicU64::new(0),
+        stats: (0..ncpus).map(|_| [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]).collect(),
+    });
+
+    // Device and timer work every millisecond, off the vCPU threads: input, network, PIT, APIC
+    // timers; a vCPU with something new to take is woken (or kicked out of the guest).
+    let sh = shared.clone();
+    thread::spawn(move || ticker(sh, mem, input, ui));
+
+    for i in 1..ncpus as usize {
+        let sh = shared.clone();
+        thread::spawn(move || {
+            if let Err(e) = vcpu_loop(&sh, i) {
+                eprintln!("\n[iskra-vmm-linux] vCPU {i}: {e}");
+                std::process::exit(1);
+            }
+        });
+    }
+    vcpu_loop(&shared, 0)
+}
+
+/// What the vCPU threads, the ticker and the display share.
+struct Shared {
+    /// The emulated PC devices (8259s, PIT, UART, PS/2, PCI and virtio, passthrough).
+    machine: Mutex<Machine>,
+    /// One local APIC per vCPU, and a condition variable to wake its halted thread.
+    apics: Vec<Mutex<Lapic>>,
+    wake: Vec<Condvar>,
+    vcpus: Vec<Arc<Vm>>,
+    ncpus: u32,
+    smp: bool,
+    ram: u64,
+    start: Instant,
+    exits: AtomicU64,
+    /// Per vCPU, for ISKRA_VMM_DEBUG: exits, last exit code, halted (1) or not.
+    stats: Vec<[AtomicU64; 3]>,
+}
+
+impl Shared {
+    /// Tell vCPU `i` something is pending: wake its thread if halted, kick it if in the guest.
+    fn wake(&self, i: usize) {
+        if let Ok(mut a) = self.apics[i].lock() {
+            a.kicked = true;
         }
-        m.poll_device()?;
-        m.poll_virtio(&vm);
-        m.deliver(&vm)?;
-        if Instant::now() >= next_frame {
-            next_frame = Instant::now() + Duration::from_millis(40); // 25 frames a second
-            let mut frame = vec![0u8; FB_W * FB_H * 4];
-            if vm.read_mem(FB_AT, &mut frame).is_ok() {
-                let _ = frame_tx.try_send(frame); // drop the frame if the window is still drawing
+        self.wake[i].notify_one();
+        self.vcpus[i].kick();
+    }
+
+    /// Deliver an IPI from vCPU `from`.
+    fn send_ipi(&self, from: usize, ipi: &Ipi) {
+        for t in 0..self.ncpus as usize {
+            let hit = match ipi.shorthand {
+                1 => t == from,
+                2 => true,
+                3 => t != from,
+                _ => self.apics[t].lock().map_or(false, |a| a.matches(ipi.logical, ipi.dest)),
+            };
+            if !hit {
+                continue;
+            }
+            let notify = {
+                let mut a = self.apics[t].lock().unwrap();
+                match ipi.mode {
+                    0 | 1 => {
+                        a.raise(ipi.vector);
+                        true
+                    }
+                    5 | 6 => a.startup(ipi),
+                    _ => false, // NMI, SMI: not delivered (no NMI injection yet)
+                }
+            };
+            if notify && t != from {
+                self.wake(t);
+            }
+        }
+    }
+}
+
+/// The device and timer thread.
+fn ticker(sh: Arc<Shared>, mem: Arc<Vm>, input: Receiver<u8>, ui: Receiver<Ui>) {
+    let debug = env::var_os("ISKRA_VMM_DEBUG").is_some();
+    let mut next_report = Instant::now();
+    loop {
+        sleep(Duration::from_millis(1));
+        if debug && Instant::now() >= next_report {
+            next_report = Instant::now() + Duration::from_secs(5);
+            for i in 0..sh.ncpus as usize {
+                let st = &sh.stats[i];
+                let apic = sh.apics[i].lock().unwrap().summary();
+                eprintln!(
+                    "[vmm] vCPU {i}: {} exits, last {:#x}, {}, {apic}",
+                    st[0].load(Ordering::Relaxed),
+                    st[1].load(Ordering::Relaxed),
+                    if st[2].load(Ordering::Relaxed) == 1 { "halted" } else { "running" }
+                );
+            }
+            if let Ok(m) = sh.machine.try_lock() {
+                eprintln!("[vmm] pic isr {:#x}/{:#x} mask {:#x}/{:#x}", m.pic_isr, m.pic2_isr, m.pic_mask, m.pic2_mask);
+            } else {
+                eprintln!("[vmm] machine lock busy");
+            }
+        }
+        let pic_pending = {
+            let mut m = sh.machine.lock().unwrap();
+            m.take_input(&input);
+            while let Ok(event) = ui.try_recv() {
+                m.ps2.ui(event);
+            }
+            let _ = m.poll_device();
+            m.poll_virtio(&mem);
+            m.tick();
+            m.next_irq().is_some()
+        };
+        let now = unsafe { _rdtsc() };
+        for i in 0..sh.ncpus as usize {
+            let due = sh.apics[i].lock().unwrap().next_timer().is_some_and(|t| now >= t);
+            if due || (i == 0 && pic_pending) {
+                sh.wake(i);
+            }
+        }
+    }
+}
+
+/// Real-mode registers for an application processor started at page `vector` (SIPI).
+fn sipi_regs(vector: u8) -> Regs {
+    let mut r = Regs { rflags: 0x2, cr0: 0x10, ..Default::default() };
+    let data = Seg { selector: 0, attrib: 0x93, limit: 0xFFFF, base: 0 };
+    for i in [0, 2, 3, 4, 5] {
+        r.seg[i] = data;
+    }
+    r.seg[1] = Seg { selector: (vector as u16) << 8, attrib: 0x9B, limit: 0xFFFF, base: (vector as u64) << 12 };
+    r.seg[6] = Seg { limit: 0xFFFF, ..Default::default() };
+    r.seg[7] = Seg { attrib: 0x82, limit: 0xFFFF, ..Default::default() };
+    r.seg[8] = Seg { limit: 0xFFFF, ..Default::default() };
+    r.seg[9] = Seg { attrib: 0x8B, limit: 0xFFFF, ..Default::default() };
+    r
+}
+
+/// Run vCPU `i` until the guest powers off (vCPU 0) or forever (the others).
+fn vcpu_loop(sh: &Shared, i: usize) -> io::Result<()> {
+    let vm = &sh.vcpus[i];
+    if i > 0 {
+        // An application processor: wait for INIT and SIPI from the guest.
+        let vector = {
+            let mut a = sh.apics[i].lock().unwrap();
+            loop {
+                if let Start::Sipi(v) = a.start {
+                    a.start = Start::Running;
+                    break v;
+                }
+                a = sh.wake[i].wait(a).unwrap();
+            }
+        };
+        vm.set_regs(&sipi_regs(vector))?;
+    }
+    loop {
+        // Inject an interrupt if nothing is in flight: the APIC's (timer, IPIs) first, else on
+        // vCPU 0 the 8259s' (devices). Lock order: machine, then APIC.
+        {
+            let mut m = if i == 0 { Some(sh.machine.lock().unwrap()) } else { None };
+            let mut a = sh.apics[i].lock().unwrap();
+            a.check_timer(unsafe { _rdtsc() });
+            a.kicked = false;
+            let pic_busy = m.as_ref().is_some_and(|m| m.pic_isr != 0 || m.pic2_isr != 0);
+            if !a.in_service() && !pic_busy {
+                if let Some(v) = a.take_deliverable() {
+                    vm.inject(v)?;
+                } else if let Some(m) = m.as_mut() {
+                    m.deliver(vm)?;
+                }
             }
         }
         let exit = vm.run()?;
-        exits += 1;
+        sh.exits.fetch_add(1, Ordering::Relaxed);
+        sh.stats[i][0].fetch_add(1, Ordering::Relaxed);
+        sh.stats[i][1].store(exit.code, Ordering::Relaxed);
         match exit.code {
-            EXIT_IO => m.io(&vm, &exit)?,
+            EXIT_IO => sh.machine.lock().unwrap().io(vm, &exit)?,
             EXIT_CPUID => {
                 let mut r = vm.regs()?;
-                let (a, b, c, d) = cpuid(r.gpr[0] as u32, r.gpr[1] as u32, r.cr4);
+                let (a, b, c, d) = cpuid(r.gpr[0] as u32, r.gpr[1] as u32, r.cr4, i as u32, sh.ncpus, sh.smp);
                 r.gpr[0] = a as u64;
                 r.gpr[3] = b as u64;
                 r.gpr[1] = c as u64;
@@ -217,11 +422,20 @@ fn main() -> io::Result<()> {
                 vm.set_regs(&r)?;
             }
             EXIT_MSR => {
-                // MSRs the kernel does not keep in the VMCB: reads return 0, writes are ignored.
+                // The local APIC's MSRs (SMP); other MSRs the kernel does not keep: reads 0,
+                // writes ignored.
                 let mut r = vm.regs()?;
+                let msr = r.gpr[1] as u32;
                 if exit.info1 == 0 {
-                    r.gpr[0] = 0;
-                    r.gpr[2] = 0;
+                    let v = if sh.smp { sh.apics[i].lock().unwrap().read_msr(msr).unwrap_or(0) } else { 0 };
+                    r.gpr[0] = v & 0xFFFF_FFFF;
+                    r.gpr[2] = v >> 32;
+                } else if sh.smp {
+                    let value = (r.gpr[2] << 32) | (r.gpr[0] & 0xFFFF_FFFF);
+                    let ipi = sh.apics[i].lock().unwrap().write_msr(msr, value).flatten();
+                    if let Some(ipi) = ipi {
+                        sh.send_ipi(i, &ipi);
+                    }
                 }
                 r.rip += 2;
                 vm.set_regs(&r)?;
@@ -233,55 +447,56 @@ fn main() -> io::Result<()> {
                 r.rip += 3;
                 vm.set_regs(&r)?;
             }
-            EXIT_XSETBV => {
-                // XSAVE is hidden from the guest; skip the instruction if it tries anyway.
-                vm.set_rip(vm.regs()?.rip + 3)?;
-            }
+            EXIT_XSETBV => vm.set_rip(vm.regs()?.rip + 3)?, // the kernel answers XSETBV now
             EXIT_HLT => {
                 let mut r = vm.regs()?;
                 if r.rflags & RFLAGS_IF == 0 {
+                    if i > 0 {
+                        // An application processor stopped (shutdown, CPU offline): park it.
+                        loop {
+                            sleep(Duration::from_secs(3600));
+                        }
+                    }
+                    let m = sh.machine.lock().unwrap();
                     eprintln!(
                         "\n[iskra-vmm-linux] guest halted with interrupts off (powered off) after {:.1} s: \
-                         {exits} exits, {} timer ticks, {} absent-device pages",
-                        start.elapsed().as_secs_f64(),
+                         {} exits, {} timer ticks, {} absent-device pages",
+                        sh.start.elapsed().as_secs_f64(),
+                        sh.exits.load(Ordering::Relaxed),
                         m.ticks,
                         m.absent_pages
                     );
-                    eprintln!(
-                        "[iskra-vmm-linux] devices: PIT reload {} (timer {}), PIC vector base {:#x} mask {:#04x}",
-                        m.pit_reload,
-                        if m.next_tick.is_some() { "running" } else { "never programmed" },
-                        m.pic_base,
-                        m.pic_mask
-                    );
-                    return Ok(());
+                    std::process::exit(0);
                 }
-                // Idle: wait for the next timer tick or terminal input, whichever comes first.
+                // Idle: sleep until an interrupt is pending for this vCPU (the ticker and other
+                // vCPUs wake it), or its APIC timer is due.
                 r.rip += 1;
                 vm.set_regs(&r)?;
-                if m.next_irq().is_none() {
-                    let mut wait = m.until_tick().unwrap_or(Duration::from_millis(100));
-                    if m.device.is_some() {
-                        // ponytail: the device interrupt is polled, so up to 1 ms latency while
-                        // idle; wait on /scheme/event with both fds if that ever matters.
-                        wait = wait.min(Duration::from_millis(1));
+                let pic_pending = i == 0 && sh.machine.lock().unwrap().next_irq().is_some();
+                sh.stats[i][2].store(1, Ordering::Relaxed);
+                let mut a = sh.apics[i].lock().unwrap();
+                while !pic_pending && !a.kicked && !a.has_pending() {
+                    let now = unsafe { _rdtsc() };
+                    if a.check_timer(now) {
+                        break;
                     }
-                    match input.recv_timeout(wait) {
-                        Ok(byte) => m.staged.push_back(byte),
-                        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
-                    }
+                    let wait = a.next_timer().map_or(Duration::from_millis(10), |t| {
+                        Duration::from_micros((t.saturating_sub(now) * 1000 / TSC_KHZ.load(Ordering::Relaxed).max(1)).min(10_000))
+                    });
+                    a = sh.wake[i].wait_timeout(a, wait).unwrap().0;
                 }
-                m.tick();
+                sh.stats[i][2].store(0, Ordering::Relaxed);
             }
-            EXIT_INTR => m.tick(), // a host interrupt: a timer tick may be due
+            EXIT_INTR => {} // a host interrupt (or a kick): the loop looks at what is pending
             EXIT_NPF => {
                 // Outside RAM: hardware Linux probes for but this VMM does not have. Back the page
                 // with 0xFF bytes, the PC convention for "no device here", and let it continue.
                 let page = exit.info2 & !0xFFF;
-                if exit.info2 < ram || m.absent_pages >= 64 {
+                let mut m = sh.machine.lock().unwrap();
+                if exit.info2 < sh.ram || m.absent_pages >= 64 {
                     let r = vm.regs()?;
                     eprintln!(
-                        "\n[iskra-vmm-linux] unexpected nested page fault at {:#x} (rip {:#x})",
+                        "\n[iskra-vmm-linux] vCPU {i}: unexpected nested page fault at {:#x} (rip {:#x})",
                         exit.info2, r.rip
                     );
                     std::process::exit(1);
@@ -291,13 +506,13 @@ fn main() -> io::Result<()> {
             }
             EXIT_SHUTDOWN => {
                 let r = vm.regs()?;
-                eprintln!("\n[iskra-vmm-linux] guest triple-faulted at rip {:#x}", r.rip);
+                eprintln!("\n[iskra-vmm-linux] vCPU {i}: guest triple-faulted at rip {:#x}", r.rip);
                 std::process::exit(1);
             }
             code => {
                 let r = vm.regs()?;
                 eprintln!(
-                    "\n[iskra-vmm-linux] unhandled exit {code:#x} info1 {:#x} info2 {:#x} rip {:#x}",
+                    "\n[iskra-vmm-linux] vCPU {i}: unhandled exit {code:#x} info1 {:#x} info2 {:#x} rip {:#x}",
                     exit.info1, exit.info2, r.rip
                 );
                 std::process::exit(1);
@@ -411,6 +626,17 @@ fn rtc(index: u8) -> u8 {
     ((v / 10) << 4 | v % 10) as u8
 }
 
+/// CPUs Iskra runs on: Rust's `available_parallelism` reports 1 on Redox, so read the kernel's
+/// `/scheme/sys/cpu` ("CPUs: N") as well.
+fn host_cpu_count() -> u32 {
+    let std = thread::available_parallelism().map_or(1, |n| n.get() as u32);
+    let sys = fs::read_to_string("/scheme/sys/cpu")
+        .ok()
+        .and_then(|s| s.lines().next().and_then(|l| l.strip_prefix("CPUs:")).and_then(|n| n.trim().parse().ok()))
+        .unwrap_or(1);
+    std.max(sys)
+}
+
 /// TSC rate of this CPU in kHz, measured against the wall clock over 50 ms.
 fn measure_tsc_khz() -> u64 {
     let (t0, i0) = (unsafe { _rdtsc() }, Instant::now());
@@ -423,8 +649,11 @@ fn measure_tsc_khz() -> u64 {
 const GUEST_XCR0: u32 = 0b111;
 
 /// CPUID as the guest sees it: the host's answers minus what this VMM cannot provide. `cr4` is
-/// the guest's, for OSXSAVE.
-fn cpuid(leaf: u32, sub: u32, cr4: u64) -> (u32, u32, u32, u32) {
+/// the guest's, for OSXSAVE; `id` the asking vCPU (its APIC ID), `ncpus` how many there are;
+/// with `smp` the local APIC (x2APIC, TSC-deadline timer) and the topology are shown.
+fn cpuid(leaf: u32, sub: u32, cr4: u64, id: u32, ncpus: u32, smp: bool) -> (u32, u32, u32, u32) {
+    // Bits of an APIC ID that number the CPUs (leaf 0xB, AMD 0x8000_0008).
+    let shift = 32 - (ncpus.max(1) - 1).leading_zeros();
     let host = |l: u32, s: u32| {
         let r = __cpuid_count(l, s);
         (r.eax, r.ebx, r.ecx, r.edx)
@@ -446,11 +675,17 @@ fn cpuid(leaf: u32, sub: u32, cr4: u64) -> (u32, u32, u32, u32) {
                 c |= 1 << 27;
             }
             c |= 1 << 31;
-            // EDX: no local APIC (9); this VMM emulates none.
-            d &= !(1 << 9);
-            // EBX: one logical CPU, APIC id 0, keep CLFLUSH line size.
-            let b = (1 << 16) | (host(1, 0).1 & 0xFF00);
-            (a, b, c, d)
+            let clflush = host(1, 0).1 & 0xFF00;
+            if smp {
+                // x2APIC (21) and the TSC-deadline timer (24) (apic.rs); EDX: APIC (9), HTT (28).
+                c |= (1 << 21) | (1 << 24);
+                d |= (1 << 9) | (1 << 28);
+                (a, (id << 24) | (ncpus << 16) | clflush, c, d)
+            } else {
+                // EDX: no local APIC (9); one logical CPU, APIC ID 0.
+                d &= !(1 << 9);
+                (a, (1 << 16) | clflush, c, d)
+            }
         }
         2..=0xD if leaf <= max_basic => match leaf {
             7 if sub == 0 => {
@@ -471,6 +706,12 @@ fn cpuid(leaf: u32, sub: u32, cr4: u64) -> (u32, u32, u32, u32) {
                     _ => (0, 0, 0, 0),
                 }
             }
+            0xB if smp => match sub {
+                // x2APIC topology: one thread per core, `ncpus` cores in one package.
+                0 => (0, 1, 1 << 8, id),
+                1 => (shift, ncpus, (2 << 8) | 1, id),
+                _ => (0, 0, sub, id),
+            },
             4 | 0xB | 6 | 7 => (0, 0, 0, 0),
             _ => host(leaf, sub),
         },
@@ -488,7 +729,12 @@ fn cpuid(leaf: u32, sub: u32, cr4: u64) -> (u32, u32, u32, u32) {
             c &= !(1 << 2); // no nested SVM
             (a, b, c, d)
         }
-        0x8000_0002..=0x8000_0008 if leaf <= max_ext => host(leaf, sub),
+        0x8000_0008 if max_ext >= 0x8000_0008 => {
+            // AMD: core count (ECX 7:0, minus one) and APIC ID bits (15:12) of this VM.
+            let (a, b, c, d) = host(leaf, 0);
+            (a, b, (c & !0xF0FF) | (shift << 12) | (ncpus - 1), d)
+        }
+        0x8000_0002..=0x8000_0007 if leaf <= max_ext => host(leaf, sub),
         _ => (0, 0, 0, 0),
     }
 }
@@ -683,9 +929,6 @@ impl Machine {
         (self.pit_reload != 0 || self.next_tick.is_some()).then(|| Duration::from_secs_f64(reload / PIT_HZ))
     }
 
-    fn until_tick(&self) -> Option<Duration> {
-        self.next_tick.map(|t| t.saturating_duration_since(Instant::now()))
-    }
 
     /// Mark IRQ 0 pending if the PIT has fired since the last tick.
     fn tick(&mut self) {
@@ -1360,7 +1603,7 @@ impl Ps2 {
 /// Returns without a desktop (no Orbital), so the serial console keeps working on its own.
 // ponytail: full-frame copy every 100 ms; track dirty pages or let the guest signal flushes
 // (virtio-gpu) when the copy cost matters.
-fn display(frames: Receiver<Vec<u8>>, ui: mpsc::Sender<Ui>, title: &str) {
+fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str) {
     use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
     // Started early (e.g. by a boot script) the desktop may not be up yet: wait up to a minute.
     let mut tries = 0;
@@ -1379,17 +1622,21 @@ fn display(frames: Receiver<Vec<u8>>, ui: mpsc::Sender<Ui>, title: &str) {
     };
     eprintln!("[iskra-vmm-linux] display: window \"{title}\" {FB_W}x{FB_H}");
     win.sync();
+    // The guest's framebuffer, read through a handle that never runs (so vCPUs may be in the
+    // guest meanwhile), 25 times a second.
+    let mut frame = vec![0u8; FB_W * FB_H * 4];
+    let mut next = Instant::now();
     loop {
-        match frames.recv_timeout(Duration::from_millis(15)) {
-            Ok(frame) => {
+        if Instant::now() >= next {
+            next = Instant::now() + Duration::from_millis(40);
+            if mem.read_mem(FB_AT, &mut frame).is_ok() {
                 for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
                     *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
                 }
                 win.sync();
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
         }
+        sleep(Duration::from_millis(5));
         for event in win.events() {
             let sent = match event.to_option() {
                 EventOption::Quit(_) => std::process::exit(0),

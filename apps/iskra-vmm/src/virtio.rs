@@ -151,7 +151,7 @@ impl Queue {
 }
 
 /// What a virtio device type implements; the transport does the rest.
-pub trait Backend {
+pub trait Backend: Send {
     /// Virtio device ID: 1 network, 2 block, 4 entropy.
     fn device_id(&self) -> u16;
     fn features(&self) -> u32;
