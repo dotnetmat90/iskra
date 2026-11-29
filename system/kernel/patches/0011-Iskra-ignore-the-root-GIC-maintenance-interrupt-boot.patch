@@ -1,0 +1,36 @@
+From be2048a1cde7ba20a0079535f91f872e16ef8e97 Mon Sep 17 00:00:00 2001
+From: iskra <iskra@localhost>
+Date: Sun, 29 Nov 2026 14:23:50 +0100
+Subject: [PATCH] Iskra: ignore the root GIC maintenance interrupt (boot with
+ QEMU EL2)
+
+---
+ src/dtb/irqchip.rs | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/src/dtb/irqchip.rs b/src/dtb/irqchip.rs
+index 4c0c0e1a..5cf843a4 100644
+--- a/src/dtb/irqchip.rs
++++ b/src/dtb/irqchip.rs
+@@ -135,7 +135,17 @@ impl IrqChipList {
+                     }
+                 }
+ 
+-                if let Some(interrupts) = node.property::<Interrupts>() {
++                // Iskra: the root controller's own "interrupts" (the GIC maintenance interrupt,
++                // present when QEMU emulates EL2) points back at itself; it belongs to a
++                // hypervisor, not to the IRQ tree. Parsing it panicked (no #interrupt-cells).
++                let is_root = fdt
++                    .find_node("/")
++                    .unwrap()
++                    .property::<fdt::properties::interrupts::InterruptParent>()
++                    .and_then(|p| p.property::<PHandle>())
++                    .is_some_and(|p| p.as_u32() == phandle.as_u32());
++                if is_root {
++                } else if let Some(interrupts) = node.property::<Interrupts>() {
+                     match interrupts {
+                         Interrupts::Legacy(interrupts) => {
+                             let parent_phandle =
+-- 
+2.43.0
+
