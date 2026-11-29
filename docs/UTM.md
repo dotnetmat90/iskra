@@ -34,9 +34,16 @@ New VM, Virtualize, Other/Linux (or `make new virtual machine` from AppleScript)
 Iskra boots to the greeter in under a minute. Log in as `user` (empty password, press Enter):
 the desktop with the floating panel opens. The USB keyboard attaches about 20 s into boot.
 
-Known problems (2026-11-28): clicks on the panel icons start nothing (Super+Space and Enter in the
-command bar do); `xhcid` polls every 2 ms (upstream disabled its interrupts), which costs CPU;
-pipes in the shell make the second program abort; the boot splash is off on ARM64.
+Known problems (2026-11-29):
+- About 1 boot in 13 the USB tablet gets no driver (`xhcid` waits forever on a transfer that never
+  completes, so it can't serve the tablet's driver); the pointer stays dead until a reboot.
+- About 1 pipeline in 10 a program in it aborts right after start (`ls | head`): a fresh process
+  sometimes sees wrong memory contents (missing aux vector entry, zero static data), also with one
+  vCPU. Likely in the kernel around fork/exec; not found yet.
+- Dynamically linked programs from the package server crash on ARM64 (`background` of orbutils;
+  thread-local storage of libc.so). Iskra builds the apps it ships statically.
+- `xhcid` polls every 2 ms (upstream disabled its interrupts), which costs CPU; the boot splash is
+  off on ARM64.
 
 ## Same thing in QEMU (Linux host, for debugging)
 

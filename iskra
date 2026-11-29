@@ -92,6 +92,14 @@ build)
   # re-runs packaging (it otherwise only does that when the config file changes).
   # The kernel too: iskra and iskra-hv share its target dir but build it differently.
   rm -rf recipes/gui/orbdata/target recipes/core/kernel/target "$BUILD/repo.tag"
+  # Patched kernel source for configs with kernel = "local" (iskra-hv, iskra-arm64).
+  if grep -q "^kernel = \"local\"" "config/$CONFIG.toml"; then recipes/iskra/kernel/prepare.sh; fi
+  # Programs link relibc statically from the toolchain sysroot, which ships the prebuilt relibc;
+  # put the patched one (system/relibc) there once it is built. Already-linked programs keep the
+  # old one until rebuilt.
+  t=$(ls -d prefix/*-unknown-redox/sysroot/*-unknown-redox 2>/dev/null | grep "/$ARCH-" | head -1)
+  s=recipes/core/relibc/target/$ARCH-unknown-redox/stage/usr
+  if [ -n "$t" ] && [ -f "$s/lib/libc.a" ]; then cp -r "$s/." "$t/"; fi
   # CI=1 turns off the cookbook's full-screen progress view, which crashes without a terminal.
   make all CI=1
   ls -lh "$BUILD/harddrive.img"

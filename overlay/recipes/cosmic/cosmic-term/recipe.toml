@@ -1,0 +1,30 @@
+[source]
+git = "https://github.com/pop-os/cosmic-term.git"
+# Iskra: the commit Redox ships its binary from; newer master needs compio/rustix APIs Redox lacks.
+rev = "fec18d4ab10f53a27c8b997cae354c6ae9d630a6"
+
+[build]
+template = "custom"
+script = """
+# Iskra: linked statically (no DYNAMIC_INIT). Dynamically linked programs crash on ARM64 in
+# relibc: thread-local storage of libc.so is garbage on new threads, and processes started
+# together (pipes) sometimes abort in startup. Static linking avoids the dynamic loader.
+cookbook_cargo --no-default-features
+
+mkdir -pv "${COOKBOOK_STAGE}/usr/share/ui/apps"
+cp -v "${COOKBOOK_RECIPE}/manifest" "${COOKBOOK_STAGE}/usr/share/ui/apps/10_cosmic-term"
+#TODO: install with just?
+APPID="com.system76.CosmicTerm"
+mkdir -pv "${COOKBOOK_STAGE}/usr/share/applications/"
+cp -v "${COOKBOOK_SOURCE}/res/${APPID}.desktop" "${COOKBOOK_STAGE}/usr/share/applications/"
+mkdir -pv "${COOKBOOK_STAGE}/usr/share/metainfo/"
+cp -v "${COOKBOOK_SOURCE}/res/${APPID}.metainfo.xml" "${COOKBOOK_STAGE}/usr/share/metainfo/"
+mkdir -pv "${COOKBOOK_STAGE}/usr/share/icons/"
+cp -rv "${COOKBOOK_SOURCE}/res/icons/hicolor/" "${COOKBOOK_STAGE}/usr/share/icons/"
+"""
+
+[package]
+description = "Graphical terminal emulator from COSMIC desktop"
+dependencies = [
+    "libxkbcommon",
+]

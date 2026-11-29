@@ -1,0 +1,21 @@
+--- a/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs	2026-11-29 08:01:35.944315177 +0100
++++ b/drivers/usb/xhcid/src/xhci/transfer/irq_reactor.rs	2026-11-29 08:01:43.854445592 +0100
+@@ -450,8 +450,16 @@
+                                     // Handle ring buffer wrap
+                                     phys_ptr >= first_phys_ptr || phys_ptr <= last_phys_ptr
+                                 };
+-                                if matches {
+-                                    let src_trb = self.hci.get_transfer_trb(phys_ptr, ring_id);
++                                // Iskra: the event must also come from this state's own ring. With the
++                                // wrap test above, a control transfer that wraps its ring matched events
++                                // of every other device, stole them, and left those reads hanging
++                                // ("Lost event TRB"): USB mouse sometimes dead, keyboard late.
++                                let src_trb = if matches {
++                                    self.hci.get_transfer_trb(phys_ptr, ring_id)
++                                } else {
++                                    None
++                                };
++                                if src_trb.is_some() {
+                                     // Give the source transfer TRB together with the event TRB, to the future.
+                                     let state = self.states.remove(index);
+                                     state.finish(Some(NextEventTrb {

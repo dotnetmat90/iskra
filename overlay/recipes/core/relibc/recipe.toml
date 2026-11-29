@@ -5,7 +5,7 @@ description = "Redox POSIX/C Standard Library"
 git = "https://gitlab.redox-os.org/redox-os/relibc.git"
 # Iskra: pinned to the commit of the prebuilt package, plus a fix for thread-exit destructors.
 rev = "fa3387834fbc884dae7243554990c62c2f20782b"
-patches = ["../../iskra/relibc/thread-dtors-reentrant.patch"]
+patches = ["../../iskra/relibc/thread-dtors-reentrant.patch", "../../iskra/relibc/fork-heap-lock.patch", "../../iskra/relibc/socket-no-shared-buffer.patch"]
 
 [build]
 template = "custom"

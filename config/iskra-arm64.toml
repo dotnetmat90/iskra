@@ -16,3 +16,9 @@ kernel = "local"
 # relibc from source, pinned, plus system/relibc/thread-dtors-reentrant.patch: the prebuilt one panics
 # in thread-exit destructors, which killed Orbital, rm and mkdir on ARM64.
 relibc = "source"
+# Rust programs link relibc statically, so the prebuilt ones keep the thread-destructor panic
+# ("RefCell already borrowed", abort on thread exit) fixed above; rebuild them against it.
+uutils = "source"
+cosmic-term = "source"
+cosmic-files = "source"
+cosmic-edit = "source"

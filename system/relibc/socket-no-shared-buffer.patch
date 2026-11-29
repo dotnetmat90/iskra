@@ -1,0 +1,70 @@
+diff --git a/src/platform/redox/socket.rs b/src/platform/redox/socket.rs
+index a9f323e8..569e084b 100644
+--- a/src/platform/redox/socket.rs
++++ b/src/platform/redox/socket.rs
+@@ -1,5 +1,5 @@
+ use alloc::{borrow::Cow, string::ToString, vec::Vec};
+-use core::{cell::RefCell, cmp, mem, ptr, slice, str};
++use core::{cmp, mem, ptr, slice, str};
+ use redox_path::RedoxStr;
+ use redox_protocols::protocol::{O_CLOEXEC, SocketCall};
+ use redox_rt::{proc::FdGuard, signal::tmp_disable_signals};
+@@ -35,8 +35,8 @@ use crate::{
+     out::Out,
+ };
+ 
+-#[thread_local]
+-static IPC_BUFFER: RefCell<Vec<u8>> = RefCell::new(Vec::new());
++// Iskra: no shared per-thread buffer. send() from a signal handler (signal_hook in
++// cosmic-term) re-entered it mid-borrow: "RefCell already borrowed", the terminal aborted.
+ 
+ fn extract_sa_family(address_raw: &[u8]) -> Result<c_int> {
+     // TODO: It's likely a logic error (valid to panic) if smaller than sa_family_t, but checking
+@@ -805,7 +805,7 @@ impl PalSocket for Sys {
+         };
+         let whole_iov_size: usize = iovs_slice.iter().map(|iov| iov.iov_len).sum();
+ 
+-        let mut msg_stream: Vec<u8> = IPC_BUFFER.take();
++        let mut msg_stream: Vec<u8> = Vec::new();
+         msg_stream.clear();
+ 
+         {
+@@ -851,7 +851,6 @@ impl PalSocket for Sys {
+         ) {
+             Ok(len) => len,
+             Err(e) => {
+-                IPC_BUFFER.replace(msg_stream);
+                 return Err(Errno(e.errno));
+             }
+         };
+@@ -894,8 +893,6 @@ impl PalSocket for Sys {
+         } else {
+             mhdr.msg_controllen = 0; // No ancillary data
+         }
+-
+-        IPC_BUFFER.replace(msg_stream);
+         Ok(actual_payload_bytes_written_to_iov)
+     }
+ 
+@@ -914,7 +911,7 @@ impl PalSocket for Sys {
+             unsafe { slice::from_raw_parts(mhdr.msg_iov, mhdr.msg_iovlen) }
+         };
+ 
+-        let mut msg_stream: Vec<u8> = IPC_BUFFER.take();
++        let mut msg_stream: Vec<u8> = Vec::new();
+         msg_stream.clear();
+         let mut actual_payload_bytes_serialized = 0;
+         {
+@@ -954,12 +951,9 @@ impl PalSocket for Sys {
+         ) {
+             Ok(len) => len,
+             Err(e) => {
+-                IPC_BUFFER.replace(msg_stream);
+                 return Err(Errno(e.errno));
+             }
+         };
+-
+-        IPC_BUFFER.replace(msg_stream);
+         Ok(actual_payload_bytes_serialized)
+     }
+ 
