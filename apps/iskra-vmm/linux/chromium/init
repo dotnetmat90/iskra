@@ -39,6 +39,10 @@ fi
 # The VM is switched off, not shut down: drop the previous run's profile lock.
 rm -f "$PROFILE"/Singleton*
 URL=$(sed -n 's/.*iskra.url=\([^ ]*\).*/\1/p' /proc/cmdline)
+# Screen size from the VMM (it fits the Iskra desktop): Chromium fills it.
+SCREEN=$(sed -n 's/.*iskra.screen=\([0-9]*x[0-9]*\).*/\1/p' /proc/cmdline)
+[ -n "$SCREEN" ] || SCREEN=1024x768
+W=${SCREEN%x*} H=${SCREEN#*x}
 [ -n "$URL" ] || URL=file:///usr/share/iskra/start.html
 echo "[guest] Xorg"
 Xorg :0 vt1 -nolisten tcp -noreset -nocursor >/tmp/xorg.log 2>&1 &
@@ -49,7 +53,7 @@ echo "[guest] Chromium: $URL"
         DISPLAY=:0 chromium --no-sandbox --test-type --disable-gpu --disable-dev-shm-usage \
             --no-first-run --no-default-browser-check --disable-features=Translate,MediaRouter \
             --disable-quic --password-store=basic --user-data-dir=$PROFILE \
-            --disk-cache-size=67108864 --window-position=0,0 --window-size=1024,768 \
+            --disk-cache-size=67108864 --window-position=0,0 --window-size=$W,$H \
             "$URL" >/tmp/chromium.log 2>&1
         echo "[guest] Chromium exited ($?); restarting"
         sleep 1

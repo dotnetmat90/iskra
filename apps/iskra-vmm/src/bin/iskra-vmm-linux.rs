@@ -72,8 +72,27 @@ const CMDLINE_AT: u64 = 0x20000;
 const INITRD_MIN: u64 = 96 << 20;
 // Framebuffer: guest-physical, above RAM (not in the e820 map), XRGB8888.
 const FB_AT: u64 = 0xD000_0000;
-const FB_W: usize = 1024;
-const FB_H: usize = 768;
+/// Framebuffer size, chosen at start to fit the desktop (`pick_fb_size`); 1024x768 without one.
+static FB_SIZE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+fn fb_w() -> usize {
+    FB_SIZE.get().map_or(1024, |s| s.0)
+}
+fn fb_h() -> usize {
+    FB_SIZE.get().map_or(768, |s| s.1)
+}
+
+/// The guest screen: the desktop minus room for the window header and the panel, at most
+/// 1920x1200, at least 800x600.
+fn pick_fb_size() -> (usize, usize) {
+    match orbclient::get_display_size() {
+        Ok((w, h)) => {
+            let w = (w as usize).saturating_sub(100).clamp(800, 1920) & !7;
+            let h = (h as usize).saturating_sub(34 + 110).clamp(600, 1200) & !1;
+            (w, h)
+        }
+        Err(_) => (1024, 768),
+    }
+}
 
 const CMDLINE: &str = "console=tty0 console=ttyS0 earlyprintk=serial,ttyS0,115200 rdinit=/init \
     nolapic noapic acpi=off pci=off nosmp nokaslr hpet=disable \
@@ -145,7 +164,9 @@ fn main() -> io::Result<()> {
     // Linux's own quick TSC calibration fails under emulation; measure the rate and pass it on.
     let tsc_khz = measure_tsc_khz();
     TSC_KHZ.store(tsc_khz, Ordering::Relaxed);
-    let extra = format!("tsc_early_khz={tsc_khz} {extra}");
+    let (fw, fh) = pick_fb_size();
+    let _ = FB_SIZE.set((fw, fh));
+    let extra = format!("tsc_early_khz={tsc_khz} iskra.screen={fw}x{fh} {extra}");
 
     let kernel = fs::read(kernel_path)?;
     let initrd = fs::read(initrd_path)?;
@@ -584,15 +605,15 @@ fn load_linux(vm: &Vm, ram: u64, kernel: &[u8], initrd: &[u8], cmdline: &str) ->
         bp[o + 16..o + 20].copy_from_slice(&kind.to_le_bytes());
     }
     // Framebuffer (screen_info at the start of the zero page): VIDEO_TYPE_VLFB, XRGB8888.
-    vm.write_mem(FB_AT, &vec![0u8; FB_W * FB_H * 4])?;
+    vm.write_mem(FB_AT, &vec![0u8; fb_w() * fb_h() * 4])?;
     bp[0x0F] = 0x23; // orig_video_isVGA = VIDEO_TYPE_VLFB
-    bp[0x12..0x14].copy_from_slice(&(FB_W as u16).to_le_bytes()); // lfb_width
-    bp[0x14..0x16].copy_from_slice(&(FB_H as u16).to_le_bytes()); // lfb_height
+    bp[0x12..0x14].copy_from_slice(&(fb_w() as u16).to_le_bytes()); // lfb_width
+    bp[0x14..0x16].copy_from_slice(&(fb_h() as u16).to_le_bytes()); // lfb_height
     bp[0x16..0x18].copy_from_slice(&32u16.to_le_bytes()); // lfb_depth
     bp[0x18..0x1C].copy_from_slice(&(FB_AT as u32).to_le_bytes()); // lfb_base
-    let size_64k = (FB_W * FB_H * 4).div_ceil(1 << 16) as u32; // VLFB: lfb_size in 64 KiB units
+    let size_64k = (fb_w() * fb_h() * 4).div_ceil(1 << 16) as u32; // VLFB: lfb_size in 64 KiB units
     bp[0x1C..0x20].copy_from_slice(&size_64k.to_le_bytes());
-    bp[0x24..0x26].copy_from_slice(&((FB_W * 4) as u16).to_le_bytes()); // lfb_linelength
+    bp[0x24..0x26].copy_from_slice(&((fb_w() * 4) as u16).to_le_bytes()); // lfb_linelength
     bp[0x26..0x2E].copy_from_slice(&[8, 16, 8, 8, 8, 0, 8, 24]); // red, green, blue, rsvd size/pos
     vm.write_mem(BOOT_PARAMS_AT, &bp)?;
     Ok(load_at + 0x200) // startup_64
@@ -1574,8 +1595,8 @@ impl Ps2 {
     }
 
     fn pointer(&mut self, x: i32, y: i32, wheel: i32) {
-        let x = x.clamp(0, FB_W as i32 - 1);
-        let y = y.clamp(0, FB_H as i32 - 1);
+        let x = x.clamp(0, fb_w() as i32 - 1);
+        let y = y.clamp(0, fb_h() as i32 - 1);
         let (dx, dy) = (x - self.pos.0, y - self.pos.1);
         self.pos = (x, y);
         if !self.streaming || self.aux.len() > 96 {
@@ -1585,8 +1606,8 @@ impl Ps2 {
         if self.vmmouse {
             if self.vm_queue.len() < 4 * 64 {
                 let status = (l as u32) << 5 | (r as u32) << 4 | (m as u32) << 3;
-                let ax = (x as u32 * 0xFFFF) / (FB_W as u32 - 1);
-                let ay = (y as u32 * 0xFFFF) / (FB_H as u32 - 1);
+                let ax = (x as u32 * 0xFFFF) / (fb_w() as u32 - 1);
+                let ay = (y as u32 * 0xFFFF) / (fb_h() as u32 - 1);
                 self.vm_queue.extend([status, ax, ay, (-wheel) as u32]);
             }
             self.aux.extend([0x08, 0, 0]); // "read the queue"
@@ -1608,7 +1629,9 @@ fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str) {
     // Started early (e.g. by a boot script) the desktop may not be up yet: wait up to a minute.
     let mut tries = 0;
     let mut win = loop {
-        match Window::new_flags(80, 60, FB_W as u32, FB_H as u32, title, &[WindowFlag::Async]) {
+        // Centred, below the top edge (the header is drawn above the window).
+        let x = orbclient::get_display_size().map_or(80, |(w, _)| (w as i32 - fb_w() as i32) / 2).max(0);
+        match Window::new_flags(x, 44, fb_w() as u32, fb_h() as u32, title, &[WindowFlag::Async]) {
             Some(w) => break w,
             None if tries < 120 && std::path::Path::new("/scheme/orbital").exists() || tries < 20 => {
                 tries += 1;
@@ -1620,11 +1643,11 @@ fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str) {
             }
         }
     };
-    eprintln!("[iskra-vmm-linux] display: window \"{title}\" {FB_W}x{FB_H}");
+    eprintln!("[iskra-vmm-linux] display: window \"{title}\" {}x{}", fb_w(), fb_h());
     win.sync();
     // The guest's framebuffer, read through a handle that never runs (so vCPUs may be in the
     // guest meanwhile), 25 times a second.
-    let mut frame = vec![0u8; FB_W * FB_H * 4];
+    let mut frame = vec![0u8; fb_w() * fb_h() * 4];
     let mut next = Instant::now();
     loop {
         if Instant::now() >= next {

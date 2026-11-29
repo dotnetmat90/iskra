@@ -145,5 +145,10 @@ Differences from the design, and why:
   fades the wallpaper in as the spark glides to its place above the clock. The pointer stays
   hidden through the splash and fade-in and returns with the login screen (patched Orbital,
   `system/orbital/`).
-- **Not started:** desktop widgets, window decorations (Orbital draws title bars;
-  only its colours were changed in `branding/share/ui/orbital.toml`).
+- **Window decorations (2026-11-29, `system/orbital/window-decorations.patch`):** 34 px header with
+  the title on the left, minimise / maximise / close drawn on the right (close a red disc on the
+  focused window), 10 px rounded corners top and bottom, 1 px border, brighter when focused.
+  Minimise hides the window; the panel brings it back. Not yet: the frosted header (solid for now),
+  the app icon in the header, hover states, shadows.
+  ![Windows](media/desktop-windows.png)
+- **Not started:** desktop widgets.

@@ -9,9 +9,9 @@ use orbclient::{Color, EventOption, Renderer, Window};
 const PAGES: [(&str, Glyph); 5] = [
     ("Wallpaper", Glyph::Viewer),
     ("Panel", Glyph::Settings),
-    ("Sound", Glyph::Letter('S')),
-    ("Date and time", Glyph::Letter('T')),
-    ("About", Glyph::Letter('i')),
+    ("Sound", Glyph::Sound),
+    ("Date and time", Glyph::Clock),
+    ("About", Glyph::Info),
 ];
 
 const BG: Color = Color::rgb(0x14, 0x16, 0x1d);

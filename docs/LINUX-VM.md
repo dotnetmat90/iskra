@@ -74,7 +74,9 @@ connection of the NAT.
 
 - **SMP is new:** device interrupts all go to vCPU 0 (no IOAPIC); one test run in four stalled
   once (see docs/HYPERVISOR.md).
-- **Software rendering** (`--disable-gpu`), full-frame copies 25 times a second, fixed 1024x768.
+- **Software rendering** (`--disable-gpu`), full-frame copies 25 times a second. The guest's
+  screen is sized to the desktop when the VM starts ([screenshot](media/chromium-fits-desktop.png));
+  it does not follow window resizes.
 - **Boots per launch** (~20 s); no suspend/resume of the VM yet.
 - **No UDP besides DNS, no ping** from the guest.
 - **US keyboard layout** only (Xorg's default in the guest).

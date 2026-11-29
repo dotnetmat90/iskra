@@ -427,6 +427,9 @@ pub enum Glyph {
     Ai,
     Settings,
     Viewer,
+    Sound,
+    Clock,
+    Info,
     Letter(char),
 }
 
@@ -504,6 +507,32 @@ pub fn app_icon<R: Renderer + ?Sized>(r: &mut R, fonts: &Fonts, x: f32, y: f32, 
             circle(r, cx + 3.5 * u, cy - 2.0 * u, 1.8 * u, w);
             seg(r, cx - 6.0 * u, cy + 4.0 * u, cx - 1.0 * u, cy - 1.0 * u, t, w);
             seg(r, cx - 1.0 * u, cy - 1.0 * u, cx + 6.0 * u, cy + 4.0 * u, t, w);
+        }
+        Glyph::Sound => {
+            // Speaker: a box and a cone, then two waves.
+            rrect(r, cx - 9.0 * u, cy - 3.5 * u, 4.5 * u, 7.0 * u, 1.0 * u, w);
+            fill_sdf(r, (cx - 6.0 * u, cy - 8.0 * u, cx + 1.0 * u, cy + 8.0 * u), |_, _| w, |px, py| {
+                // trapezoid: narrow at the box, wide at the mouth
+                let k = ((px - (cx - 5.0 * u)) / (5.5 * u)).clamp(0.0, 1.0);
+                let half = 3.5 * u + k * 4.0 * u;
+                let dx = (cx - 5.0 * u - px).max(px - (cx + 0.5 * u));
+                dx.max((py - cy).abs() - half)
+            });
+            use std::f32::consts::PI;
+            arc(r, cx + 1.0 * u, cy, 4.5 * u, 1.7 * u, -PI * 0.3, PI * 0.3, w);
+            arc(r, cx + 1.0 * u, cy, 8.5 * u, 1.7 * u, -PI * 0.3, PI * 0.3, w);
+        }
+        Glyph::Clock => {
+            arc(r, cx, cy, 9.0 * u, 1.9 * u, 0.0, std::f32::consts::TAU, w);
+            seg(r, cx, cy, cx, cy - 6.0 * u, t, w);
+            seg(r, cx, cy, cx + 4.5 * u, cy + 2.5 * u, t, w);
+            circle(r, cx, cy, 1.4 * u, w);
+        }
+        Glyph::Info => {
+            circle(r, cx, cy - 6.5 * u, 1.9 * u, w);
+            seg(r, cx, cy - 2.0 * u, cx, cy + 7.5 * u, 3.0 * u, w);
+            seg(r, cx - 2.5 * u, cy - 2.0 * u, cx, cy - 2.0 * u, t, w);
+            seg(r, cx - 3.0 * u, cy + 7.5 * u, cx + 3.0 * u, cy + 7.5 * u, t, w);
         }
         Glyph::Letter(c) => {
             let s = c.to_string();
