@@ -1,0 +1,1237 @@
+From d141ef695dcade119580b731d27778c44b35ca54 Mon Sep 17 00:00:00 2001
+From: iskra <iskra@localhost>
+Date: Sun, 29 Nov 2026 18:45:58 +0100
+Subject: [PATCH] Iskra: Intel VT-x back end for /scheme/sys/vmm (EPT,
+ unrestricted guests)
+
+The same VMs as the AMD SVM back end behind the same interface; exits are
+reported with SVM's codes, so the userspace VMMs run unchanged. Boot
+self-test: iskra-vmx: io exits: PASS.
+---
+ src/arch/x86_shared/mod.rs   |    2 +
+ src/arch/x86_shared/start.rs |    2 +
+ src/arch/x86_shared/vmx.rs   | 1106 ++++++++++++++++++++++++++++++++++
+ src/scheme/sys/vmm.rs        |   62 +-
+ 4 files changed, 1170 insertions(+), 2 deletions(-)
+ create mode 100644 src/arch/x86_shared/vmx.rs
+
+diff --git a/src/arch/x86_shared/mod.rs b/src/arch/x86_shared/mod.rs
+index ecef59f5..dfdaf1c1 100644
+--- a/src/arch/x86_shared/mod.rs
++++ b/src/arch/x86_shared/mod.rs
+@@ -30,6 +30,8 @@ pub mod start;
+ pub mod svm;
+ #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
+ pub mod amd_vi;
++#[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
++pub mod vmx;
+ 
+ /// Stop function
+ pub mod stop;
+diff --git a/src/arch/x86_shared/start.rs b/src/arch/x86_shared/start.rs
+index 7c8203b5..f7e30012 100644
+--- a/src/arch/x86_shared/start.rs
++++ b/src/arch/x86_shared/start.rs
+@@ -229,6 +229,8 @@ fn continue_after_kmain_stack(
+             // Iskra: hypervisor step 1, run a tiny SVM guest once at boot.
+             #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
+             crate::arch::x86_shared::svm::selftest();
++            #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
++            crate::arch::x86_shared::vmx::selftest();
+ 
+             args.bootstrap()
+         };
+diff --git a/src/arch/x86_shared/vmx.rs b/src/arch/x86_shared/vmx.rs
+new file mode 100644
+index 00000000..a41d6fa3
+--- /dev/null
++++ b/src/arch/x86_shared/vmx.rs
+@@ -0,0 +1,1106 @@
++//! Iskra: Intel VT-x (VMX) back end for `/scheme/sys/vmm`.
++//!
++//! The same VMs as the AMD SVM back end (svm.rs), behind the same interface: one vCPU, guest RAM
++//! populated by userspace, every I/O port, MSR, CPUID and HLT exiting to the VMM. Exits are
++//! reported with SVM's exit codes and info words ([`VmExit`]), so the userspace VMMs
++//! (`iskra-vmm-*`) run unchanged on Intel and AMD:
++//!
++//! | VMX exit reason            | reported as                                              |
++//! |----------------------------|----------------------------------------------------------|
++//! | 1 external interrupt       | `0x60` INTR                                              |
++//! | 2 triple fault             | `0x7F` SHUTDOWN                                          |
++//! | 10 CPUID                   | `0x72` CPUID                                             |
++//! | 12 HLT                     | `0x78` HLT                                               |
++//! | 18 VMCALL                  | `0x81` VMMCALL                                           |
++//! | 30 I/O instruction         | `0x7B` IOIO, info1 in SVM's IOIO format, info2 = next RIP |
++//! | 31/32 RDMSR/WRMSR          | `0x7C` MSR (info1 0 = read, 1 = write), unless answered here |
++//! | 48 EPT violation           | `0x400` NPF, info2 = guest-physical address              |
++//! | 55 XSETBV                  | `0x8D` XSETBV                                            |
++//! | VM-entry failure           | `u64::MAX`, info1 = exit reason, info2 = qualification   |
++//! | anything else              | `0x1000_0000 + reason`, info1 = qualification            |
++//!
++//! Interrupt windows, CR0/CR4 writes that touch bits VMX owns, the MSRs that live in the VMCS
++//! (as SVM's VMCB MSRs), host NMIs and VMX instructions in the guest (#UD) are handled here.
++//!
++//! The kernel keeps the guest's state itself; each run loads the VMCS on the current CPU
++//! (VMPTRLD), writes host and guest state, VMLAUNCHes, reads the state back and VMCLEARs it
++//! again, so the VM may run on a different CPU next time (the VMM process can migrate).
++//! ponytail: VMCLEAR + VMLAUNCH per run instead of VMRESUME on the same CPU; keep the VMCS loaded
++//! per CPU if the extra VMX instructions show up in profiles (they exit to L0 when nested).
++//!
++//! Field encodings and checks follow the Intel SDM vol. 3C (chapters 24-28) and FreeBSD bhyve's
++//! sys/amd64/vmm/intel/ (vmx.c, vmcs.c, ept.c; BSD-2-Clause). No Linux KVM code is used.
++
++use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
++use core::{
++    arch::{asm, x86_64::__cpuid},
++    sync::atomic::{AtomicU64, Ordering},
++};
++
++use x86::{
++    bits64::vmx::{vmclear, vmptrld, vmread, vmwrite, vmxon},
++    msr::{rdmsr, wrmsr},
++    vmx::vmcs::{control, guest, host, ro},
++};
++
++use super::svm::{VmExit, VmRegs, VmSeg, VM_GPA_LIMIT};
++use crate::{
++    cpu_set::MAX_CPU_COUNT,
++    memory::{Frame, PhysicalAddress, RmmA, RmmArch, allocate_frame, deallocate_frame},
++};
++
++// MSRs.
++const IA32_FEATURE_CONTROL: u32 = 0x3A;
++const IA32_SYSENTER_CS: u32 = 0x174;
++const IA32_SYSENTER_ESP: u32 = 0x175;
++const IA32_SYSENTER_EIP: u32 = 0x176;
++const IA32_PAT: u32 = 0x277;
++const IA32_VMX_BASIC: u32 = 0x480;
++const IA32_VMX_PINBASED_CTLS: u32 = 0x481;
++const IA32_VMX_PROCBASED_CTLS: u32 = 0x482;
++const IA32_VMX_EXIT_CTLS: u32 = 0x483;
++const IA32_VMX_ENTRY_CTLS: u32 = 0x484;
++const IA32_VMX_CR0_FIXED0: u32 = 0x486;
++const IA32_VMX_CR0_FIXED1: u32 = 0x487;
++const IA32_VMX_CR4_FIXED0: u32 = 0x488;
++const IA32_VMX_CR4_FIXED1: u32 = 0x489;
++const IA32_VMX_PROCBASED_CTLS2: u32 = 0x48B;
++const IA32_VMX_EPT_VPID_CAP: u32 = 0x48C;
++const IA32_VMX_TRUE_PINBASED_CTLS: u32 = 0x48D;
++const IA32_VMX_TRUE_PROCBASED_CTLS: u32 = 0x48E;
++const IA32_VMX_TRUE_EXIT_CTLS: u32 = 0x48F;
++const IA32_VMX_TRUE_ENTRY_CTLS: u32 = 0x490;
++const IA32_EFER: u32 = 0xC000_0080;
++const IA32_STAR: u32 = 0xC000_0081;
++const IA32_LSTAR: u32 = 0xC000_0082;
++const IA32_CSTAR: u32 = 0xC000_0083;
++const IA32_FMASK: u32 = 0xC000_0084;
++const IA32_FS_BASE: u32 = 0xC000_0100;
++const IA32_GS_BASE: u32 = 0xC000_0101;
++const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
++
++// Controls (SDM vol. 3C, 24.6-24.8).
++const PIN_EXT_INT_EXITING: u32 = 1 << 0;
++const PIN_NMI_EXITING: u32 = 1 << 3;
++const PROC_INT_WINDOW_EXITING: u32 = 1 << 2;
++const PROC_HLT_EXITING: u32 = 1 << 7;
++const PROC_CR8_LOAD_EXITING: u32 = 1 << 19;
++const PROC_CR8_STORE_EXITING: u32 = 1 << 20;
++const PROC_UNCOND_IO_EXITING: u32 = 1 << 24;
++const PROC_SECONDARY: u32 = 1 << 31;
++const PROC2_EPT: u32 = 1 << 1;
++const PROC2_RDTSCP: u32 = 1 << 3;
++const PROC2_UNRESTRICTED: u32 = 1 << 7;
++const EXIT_SAVE_DEBUG: u32 = 1 << 2;
++const EXIT_HOST_64: u32 = 1 << 9;
++const EXIT_SAVE_PAT: u32 = 1 << 18;
++const EXIT_LOAD_PAT: u32 = 1 << 19;
++const EXIT_SAVE_EFER: u32 = 1 << 20;
++const EXIT_LOAD_EFER: u32 = 1 << 21;
++const ENTRY_LOAD_DEBUG: u32 = 1 << 2;
++const ENTRY_IA32E: u32 = 1 << 9;
++const ENTRY_LOAD_PAT: u32 = 1 << 14;
++const ENTRY_LOAD_EFER: u32 = 1 << 15;
++
++// Exit reasons (SDM vol. 3C, appendix C).
++const REASON_EXCEPTION_NMI: u32 = 0;
++const REASON_EXTERNAL_INT: u32 = 1;
++const REASON_TRIPLE_FAULT: u32 = 2;
++const REASON_INT_WINDOW: u32 = 7;
++const REASON_CPUID: u32 = 10;
++const REASON_HLT: u32 = 12;
++const REASON_VMCALL: u32 = 18;
++const REASON_CR_ACCESS: u32 = 28;
++const REASON_IO: u32 = 30;
++const REASON_RDMSR: u32 = 31;
++const REASON_WRMSR: u32 = 32;
++const REASON_EPT_VIOLATION: u32 = 48;
++const REASON_XSETBV: u32 = 55;
++
++// The SVM exit codes userspace sees.
++const SVM_EXIT_INTR: u64 = 0x60;
++const SVM_EXIT_CPUID: u64 = 0x72;
++const SVM_EXIT_HLT: u64 = 0x78;
++const SVM_EXIT_IOIO: u64 = 0x7B;
++const SVM_EXIT_MSR: u64 = 0x7C;
++const SVM_EXIT_SHUTDOWN: u64 = 0x7F;
++const SVM_EXIT_VMMCALL: u64 = 0x81;
++const SVM_EXIT_XSETBV: u64 = 0x8D;
++const SVM_EXIT_NPF: u64 = 0x400;
++const SVM_EXIT_INVALID: u64 = u64::MAX;
++const OTHER_EXIT: u64 = 0x1000_0000;
++
++const RFLAGS_IF: u64 = 1 << 9;
++const CR0_PG: u64 = 1 << 31;
++const CR0_PE: u64 = 1 << 0;
++const EFER_LME: u64 = 1 << 8;
++const EFER_LMA: u64 = 1 << 10;
++const CR4_VMXE: u64 = 1 << 13;
++const INFO_VALID: u32 = 1 << 31;
++
++/// EPT entry bits: read, write, execute; leaves add the memory type (bits 3-5) and IPAT.
++const EPT_RWX: u64 = 0x7;
++const EPT_WB: u64 = 6 << 3;
++const EPT_UC: u64 = 0 << 3;
++
++fn virt(pa: u64) -> *mut u64 {
++    RmmA::phys_to_virt(PhysicalAddress::new(pa as usize)).data() as *mut u64
++}
++
++/// Allocate a zeroed frame; physical address and kernel-virtual pointer.
++fn zeroed_page() -> Option<(Frame, u64, *mut u8)> {
++    let frame = allocate_frame(true)?;
++    let pa = frame.base().data() as u64;
++    Some((frame, pa, virt(pa) as *mut u8))
++}
++
++/// Does this CPU have what the VMX back end needs? (VMX, VMXON allowed, secondary controls,
++/// EPT with 4-level walks and write-back tables, unrestricted guests.)
++pub fn supported() -> Result<(), &'static str> {
++    if __cpuid(1).ecx & (1 << 5) == 0 {
++        return Err("CPU has no VMX (CPUID 1 ECX bit 5)");
++    }
++    unsafe {
++        let fc = rdmsr(IA32_FEATURE_CONTROL);
++        if fc & 1 != 0 && fc & (1 << 2) == 0 {
++            return Err("VMX disabled by firmware (IA32_FEATURE_CONTROL locked without VMXON)");
++        }
++        if (rdmsr(IA32_VMX_PROCBASED_CTLS) >> 32) as u32 & PROC_SECONDARY == 0 {
++            return Err("no secondary processor-based controls");
++        }
++        let ctls2 = (rdmsr(IA32_VMX_PROCBASED_CTLS2) >> 32) as u32;
++        if ctls2 & PROC2_EPT == 0 {
++            return Err("no EPT");
++        }
++        if ctls2 & PROC2_UNRESTRICTED == 0 {
++            return Err("no unrestricted guests");
++        }
++        let ept = rdmsr(IA32_VMX_EPT_VPID_CAP);
++        if ept & (1 << 6) == 0 || ept & (1 << 14) == 0 {
++            return Err("EPT lacks 4-level walks or write-back paging structures");
++        }
++    }
++    Ok(())
++}
++
++/// A control value: `want` adjusted by the capability MSR (low half: bits that must be 1, high
++/// half: bits that may be 1). None if a wanted bit is not allowed.
++fn adjust(msr: u32, want: u32) -> Option<u32> {
++    let cap = unsafe { rdmsr(msr) };
++    let (must, may) = (cap as u32, (cap >> 32) as u32);
++    let v = (want | must) & may;
++    (v & want == want).then_some(v)
++}
++
++struct Controls {
++    pin: u32,
++    /// Pin-based controls without external-interrupt exiting (the boot self-test: host interrupts
++    /// are not serviced that early, so a pending one would make every entry exit at once).
++    pin_quiet: u32,
++    proc: u32,
++    proc2: u32,
++    exit: u32,
++    entry: u32,
++    cr0_fixed0: u64,
++    cr0_fixed1: u64,
++    cr4_fixed0: u64,
++    cr4_fixed1: u64,
++    revision: u32,
++}
++
++impl Controls {
++    fn read() -> Option<Self> {
++        let basic = unsafe { rdmsr(IA32_VMX_BASIC) };
++        let tru = basic & (1 << 55) != 0;
++        let pick = |plain, true_msr| if tru { true_msr } else { plain };
++        let proc2_may = (unsafe { rdmsr(IA32_VMX_PROCBASED_CTLS2) } >> 32) as u32;
++        let pin_msr = pick(IA32_VMX_PINBASED_CTLS, IA32_VMX_TRUE_PINBASED_CTLS);
++        let pin = adjust(pin_msr, PIN_EXT_INT_EXITING | PIN_NMI_EXITING)?;
++        Some(Controls {
++            pin,
++            pin_quiet: adjust(pin_msr, PIN_NMI_EXITING).unwrap_or(pin),
++            proc: adjust(
++                pick(IA32_VMX_PROCBASED_CTLS, IA32_VMX_TRUE_PROCBASED_CTLS),
++                // CR8 exits too: a guest's CR8 would otherwise be the host's task priority.
++                PROC_HLT_EXITING | PROC_UNCOND_IO_EXITING | PROC_SECONDARY | PROC_CR8_LOAD_EXITING
++                    | PROC_CR8_STORE_EXITING,
++            )?,
++            // RDTSCP when the CPU can let the guest use it (else it raises #UD in the guest).
++            proc2: adjust(IA32_VMX_PROCBASED_CTLS2, PROC2_EPT | PROC2_UNRESTRICTED | (proc2_may & PROC2_RDTSCP))?,
++            exit: adjust(
++                pick(IA32_VMX_EXIT_CTLS, IA32_VMX_TRUE_EXIT_CTLS),
++                EXIT_SAVE_DEBUG | EXIT_HOST_64 | EXIT_SAVE_PAT | EXIT_LOAD_PAT | EXIT_SAVE_EFER | EXIT_LOAD_EFER,
++            )?,
++            entry: adjust(pick(IA32_VMX_ENTRY_CTLS, IA32_VMX_TRUE_ENTRY_CTLS), ENTRY_LOAD_DEBUG | ENTRY_LOAD_PAT | ENTRY_LOAD_EFER)?,
++            cr0_fixed0: unsafe { rdmsr(IA32_VMX_CR0_FIXED0) },
++            cr0_fixed1: unsafe { rdmsr(IA32_VMX_CR0_FIXED1) },
++            cr4_fixed0: unsafe { rdmsr(IA32_VMX_CR4_FIXED0) },
++            cr4_fixed1: unsafe { rdmsr(IA32_VMX_CR4_FIXED1) },
++            revision: basic as u32 & 0x7FFF_FFFF,
++        })
++    }
++
++    /// Bits of CR0 the guest does not own: forced by VMX (except PE/PG, free with unrestricted
++    /// guests) or not allowed. Guest reads of them see the read shadow; writes that change them exit.
++    fn cr0_mask(&self) -> u64 {
++        (self.cr0_fixed0 & !(CR0_PE | CR0_PG)) | !self.cr0_fixed1 & 0xFFFF_FFFF
++    }
++    fn cr4_mask(&self) -> u64 {
++        self.cr4_fixed0 | !self.cr4_fixed1 & 0xFFFF_FFFF
++    }
++    fn cr0_real(&self, guest: u64) -> u64 {
++        (guest | (self.cr0_fixed0 & !(CR0_PE | CR0_PG))) & (self.cr0_fixed1 | 0xFFFF_FFFF_0000_0000)
++    }
++    fn cr4_real(&self, guest: u64) -> u64 {
++        (guest | self.cr4_fixed0) & (self.cr4_fixed1 | 0xFFFF_FFFF_0000_0000)
++    }
++}
++
++/// Per-CPU VMXON region (0 = VMX not on yet on that CPU).
++static VMXON_PA: [AtomicU64; MAX_CPU_COUNT as usize] = [const { AtomicU64::new(0) }; MAX_CPU_COUNT as usize];
++
++/// Enter VMX operation on the CPU we are on (interrupts must be off).
++fn vmx_on_this_cpu(revision: u32) -> Option<()> {
++    let cpu = crate::cpu_id().get() as usize;
++    let slot = VMXON_PA.get(cpu)?;
++    if slot.load(Ordering::Relaxed) != 0 {
++        return Some(());
++    }
++    unsafe {
++        let fc = rdmsr(IA32_FEATURE_CONTROL);
++        if fc & 1 == 0 {
++            wrmsr(IA32_FEATURE_CONTROL, fc | 1 | (1 << 2)); // lock, VMXON outside SMX
++        }
++        // CR0 and CR4 must satisfy the VMX fixed bits (NE, VMXE) before VMXON.
++        let cr0: u64;
++        asm!("mov {}, cr0", out(reg) cr0);
++        let cr0 = (cr0 | rdmsr(IA32_VMX_CR0_FIXED0)) & rdmsr(IA32_VMX_CR0_FIXED1);
++        asm!("mov cr0, {}", in(reg) cr0);
++        let cr4: u64;
++        asm!("mov {}, cr4", out(reg) cr4);
++        let cr4 = (cr4 | CR4_VMXE | rdmsr(IA32_VMX_CR4_FIXED0)) & rdmsr(IA32_VMX_CR4_FIXED1);
++        asm!("mov cr4, {}", in(reg) cr4);
++        let (_frame, pa, va) = zeroed_page()?; // kept for as long as the CPU is in VMX operation
++        va.cast::<u32>().write(revision);
++        vmxon(pa).ok()?;
++        slot.store(pa, Ordering::Relaxed);
++    }
++    Some(())
++}
++
++/// SVM-format segment attributes <-> VMX access rights (bits 8-11 move to 12-15; P clear means
++/// unusable, bit 16).
++fn ar_from_attrib(attrib: u16) -> u32 {
++    if attrib & 0x80 == 0 {
++        (1 << 16) | (attrib as u32 & 0x60) // unusable; keep DPL (SS.DPL is the CPL)
++    } else {
++        (attrib as u32 & 0xFF) | ((attrib as u32 & 0xF00) << 4)
++    }
++}
++fn attrib_from_ar(ar: u32) -> u16 {
++    if ar & (1 << 16) != 0 {
++        (ar & 0x60) as u16
++    } else {
++        ((ar & 0xFF) | ((ar >> 4) & 0xF00)) as u16
++    }
++}
++
++/// VMCS fields of es cs ss ds fs gs ldtr tr: (selector, limit, access rights, base).
++const SEGS: [(usize, u32, u32, u32, u32); 8] = [
++    (0, guest::ES_SELECTOR, guest::ES_LIMIT, guest::ES_ACCESS_RIGHTS, guest::ES_BASE),
++    (1, guest::CS_SELECTOR, guest::CS_LIMIT, guest::CS_ACCESS_RIGHTS, guest::CS_BASE),
++    (2, guest::SS_SELECTOR, guest::SS_LIMIT, guest::SS_ACCESS_RIGHTS, guest::SS_BASE),
++    (3, guest::DS_SELECTOR, guest::DS_LIMIT, guest::DS_ACCESS_RIGHTS, guest::DS_BASE),
++    (4, guest::FS_SELECTOR, guest::FS_LIMIT, guest::FS_ACCESS_RIGHTS, guest::FS_BASE),
++    (5, guest::GS_SELECTOR, guest::GS_LIMIT, guest::GS_ACCESS_RIGHTS, guest::GS_BASE),
++    (7, guest::LDTR_SELECTOR, guest::LDTR_LIMIT, guest::LDTR_ACCESS_RIGHTS, guest::LDTR_BASE),
++    (9, guest::TR_SELECTOR, guest::TR_LIMIT, guest::TR_ACCESS_RIGHTS, guest::TR_BASE),
++];
++
++fn w(field: u32, value: u64) {
++    let _ = unsafe { vmwrite(field, value) };
++}
++fn r(field: u32) -> u64 {
++    unsafe { vmread(field) }.unwrap_or(0)
++}
++
++/// FXSAVE area: x87/MMX/SSE state.
++#[repr(C, align(64))]
++struct FxArea([u8; 512]);
++
++/// Guest state the VMCS does not hold, or that is kept here between runs.
++#[derive(Default)]
++struct Msrs {
++    star: u64,
++    lstar: u64,
++    cstar: u64,
++    fmask: u64,
++    kernel_gs_base: u64,
++    sysenter_cs: u64,
++    sysenter_esp: u64,
++    sysenter_eip: u64,
++    pat: u64,
++}
++
++pub struct Vm {
++    ctl: Controls,
++    vmcs: Frame,
++    vmcs_pa: u64,
++    /// Guest registers as the guest sees them (CR0/CR4: its own values, not the VMX-forced ones).
++    regs: VmRegs,
++    msrs: Msrs,
++    /// Guest interruptibility state (STI / MOV SS blocking).
++    interruptibility: u32,
++    /// EPT root (PML4).
++    ept: u64,
++    /// guest-physical page -> host frame
++    pages: BTreeMap<u64, Frame>,
++    /// EPT tables and the VMCS, freed with the VM.
++    owned: Vec<Frame>,
++    pending_irq: Option<u8>,
++    /// An event whose delivery an exit cut off: (interruption info, error code, instruction length).
++    reinject: Option<(u32, u32, u32)>,
++    fpu: Box<FxArea>,
++    /// CPUs that have flushed EPT translations for this EPT root since the VM was created (a
++    /// freed VM's root may come back as ours).
++    invept_done: u64,
++    /// Guest-physical address of the last EPT violation.
++    last_gpa: u64,
++    /// Host interrupts exit the guest (always, except in the boot self-test).
++    host_irqs: bool,
++    /// The VMCS was VMCLEARed once (the SDM's required first step before VMPTRLD).
++    cleared: bool,
++    /// The guest's CR8 (task priority), kept here: CR8 accesses exit.
++    cr8: u64,
++}
++
++// Only physical addresses and kernel-direct-map pointers inside; access is serialized by the scheme.
++unsafe impl Send for Vm {}
++unsafe impl Sync for Vm {}
++
++impl Vm {
++    pub fn new() -> Option<Self> {
++        supported().ok()?;
++        let ctl = Controls::read()?;
++        let (vmcs, vmcs_pa, va) = zeroed_page()?;
++        unsafe { va.cast::<u32>().write(ctl.revision) };
++        let (ept_frame, ept, _) = zeroed_page()?;
++        let mut fx = FxArea([0; 512]);
++        fx.0[0..2].copy_from_slice(&0x037Fu16.to_le_bytes()); // FCW
++        fx.0[24..28].copy_from_slice(&0x1F80u32.to_le_bytes()); // MXCSR
++        let mut regs = VmRegs { rflags: 0x2, cr0: 0x10, ..Default::default() };
++        // Reset-like real mode, as svm.rs starts; userspace sets real registers before running.
++        for i in [0, 2, 3, 4, 5] {
++            regs.seg[i] = VmSeg { selector: 0, attrib: 0x93, limit: 0xFFFF, base: 0 };
++        }
++        regs.seg[1] = VmSeg { selector: 0, attrib: 0x9B, limit: 0xFFFF, base: 0 };
++        regs.seg[6] = VmSeg { limit: 0xFFFF, ..Default::default() };
++        regs.seg[7] = VmSeg { attrib: 0x82, limit: 0xFFFF, ..Default::default() };
++        regs.seg[8] = VmSeg { limit: 0xFFFF, ..Default::default() };
++        regs.seg[9] = VmSeg { attrib: 0x8B, limit: 0xFFFF, ..Default::default() };
++        Some(Vm {
++            ctl,
++            vmcs,
++            vmcs_pa,
++            regs,
++            msrs: Msrs { pat: 0x0007_0406_0007_0406, ..Default::default() },
++            interruptibility: 0,
++            ept,
++            pages: BTreeMap::new(),
++            owned: alloc::vec![ept_frame],
++            pending_irq: None,
++            reinject: None,
++            fpu: Box::new(fx),
++            invept_done: 0,
++            last_gpa: 0,
++            host_irqs: true,
++            cleared: false,
++            cr8: 0,
++        })
++    }
++
++    /// EPT leaf entry for guest page `gpa`, allocating intermediate tables.
++    fn ept_entry(&mut self, gpa: u64) -> Option<*mut u64> {
++        let mut table = self.ept;
++        for shift in [39, 30, 21] {
++            let entry = unsafe { virt(table).add(((gpa >> shift) & 0x1FF) as usize) };
++            if unsafe { *entry } & EPT_RWX == 0 {
++                let (frame, next, _) = zeroed_page()?;
++                self.owned.push(frame);
++                unsafe { *entry = next | EPT_RWX };
++            }
++            table = unsafe { *entry } & 0x000F_FFFF_FFFF_F000;
++        }
++        Some(unsafe { virt(table).add(((gpa >> 12) & 0x1FF) as usize) })
++    }
++
++    /// Host frame backing guest page `gpa_page`, allocated and mapped on first use.
++    fn page(&mut self, gpa_page: u64) -> Option<*mut u8> {
++        if !self.pages.contains_key(&gpa_page) {
++            let frame = allocate_frame(true)?;
++            let hpa = frame.base().data() as u64;
++            let entry = self.ept_entry(gpa_page)?;
++            unsafe { *entry = hpa | EPT_RWX | EPT_WB };
++            self.pages.insert(gpa_page, frame);
++        }
++        let frame = *self.pages.get(&gpa_page)?;
++        Some(RmmA::phys_to_virt(frame.base()).data() as *mut u8)
++    }
++
++    pub fn write_mem(&mut self, gpa: u64, data: &[u8]) -> Option<()> {
++        let mut done = 0;
++        while done < data.len() {
++            let addr = gpa.checked_add(done as u64).filter(|a| *a < VM_GPA_LIMIT)?;
++            let off = (addr & 0xFFF) as usize;
++            let n = (4096 - off).min(data.len() - done);
++            let page = self.page(addr & !0xFFF)?;
++            unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), page.add(off), n) };
++            done += n;
++        }
++        Some(())
++    }
++
++    pub fn read_mem(&self, gpa: u64, out: &mut [u8]) {
++        let mut done = 0;
++        while done < out.len() {
++            let addr = gpa.wrapping_add(done as u64);
++            let off = (addr & 0xFFF) as usize;
++            let n = (4096 - off).min(out.len() - done);
++            match self.pages.get(&(addr & !0xFFF)) {
++                Some(frame) => unsafe {
++                    let page = RmmA::phys_to_virt(frame.base()).data() as *const u8;
++                    core::ptr::copy_nonoverlapping(page.add(off), out[done..].as_mut_ptr(), n);
++                },
++                None => out[done..done + n].fill(0),
++            }
++            done += n;
++        }
++    }
++
++    pub fn regs(&self) -> VmRegs {
++        self.regs
++    }
++
++    pub fn set_regs(&mut self, r: &VmRegs) {
++        self.regs = *r;
++        self.regs.rflags |= 0x2;
++        // EFER.LMA follows CR0.PG and EFER.LME, as the CPU would have set it.
++        if r.cr0 & CR0_PG != 0 && r.efer & EFER_LME != 0 {
++            self.regs.efer |= EFER_LMA;
++        } else {
++            self.regs.efer &= !EFER_LMA;
++        }
++    }
++
++    pub fn queue_interrupt(&mut self, vector: u8) {
++        self.pending_irq = Some(vector);
++    }
++
++    // PCI passthrough needs Intel's IOMMU (VT-d), which Iskra does not drive yet.
++    pub fn assign_device(&mut self, _bdf: u16) -> Option<()> {
++        None
++    }
++    pub fn allow_ports(&mut self, _base: u64, _len: u64) -> Option<()> {
++        None
++    }
++    pub fn map_mmio(&mut self, _base: u64, _len: u64) -> Option<()> {
++        None
++    }
++    pub fn device_config(&self, _reg: u8, _write: Option<u32>) -> Option<u32> {
++        None
++    }
++
++    /// Run the guest until an exit userspace must see.
++    pub fn run(&mut self) -> Option<VmExit> {
++        loop {
++            let (reason, qual, len) = self.enter()?;
++            let basic = reason & 0xFFFF;
++            if reason & (1 << 31) != 0 {
++                return Some(VmExit { code: SVM_EXIT_INVALID, info1: reason as u64, info2: qual });
++            }
++            let next_rip = self.regs.rip + len as u64;
++            let exit = |code, info1, info2| Some(VmExit { code, info1, info2 });
++            match basic {
++                REASON_EXCEPTION_NMI => {
++                    // Only host NMIs exit here (no exceptions are intercepted): hand it to the host.
++                    unsafe { asm!("int 2") };
++                }
++                REASON_EXTERNAL_INT => return exit(SVM_EXIT_INTR, 0, 0),
++                REASON_INT_WINDOW => {} // injected on the next entry
++                REASON_TRIPLE_FAULT => return exit(SVM_EXIT_SHUTDOWN, 0, 0),
++                REASON_CPUID => return exit(SVM_EXIT_CPUID, 0, 0),
++                REASON_HLT => return exit(SVM_EXIT_HLT, 0, 0),
++                REASON_VMCALL => return exit(SVM_EXIT_VMMCALL, 0, 0),
++                REASON_XSETBV => return exit(SVM_EXIT_XSETBV, 0, 0),
++                REASON_IO => {
++                    // Qualification: size-1 (bits 0-2), IN (3), string (4), REP (5), port (16-31).
++                    // SVM IOIO: IN (0), string (2), REP (3), one-hot size (4-6), port (16-31).
++                    let size = (qual & 7) + 1;
++                    let info1 = ((qual >> 3) & 1) | ((qual >> 4) & 1) << 2 | ((qual >> 5) & 1) << 3
++                        | (size << 4) | (qual & 0xFFFF_0000);
++                    return exit(SVM_EXIT_IOIO, info1, next_rip);
++                }
++                REASON_RDMSR | REASON_WRMSR => {
++                    let write = basic == REASON_WRMSR;
++                    if !self.msr_access(write, next_rip) {
++                        return exit(SVM_EXIT_MSR, write as u64, 0);
++                    }
++                }
++                REASON_CR_ACCESS => {
++                    if !self.cr_access(qual, next_rip) {
++                        return exit(OTHER_EXIT + basic as u64, qual, 0);
++                    }
++                }
++                REASON_EPT_VIOLATION => return exit(SVM_EXIT_NPF, qual, self.last_gpa),
++                19..=27 | 50 | 53 | 58 | 59 => {
++                    // VMX instructions in the guest: #UD, as on a CPU without VMX.
++                    self.reinject = Some((6 | (3 << 8) | INFO_VALID, 0, 0));
++                }
++                _ => return exit(OTHER_EXIT + basic as u64, qual, 0),
++            }
++        }
++    }
++
++    /// RDMSR/WRMSR of an MSR the VMCS (or this struct) holds: answer it and step past it.
++    fn msr_access(&mut self, write: bool, next_rip: u64) -> bool {
++        let msr = self.regs.gpr[1] as u32;
++        let value = (self.regs.gpr[2] << 32) | (self.regs.gpr[0] & 0xFFFF_FFFF);
++        if msr == IA32_EFER {
++            if write {
++                // LMA is the CPU's: kept as it is.
++                self.regs.efer = (value & !EFER_LMA) | (self.regs.efer & EFER_LMA);
++            } else {
++                self.set_rdmsr(self.regs.efer);
++            }
++            self.regs.rip = next_rip;
++            return true;
++        }
++        // Values that reach a host WRMSR (or a VMCS base) must be canonical: #GP in the guest
++        // otherwise, as on hardware, instead of a fault in the host.
++        let canonical = ((value as i64) << 16 >> 16) as u64 == value;
++        let address = matches!(
++            msr,
++            IA32_LSTAR | IA32_CSTAR | IA32_FS_BASE | IA32_GS_BASE | IA32_KERNEL_GS_BASE | IA32_SYSENTER_ESP
++                | IA32_SYSENTER_EIP
++        );
++        if write && address && !canonical {
++            self.reinject = Some((13 | (3 << 8) | (1 << 11) | INFO_VALID, 0, 0)); // #GP(0)
++            return true;
++        }
++        let m = &mut self.msrs;
++        let slot: &mut u64 = match msr {
++            IA32_STAR => &mut m.star,
++            IA32_LSTAR => &mut m.lstar,
++            IA32_CSTAR => &mut m.cstar,
++            IA32_FMASK => &mut m.fmask,
++            IA32_KERNEL_GS_BASE => &mut m.kernel_gs_base,
++            IA32_SYSENTER_CS => &mut m.sysenter_cs,
++            IA32_SYSENTER_ESP => &mut m.sysenter_esp,
++            IA32_SYSENTER_EIP => &mut m.sysenter_eip,
++            IA32_PAT => &mut m.pat,
++            IA32_FS_BASE => &mut self.regs.seg[4].base,
++            IA32_GS_BASE => &mut self.regs.seg[5].base,
++            _ => return false,
++        };
++        let old = *slot;
++        if write {
++            *slot = value;
++        } else {
++            self.set_rdmsr(old);
++        }
++        self.regs.rip = next_rip;
++        true
++    }
++
++    fn set_rdmsr(&mut self, v: u64) {
++        self.regs.gpr[0] = v & 0xFFFF_FFFF;
++        self.regs.gpr[2] = v >> 32;
++    }
++
++    /// A CR0/CR4 write that changed a bit VMX owns (e.g. CR0.NE, CR4.VMXE), or LMSW: do it.
++    fn cr_access(&mut self, qual: u64, next_rip: u64) -> bool {
++        let (cr, kind, reg) = (qual & 0xF, (qual >> 4) & 3, ((qual >> 8) & 0xF) as usize);
++        match (cr, kind) {
++            (0, 0) => {
++                self.regs.cr0 = self.regs.gpr[reg];
++                // Paging switched on or off by this write: EFER.LMA follows.
++                if self.regs.cr0 & CR0_PG != 0 && self.regs.efer & EFER_LME != 0 {
++                    self.regs.efer |= EFER_LMA;
++                } else {
++                    self.regs.efer &= !EFER_LMA;
++                }
++            }
++            (4, 0) => self.regs.cr4 = self.regs.gpr[reg],
++            (8, 0) => self.cr8 = self.regs.gpr[reg] & 0xF,
++            (8, 1) => {
++                if reg == 4 {
++                    return false; // MOV from CR8 into RSP: nothing sane does it
++                }
++                self.regs.gpr[reg] = self.cr8;
++            }
++            (0, 3) => {
++                // LMSW: low four bits of CR0 (it cannot clear PE).
++                let src = (qual >> 16) & 0xF;
++                self.regs.cr0 = (self.regs.cr0 & !0xE) | (src & 0xF) | (self.regs.cr0 & CR0_PE);
++            }
++            _ => return false,
++        }
++        self.regs.rip = next_rip;
++        true
++    }
++
++    /// Load the VMCS here, write state, VMLAUNCH, save state, VMCLEAR. Returns (exit reason,
++    /// qualification, instruction length).
++    fn enter(&mut self) -> Option<(u32, u64, u32)> {
++        unsafe {
++            let rflags: u64;
++            asm!("pushfq", "pop {}", "cli", out(reg) rflags);
++            let restore_if = || {
++                if rflags & RFLAGS_IF != 0 {
++                    asm!("sti");
++                }
++            };
++            if vmx_on_this_cpu(self.ctl.revision).is_none()
++                || (!self.cleared && vmclear(self.vmcs_pa).is_err())
++                || vmptrld(self.vmcs_pa).is_err()
++            {
++                restore_if();
++                return None;
++            }
++            // Stale EPT translations for this root (from a freed VM) must go once per CPU.
++            let cpu = crate::cpu_id().get() as u64;
++            if cpu < 64 && self.invept_done & (1 << cpu) == 0 {
++                let eptp = self.eptp();
++                let desc: [u64; 2] = [eptp, 0];
++                asm!("invept {}, [{}]", in(reg) 1u64, in(reg) desc.as_ptr(), options(nostack));
++                self.invept_done |= 1 << cpu;
++            }
++            self.cleared = true;
++            let host = HostState::save();
++            host.write();
++            self.write_guest();
++
++            // Guest MSRs that VMX does not switch, and CR2.
++            let host_msrs = [
++                rdmsr(IA32_STAR),
++                rdmsr(IA32_LSTAR),
++                rdmsr(IA32_CSTAR),
++                rdmsr(IA32_FMASK),
++                rdmsr(IA32_KERNEL_GS_BASE),
++            ];
++            wrmsr(IA32_STAR, self.msrs.star);
++            wrmsr(IA32_LSTAR, self.msrs.lstar);
++            wrmsr(IA32_CSTAR, self.msrs.cstar);
++            wrmsr(IA32_FMASK, self.msrs.fmask);
++            wrmsr(IA32_KERNEL_GS_BASE, self.msrs.kernel_gs_base);
++            let mut host_fpu = FxArea([0; 512]);
++            asm!("fxsave64 [{}]", in(reg) host_fpu.0.as_mut_ptr());
++            asm!("fxrstor64 [{}]", in(reg) self.fpu.0.as_ptr());
++            asm!("mov cr2, {}", in(reg) self.regs.cr2);
++
++            let failed = launch(self.regs.gpr.as_mut_ptr());
++
++            let cr2: u64;
++            asm!("mov {}, cr2", out(reg) cr2);
++            asm!("fxsave64 [{}]", in(reg) self.fpu.0.as_mut_ptr());
++            asm!("fxrstor64 [{}]", in(reg) host_fpu.0.as_ptr());
++            self.msrs.kernel_gs_base = rdmsr(IA32_KERNEL_GS_BASE); // SWAPGS changes it
++            wrmsr(IA32_STAR, host_msrs[0]);
++            wrmsr(IA32_LSTAR, host_msrs[1]);
++            wrmsr(IA32_CSTAR, host_msrs[2]);
++            wrmsr(IA32_FMASK, host_msrs[3]);
++            wrmsr(IA32_KERNEL_GS_BASE, host_msrs[4]);
++            host.restore();
++
++            let result = if failed {
++                let err = r(ro::VM_INSTRUCTION_ERROR);
++                error!("iskra-vmx: VMLAUNCH failed, VM-instruction error {}", err);
++                (1u32 << 31 | 33, err, 0) // reported as an entry failure
++            } else {
++                self.regs.cr2 = cr2;
++                self.read_guest();
++                (r(ro::EXIT_REASON) as u32, r(ro::EXIT_QUALIFICATION), r(ro::VMEXIT_INSTRUCTION_LEN) as u32)
++            };
++            self.last_gpa = r(ro::GUEST_PHYSICAL_ADDR_FULL);
++            let _ = vmclear(self.vmcs_pa);
++            restore_if();
++            Some(result)
++        }
++    }
++
++    fn eptp(&self) -> u64 {
++        self.ept | (3 << 3) | 6 // 4-level walk, write-back
++    }
++
++    fn write_guest(&mut self) {
++        // Event to deliver on entry: a cut-off one first, else the pending interrupt if the guest
++        // can take it now, else ask for an exit as soon as it can (interrupt window).
++        let mut window = false;
++        let mut event = (0u32, 0u32, 0u32);
++        if let Some(e) = self.reinject.take() {
++            event = e;
++            window = self.pending_irq.is_some();
++        } else if let Some(vector) = self.pending_irq {
++            if self.regs.rflags & RFLAGS_IF != 0 && self.interruptibility & 3 == 0 {
++                event.0 = vector as u32 | INFO_VALID; // type 0: external interrupt
++                self.pending_irq = None;
++            } else {
++                window = true;
++            }
++        }
++        let c = &self.ctl;
++        let rg = &self.regs;
++        // Controls (kept in the VMCS, but cheap to rewrite and simpler to reason about).
++        w(control::PINBASED_EXEC_CONTROLS, if self.host_irqs { c.pin } else { c.pin_quiet } as u64);
++        w(control::SECONDARY_PROCBASED_EXEC_CONTROLS, c.proc2 as u64);
++        w(control::EXCEPTION_BITMAP, 0);
++        w(control::CR3_TARGET_COUNT, 0);
++        // Fields a zeroed VMCS region does not promise to read as zero.
++        w(control::VMEXIT_MSR_STORE_COUNT, 0);
++        w(control::VMEXIT_MSR_LOAD_COUNT, 0);
++        w(control::VMENTRY_MSR_LOAD_COUNT, 0);
++        w(control::PAGE_FAULT_ERR_CODE_MASK, 0);
++        w(control::PAGE_FAULT_ERR_CODE_MATCH, 0);
++        w(control::TSC_OFFSET_FULL, 0);
++        w(control::VMEXIT_CONTROLS, c.exit as u64);
++        w(control::EPTP_FULL, self.eptp());
++        w(control::CR0_GUEST_HOST_MASK, c.cr0_mask());
++        w(control::CR4_GUEST_HOST_MASK, c.cr4_mask());
++        w(control::CR0_READ_SHADOW, rg.cr0);
++        w(control::CR4_READ_SHADOW, rg.cr4);
++        let ia32e = if rg.efer & EFER_LMA != 0 { ENTRY_IA32E } else { 0 };
++        w(control::VMENTRY_CONTROLS, (c.entry | ia32e) as u64);
++
++        w(control::VMENTRY_INTERRUPTION_INFO_FIELD, event.0 as u64);
++        w(control::VMENTRY_EXCEPTION_ERR_CODE, event.1 as u64);
++        w(control::VMENTRY_INSTRUCTION_LEN, event.2 as u64);
++        let window = if window { PROC_INT_WINDOW_EXITING } else { 0 };
++        w(control::PRIMARY_PROCBASED_EXEC_CONTROLS, (c.proc | window) as u64);
++
++        for &(i, sel, lim, ar, base) in &SEGS {
++            let s = rg.seg[i];
++            w(sel, s.selector as u64);
++            w(lim, s.limit as u64);
++            w(ar, ar_from_attrib(s.attrib) as u64);
++            w(base, s.base);
++        }
++        w(guest::GDTR_BASE, rg.seg[6].base);
++        w(guest::GDTR_LIMIT, rg.seg[6].limit as u64);
++        w(guest::IDTR_BASE, rg.seg[8].base);
++        w(guest::IDTR_LIMIT, rg.seg[8].limit as u64);
++        w(guest::CR0, c.cr0_real(rg.cr0));
++        w(guest::CR3, rg.cr3);
++        w(guest::CR4, c.cr4_real(rg.cr4));
++        w(guest::DR7, 0x400);
++        w(guest::RSP, rg.gpr[4]);
++        w(guest::RIP, rg.rip);
++        w(guest::RFLAGS, rg.rflags | 0x2);
++        w(guest::IA32_EFER_FULL, rg.efer);
++        w(guest::IA32_PAT_FULL, self.msrs.pat);
++        w(guest::IA32_DEBUGCTL_FULL, 0);
++        w(guest::IA32_SYSENTER_CS, self.msrs.sysenter_cs);
++        w(guest::IA32_SYSENTER_ESP, self.msrs.sysenter_esp);
++        w(guest::IA32_SYSENTER_EIP, self.msrs.sysenter_eip);
++        w(guest::INTERRUPTIBILITY_STATE, self.interruptibility as u64);
++        w(guest::ACTIVITY_STATE, 0);
++        w(guest::PENDING_DBG_EXCEPTIONS, 0);
++        w(guest::LINK_PTR_FULL, u64::MAX);
++    }
++
++    fn read_guest(&mut self) {
++        let mask0 = self.ctl.cr0_mask();
++        let mask4 = self.ctl.cr4_mask();
++        let rg = &mut self.regs;
++        for &(i, sel, lim, ar, base) in &SEGS {
++            rg.seg[i] = VmSeg {
++                selector: r(sel) as u16,
++                attrib: attrib_from_ar(r(ar) as u32),
++                limit: r(lim) as u32,
++                base: r(base),
++            };
++        }
++        rg.seg[6].base = r(guest::GDTR_BASE);
++        rg.seg[6].limit = r(guest::GDTR_LIMIT) as u32;
++        rg.seg[8].base = r(guest::IDTR_BASE);
++        rg.seg[8].limit = r(guest::IDTR_LIMIT) as u32;
++        rg.cr0 = (r(guest::CR0) & !mask0) | (rg.cr0 & mask0);
++        rg.cr3 = r(guest::CR3);
++        rg.cr4 = (r(guest::CR4) & !mask4) | (rg.cr4 & mask4);
++        rg.gpr[4] = r(guest::RSP);
++        rg.rip = r(guest::RIP);
++        rg.rflags = r(guest::RFLAGS);
++        rg.efer = r(guest::IA32_EFER_FULL);
++        self.msrs.pat = r(guest::IA32_PAT_FULL);
++        self.interruptibility = r(guest::INTERRUPTIBILITY_STATE) as u32;
++        // An event cut off by this exit is delivered again on the next entry (SDM 27.2.4).
++        let idt = r(ro::IDT_VECTORING_INFO) as u32;
++        if idt & INFO_VALID != 0 {
++            let err = if idt & (1 << 11) != 0 { r(ro::IDT_VECTORING_ERR_CODE) as u32 } else { 0 };
++            self.reinject = Some((idt & !(1 << 12), err, r(ro::VMEXIT_INSTRUCTION_LEN) as u32));
++        }
++    }
++}
++
++/// Host state for the VMCS, and what a VM exit does not restore by itself.
++struct HostState {
++    gdtr: [u8; 10],
++    idtr: [u8; 10],
++    tr: u16,
++    ldtr: u16,
++    ds: u16,
++    es: u16,
++    fs: u16,
++    gs: u16,
++    fs_base: u64,
++    gs_base: u64,
++}
++
++impl HostState {
++    unsafe fn save() -> Self {
++        let mut h = HostState { gdtr: [0; 10], idtr: [0; 10], tr: 0, ldtr: 0, ds: 0, es: 0, fs: 0, gs: 0, fs_base: 0, gs_base: 0 };
++        unsafe {
++            asm!("sgdt [{}]", in(reg) h.gdtr.as_mut_ptr(), options(nostack));
++            asm!("sidt [{}]", in(reg) h.idtr.as_mut_ptr(), options(nostack));
++            asm!("str {0:x}", out(reg) h.tr);
++            asm!("sldt {0:x}", out(reg) h.ldtr);
++            asm!("mov {0:x}, ds", out(reg) h.ds);
++            asm!("mov {0:x}, es", out(reg) h.es);
++            asm!("mov {0:x}, fs", out(reg) h.fs);
++            asm!("mov {0:x}, gs", out(reg) h.gs);
++            h.fs_base = rdmsr(IA32_FS_BASE);
++            h.gs_base = rdmsr(IA32_GS_BASE);
++        }
++        h
++    }
++
++    fn gdt_base(&self) -> u64 {
++        u64::from_le_bytes(self.gdtr[2..10].try_into().unwrap())
++    }
++
++    /// The TSS descriptor in the GDT (16 bytes in long mode).
++    fn tss_desc(&self) -> *mut u8 {
++        (self.gdt_base() + (self.tr & !7) as u64) as *mut u8
++    }
++
++    unsafe fn write(&self) {
++        unsafe {
++            let (cr0, cr3, cr4): (u64, u64, u64);
++            asm!("mov {}, cr0", out(reg) cr0);
++            asm!("mov {}, cr3", out(reg) cr3);
++            asm!("mov {}, cr4", out(reg) cr4);
++            let (cs, ss): (u16, u16);
++            asm!("mov {0:x}, cs", out(reg) cs);
++            asm!("mov {0:x}, ss", out(reg) ss);
++            let d = self.tss_desc();
++            let tr_base = (*d.add(2) as u64) | (*d.add(3) as u64) << 8 | (*d.add(4) as u64) << 16
++                | (*d.add(7) as u64) << 24 | (d.add(8).cast::<u32>().read_unaligned() as u64) << 32;
++            w(host::CR0, cr0);
++            w(host::CR3, cr3);
++            w(host::CR4, cr4);
++            w(host::CS_SELECTOR, (cs & !7) as u64);
++            w(host::SS_SELECTOR, (ss & !7) as u64);
++            // Data selectors come back as 0 after an exit; restore() puts the real ones back.
++            w(host::DS_SELECTOR, 0);
++            w(host::ES_SELECTOR, 0);
++            w(host::FS_SELECTOR, 0);
++            w(host::GS_SELECTOR, 0);
++            w(host::TR_SELECTOR, (self.tr & !7) as u64);
++            w(host::FS_BASE, self.fs_base);
++            w(host::GS_BASE, self.gs_base);
++            w(host::TR_BASE, tr_base);
++            w(host::GDTR_BASE, self.gdt_base());
++            w(host::IDTR_BASE, u64::from_le_bytes(self.idtr[2..10].try_into().unwrap()));
++            w(host::IA32_SYSENTER_CS, rdmsr(IA32_SYSENTER_CS));
++            w(host::IA32_SYSENTER_ESP, rdmsr(IA32_SYSENTER_ESP));
++            w(host::IA32_SYSENTER_EIP, rdmsr(IA32_SYSENTER_EIP));
++            w(host::IA32_EFER_FULL, rdmsr(IA32_EFER));
++            w(host::IA32_PAT_FULL, rdmsr(IA32_PAT));
++        }
++    }
++
++    /// After an exit: GDT/IDT limits (an exit sets them to 0xFFFF), the TSS limit (an exit sets
++    /// it to 0x67, which would cut off the I/O permission bitmap), LDTR and the data selectors.
++    unsafe fn restore(&self) {
++        unsafe {
++            asm!("lgdt [{}]", in(reg) self.gdtr.as_ptr(), options(nostack));
++            asm!("lidt [{}]", in(reg) self.idtr.as_ptr(), options(nostack));
++            // LTR needs an available (not busy) TSS descriptor.
++            *self.tss_desc().add(5) &= !0x02;
++            asm!("ltr {0:x}", in(reg) self.tr);
++            if self.ldtr != 0 {
++                asm!("lldt {0:x}", in(reg) self.ldtr);
++            }
++            asm!("mov ds, {0:x}", in(reg) self.ds);
++            asm!("mov es, {0:x}", in(reg) self.es);
++            if self.fs != 0 || self.gs != 0 {
++                // Loading a selector resets the base: put the bases back right after.
++                asm!("mov fs, {0:x}", in(reg) self.fs);
++                asm!("mov gs, {0:x}", in(reg) self.gs);
++                wrmsr(IA32_FS_BASE, self.fs_base);
++                wrmsr(IA32_GS_BASE, self.gs_base);
++            }
++        }
++    }
++}
++
++/// VMLAUNCH with the guest's general registers from `gpr` (rax rcx rdx rbx rsp rbp rsi rdi
++/// r8..r15; rsp is the VMCS's), stored back after the exit. Returns true if VMLAUNCH failed.
++#[inline(never)]
++unsafe fn launch(gpr: *mut u64) -> bool {
++    let failed: u64;
++    unsafe {
++        asm!(
++            "push rbx",
++            "push rbp",
++            "push rdi",                 // &gpr, found again at [rsp] after the exit
++            "mov rax, {host_rsp}",
++            "vmwrite rax, rsp",
++            "mov rax, {host_rip}",
++            "lea rdx, [rip + 2f]",
++            "vmwrite rax, rdx",
++            "mov rax, [rdi + 8*0]",
++            "mov rcx, [rdi + 8*1]",
++            "mov rdx, [rdi + 8*2]",
++            "mov rbx, [rdi + 8*3]",
++            "mov rbp, [rdi + 8*5]",
++            "mov rsi, [rdi + 8*6]",
++            "mov r8,  [rdi + 8*8]",
++            "mov r9,  [rdi + 8*9]",
++            "mov r10, [rdi + 8*10]",
++            "mov r11, [rdi + 8*11]",
++            "mov r12, [rdi + 8*12]",
++            "mov r13, [rdi + 8*13]",
++            "mov r14, [rdi + 8*14]",
++            "mov r15, [rdi + 8*15]",
++            "mov rdi, [rdi + 8*7]",
++            "vmlaunch",
++            // Still here: VMLAUNCH failed (CF or ZF set); the registers hold guest values.
++            "mov eax, 1",
++            "jmp 3f",
++            "2:",                       // VM exit: RSP is the host RSP written above
++            "push rdi",                 // guest rdi
++            "mov rdi, [rsp + 8]",       // &gpr
++            "mov [rdi + 8*0], rax",
++            "mov [rdi + 8*1], rcx",
++            "mov [rdi + 8*2], rdx",
++            "mov [rdi + 8*3], rbx",
++            "mov [rdi + 8*5], rbp",
++            "mov [rdi + 8*6], rsi",
++            "mov [rdi + 8*8], r8",
++            "mov [rdi + 8*9], r9",
++            "mov [rdi + 8*10], r10",
++            "mov [rdi + 8*11], r11",
++            "mov [rdi + 8*12], r12",
++            "mov [rdi + 8*13], r13",
++            "mov [rdi + 8*14], r14",
++            "mov [rdi + 8*15], r15",
++            "pop rax",
++            "mov [rdi + 8*7], rax",
++            "xor eax, eax",
++            "3:",
++            "pop rdi",
++            "pop rbp",
++            "pop rbx",
++            host_rsp = const host::RSP,
++            host_rip = const host::RIP,
++            inout("rdi") gpr => _,
++            out("rax") failed,
++            out("rcx") _, out("rdx") _, out("rsi") _,
++            out("r8") _, out("r9") _, out("r10") _, out("r11") _,
++            out("r12") _, out("r13") _, out("r14") _, out("r15") _,
++        );
++    }
++    failed != 0
++}
++
++impl Drop for Vm {
++    fn drop(&mut self) {
++        unsafe {
++            for (_, frame) in core::mem::take(&mut self.pages) {
++                deallocate_frame(frame);
++            }
++            for frame in self.owned.drain(..) {
++                deallocate_frame(frame);
++            }
++            deallocate_frame(self.vmcs);
++        }
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Boot self-test: the same guest as svm.rs step 3, through the VM interface userspace uses.
++// ---------------------------------------------------------------------------------------------
++
++pub fn selftest() {
++    if let Err(why) = supported() {
++        info!("iskra-vmx: skipped: {}", why);
++        return;
++    }
++    match test_io_exits() {
++        Ok(()) => {
++            info!("iskra-vmx: io exits: PASS");
++        }
++        Err(why) => {
++            error!("iskra-vmx: io exits: FAIL: {}", why);
++        }
++    }
++}
++
++/// A 32-bit paged guest prints a string to COM1 (every OUT exits) and halts.
++fn test_io_exits() -> Result<(), &'static str> {
++    //   0: BE 40 00 00 00   mov esi, 0x40   ; 5: 66 BA F8 03 mov dx, 0x3F8
++    //   9: AC lodsb ; 10: 84 C0 test al, al ; 12: 74 03 jz 17 ; 14: EE out dx, al ; 15: EB F8 jmp 9
++    //  17: F4 hlt
++    const CODE: [u8; 18] = [
++        0xBE, 0x40, 0x00, 0x00, 0x00, 0x66, 0xBA, 0xF8, 0x03, 0xAC, 0x84, 0xC0, 0x74, 0x03, 0xEE,
++        0xEB, 0xF8, 0xF4,
++    ];
++    const MESSAGE: &[u8] = b"Hello from a guest inside Iskra (VT-x)\0";
++    let mut vm = Vm::new().ok_or("cannot create a VM (VMX controls or memory)")?;
++    vm.host_irqs = false;
++    vm.write_mem(0, &CODE).ok_or("no memory")?;
++    vm.write_mem(0x40, MESSAGE).ok_or("no memory")?;
++    vm.write_mem(0x1000, &0x83u32.to_le_bytes()).ok_or("no memory")?; // PDE 0: 4 MiB page
++    let mut regs = VmRegs { rflags: 0x2, cr0: 0x8000_0011, cr3: 0x1000, cr4: 0x10, ..Default::default() };
++    let data = VmSeg { selector: 0x10, attrib: 0x0C93, limit: 0xFFFF_FFFF, base: 0 };
++    for i in [0, 2, 3, 4, 5] {
++        regs.seg[i] = data;
++    }
++    regs.seg[1] = VmSeg { selector: 0x08, attrib: 0x0C9B, limit: 0xFFFF_FFFF, base: 0 };
++    regs.seg[6] = VmSeg { limit: 0xFFFF, ..Default::default() };
++    regs.seg[7] = VmSeg { attrib: 0x0082, limit: 0xFFFF, ..Default::default() };
++    regs.seg[8] = VmSeg { limit: 0xFFFF, ..Default::default() };
++    regs.seg[9] = VmSeg { attrib: 0x008B, limit: 0xFFFF, ..Default::default() };
++    vm.set_regs(&regs);
++
++    let mut out = [0u8; 64];
++    let mut len = 0;
++    for _ in 0..200 {
++        let exit = vm.run().ok_or("VM run failed (VMX on / VMPTRLD)")?;
++        match exit.code {
++            SVM_EXIT_IOIO => {
++                let (is_in, size, port) = (exit.info1 & 1 != 0, (exit.info1 >> 4) & 7, exit.info1 >> 16);
++                if is_in || size != 1 || port != 0x3F8 || len == out.len() {
++                    error!("iskra-vmx: io exits: unexpected I/O {:#x}", exit.info1);
++                    return Err("unexpected I/O access");
++                }
++                let mut r = vm.regs();
++                out[len] = r.gpr[0] as u8;
++                len += 1;
++                r.rip = exit.info2;
++                vm.set_regs(&r);
++            }
++            SVM_EXIT_HLT => {
++                let text = core::str::from_utf8(&out[..len]).unwrap_or("<not utf-8>");
++                info!("iskra-vmx: io exits: guest wrote {} bytes to COM1: {:?}", len, text);
++                return if out[..len] == MESSAGE[..MESSAGE.len() - 1] { Ok(()) } else { Err("guest output differs") };
++            }
++            SVM_EXIT_INTR => {}
++            code => {
++                error!("iskra-vmx: io exits: exit {:#x} info1 {:#x} info2 {:#x}", code, exit.info1, exit.info2);
++                return Err("unexpected exit");
++            }
++        }
++    }
++    Err("guest did not halt")
++}
+diff --git a/src/scheme/sys/vmm.rs b/src/scheme/sys/vmm.rs
+index fa5aa446..1e98f862 100644
+--- a/src/scheme/sys/vmm.rs
++++ b/src/scheme/sys/vmm.rs
+@@ -1,6 +1,7 @@
+ //! Iskra: `/scheme/sys/vmm`, the hypervisor interface for userspace (hypervisor step 4).
+ //!
+-//! Opening `/scheme/sys/vmm` (root only) creates one VM with one vCPU (AMD SVM, nested paging).
++//! Opening `/scheme/sys/vmm` (root only) creates one VM with one vCPU (AMD SVM with nested paging,
++//! or Intel VT-x with EPT: arch/x86_shared/vmx.rs).
+ //! The file offset selects what a read or write means:
+ //!
+ //! | offset              | write                                   | read                          |
+@@ -46,7 +47,64 @@ const MAX_IO: usize = 1 << 20;
+ 
+ #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
+ mod imp {
+-    pub use crate::arch::svm::{VM_GPA_LIMIT, Vm, VmExit, VmRegs};
++    pub use crate::arch::svm::{VM_GPA_LIMIT, VmExit, VmRegs};
++    use crate::arch::{svm, vmx};
++
++    /// A VM on whichever back end this CPU has: AMD SVM or Intel VT-x. Both report exits with
++    /// SVM's codes, so userspace does not need to know which one runs it.
++    pub enum Vm {
++        Svm(svm::Vm),
++        Vmx(vmx::Vm),
++    }
++
++    macro_rules! each {
++        ($self:ident, $vm:ident => $e:expr) => {
++            match $self {
++                Vm::Svm($vm) => $e,
++                Vm::Vmx($vm) => $e,
++            }
++        };
++    }
++
++    impl Vm {
++        pub fn new() -> Option<Self> {
++            if vmx::supported().is_ok() {
++                vmx::Vm::new().map(Vm::Vmx)
++            } else {
++                svm::Vm::new().map(Vm::Svm)
++            }
++        }
++        pub fn regs(&self) -> VmRegs {
++            each!(self, vm => vm.regs())
++        }
++        pub fn set_regs(&mut self, r: &VmRegs) {
++            each!(self, vm => vm.set_regs(r))
++        }
++        pub fn run(&mut self) -> Option<VmExit> {
++            each!(self, vm => vm.run())
++        }
++        pub fn queue_interrupt(&mut self, vector: u8) {
++            each!(self, vm => vm.queue_interrupt(vector))
++        }
++        pub fn write_mem(&mut self, gpa: u64, data: &[u8]) -> Option<()> {
++            each!(self, vm => vm.write_mem(gpa, data))
++        }
++        pub fn read_mem(&self, gpa: u64, out: &mut [u8]) {
++            each!(self, vm => vm.read_mem(gpa, out))
++        }
++        pub fn assign_device(&mut self, bdf: u16) -> Option<()> {
++            each!(self, vm => vm.assign_device(bdf))
++        }
++        pub fn allow_ports(&mut self, base: u64, len: u64) -> Option<()> {
++            each!(self, vm => vm.allow_ports(base, len))
++        }
++        pub fn map_mmio(&mut self, base: u64, len: u64) -> Option<()> {
++            each!(self, vm => vm.map_mmio(base, len))
++        }
++        pub fn device_config(&self, reg: u8, write: Option<u32>) -> Option<u32> {
++            each!(self, vm => vm.device_config(reg, write))
++        }
++    }
+ }
+ 
+ /// A VM slot; `None` while a vCPU run has it checked out.
+-- 
+2.47.3
+
