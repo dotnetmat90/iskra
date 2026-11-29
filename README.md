@@ -16,10 +16,17 @@ On a Linux host (x86_64, or an arm64 VM such as OrbStack on Apple silicon):
 ./iskra build        # fetches Redox at REDOX_REV, overlays Iskra, builds .redox/build/x86_64/iskra/harddrive.img
 ./iskra test         # headless boot; passes when the login prompt appears on serial
 ./iskra run          # desktop over VNC on localhost:5900
+./iskra live         # USB stick / live image of the last build (docs/USB.md)
 ./iskra shots out/   # boots headless and saves screenshots (see tools/shots.py)
 ```
 
 `ISKRA_CONFIG=iskra-hv` builds the hypervisor development image (docs/ROADMAP.md, Phase 3).
+`ISKRA_CONFIG=iskra-hv-demo` starts **Chromium in a Linux VM** on Iskra's own hypervisor at boot
+(Intel VT-x or AMD SVM; docs/LINUX-VM.md). Where static.redox-os.org's prebuilt packages cannot be
+downloaded (it blocks some datacenter IPs), `ISKRA_FROM_SOURCE=1` builds everything from source
+(docs/PROXMOX.md).
+
+![Chromium in a Linux VM on the Iskra desktop](docs/media/chromium-typed.png)
 
 ## Layout
 
@@ -29,11 +36,11 @@ On a Linux host (x86_64, or an arm64 VM such as OrbStack on Apple silicon):
 | `recipes/` | Cookbook recipes for Iskra packages (`font-inter`, `iskra-shell`, …) |
 | `system/` | Patches to Redox components: `kernel` (hypervisor), `base` (boot splash), `orbital` (pointer) |
 | `overlay/` | Iskra's versions of upstream Redox files, copied over `.redox/` (listed in docs/PATCHES.md) |
-| `config/` | Image configurations: `iskra.toml`, `iskra-hv.toml` |
+| `config/` | Image configurations: `iskra.toml`, `iskra-hv.toml`, `iskra-hv-lite.toml`, `iskra-hv-demo.toml` |
 | `branding/` | Wallpaper, Orbital theme; copied into `/usr/share` by the orbdata recipe |
 | `design/` | The desktop design, as HTML pages (`design/desktop.html` …) and their generator in `design/src/` |
-| `docs/` | ISKRA.md (overview), DESIGN.md, ROADMAP.md, PATCHES.md, EXPERIMENTS.md, PROXMOX.md |
-| `tools/` | `shots.py` (headless screenshots) |
+| `docs/` | ISKRA.md (overview), DESIGN.md, ROADMAP.md, PATCHES.md, EXPERIMENTS.md, PROXMOX.md, LINUX-VM.md, USB.md |
+| `tools/` | `shots.py` (headless screenshots), `desk.py` (drive a VM over QMP and serial; screenshots, recordings) |
 
 ## Licence
 
