@@ -68,7 +68,9 @@ Open the VM's console in the web UI. Login: `user`, empty password.
 ## Hetzner: hypervisor testing
 
 Iskra's hypervisor uses AMD SVM, so it needs an **AMD** server (Hetzner's AX line, Ryzen or
-EPYC). On an Intel server Iskra and its desktop run fine, but `iskra-vmm-*` cannot.
+EPYC). On an Intel server Iskra and its desktop run fine, but `iskra-vmm-*` cannot until the
+Intel back end exists; see [Intel servers](#intel-servers-vt-x) below for what an Intel server is
+used for meanwhile.
 
 Two levels of virtualization are involved: Proxmox runs Iskra (level 1), and Iskra runs a Linux
 VM (level 2). So the Iskra VM itself must see SVM, which takes **CPU type `host`** plus nested
@@ -162,3 +164,54 @@ A window showing the Linux VM's screen on the desktop is in progress; this is wh
 first real-hardware test.
 
 Leave `qm terminal` with Ctrl-O.
+
+## Intel servers (VT-x)
+
+On an Intel server, H1 (SSH) and H2 (build VM) work as written, with these differences:
+
+- **H0:** check `kvm_intel` instead of `kvm_amd`:
+
+  ```bash
+  lscpu | grep -E 'Vendor ID|Model name'        # GenuineIntel
+  cat /sys/module/kvm_intel/parameters/nested  # must say Y
+  ```
+
+  If it says N: stop all VMs, then
+
+  ```bash
+  echo "options kvm_intel nested=1" > /etc/modprobe.d/kvm-intel.conf
+  modprobe -r kvm_intel && modprobe kvm_intel
+  ```
+
+- **H2:** `./iskra check` should show `GenuineIntel`, `KVM: present` and `nested (kvm_intel): Y`.
+  Builds and `./iskra test` of the normal image (`./iskra build`, no `ISKRA_CONFIG`) run at full
+  speed. Skip the `iskra-hv` SVM self-test: it needs AMD.
+- **H3:** create the VM the same way (`--cpu host` passes VT-x through). Iskra and its desktop
+  run; `iskra-vmm-*` reports that the CPU has no SVM.
+
+### The Intel back end (planned)
+
+The hypervisor gets a second back end for Intel VT-x behind the same `/scheme/sys/vmm` interface,
+so the userspace VMMs (`iskra-vmm-linux` and everything above it) stay unchanged. Steps, each with
+a kernel self-test like the AMD ones:
+
+1. **VMX on:** feature checks, VMXON region, a VMCS; a self-test guest runs `hlt` and exits.
+2. **EPT:** guest memory through Intel's extended page tables.
+3. **I/O exits and the VMM interface:** Intel exit reasons mapped to the exit codes the VMMs
+   already handle.
+4. **Interrupts, long mode, MSRs:** `iskra-vmm-linux` boots Linux on Intel.
+5. **Passthrough** with Intel's IOMMU (VT-d) instead of AMD-Vi.
+
+Code sources, by license (Iskra's kernel is MIT, like Redox's):
+
+| Source | License | Use |
+|---|---|---|
+| FreeBSD bhyve, `sys/amd64/vmm/intel/` (`vmx.c`, `vmcs.c`, `ept.c`) | BSD-2 | Port freely, keeping its copyright notice |
+| xhyve, ACRN | BSD | Further references |
+| Rust `x86` crate (VMX instructions, VMCS field numbers) | MIT/Apache | Use directly |
+| Linux KVM, `arch/x86/kvm/vmx/` | GPL-2 | **Do not copy**: it would make the kernel GPL. Use Intel's SDM vol. 3C instead |
+
+**Testing:** QEMU cannot emulate VT-x (it can emulate SVM), so every step is tested on a real
+Intel CPU: the build VM from H2, with nested VT-x, is the test machine. The self-test runs as
+`ISKRA_CONFIG=iskra-hv ISKRA_QEMU_CPU=host ./iskra test` with the VMX marker in
+`ISKRA_BOOT_MARKER`, once step 1 exists.
