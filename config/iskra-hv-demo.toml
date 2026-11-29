@@ -1,0 +1,15 @@
+# Demo image: iskra-hv-lite that starts Chromium in a Linux VM (iskra-vmm-linux --chromium) at boot,
+# in a "Linux VM" window on the desktop. Needs VT-x or AMD SVM with nested paging (a Proxmox VM
+# with CPU type host, or real hardware), and 4 GiB of RAM or more (the guest takes 2 GiB).
+#   ISKRA_FROM_SOURCE=1 ISKRA_CONFIG=iskra-hv-demo ./iskra build
+# The VMM needs root, and init runs it as root: the desktop user cannot open /scheme/sys/vmm.
+# It runs after 20_orbital (init.d order) and waits for the desktop to open its window.
+# Iskra is an independent fork and is not affiliated with or endorsed by the Redox OS nonprofit.
+
+include = ["iskra-hv-lite.toml"]
+
+[[files]]
+path = "/usr/lib/init.d/30_linux_vm"
+data = """
+nowait iskra-vmm-linux --chromium
+"""

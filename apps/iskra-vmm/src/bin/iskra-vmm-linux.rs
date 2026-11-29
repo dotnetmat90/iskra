@@ -1,10 +1,12 @@
 //! iskra-vmm-linux: boot a Linux kernel in a VM on Iskra's hypervisor (hypervisor step 7).
 //!
-//! A deliberately small VMM: 64-bit Linux boot protocol (bzImage + initramfs), 256 MiB of RAM,
-//! CPUID passthrough minus what it cannot provide, an 8250/16450 serial port wired to this
-//! terminal (input and output, with interrupts), an 8259 PIC and an 8254 PIT for the timer,
-//! CMOS clock registers, and "nothing here" (0xFF) for every other port. No PCI, no ACPI, no
-//! local APIC: the kernel command line tells Linux not to look for them. Must run as root.
+//! A deliberately small VMM: 64-bit Linux boot protocol (bzImage + initramfs), 256 MiB of RAM by
+//! default (`--ram MIB`), CPUID passthrough minus what it cannot provide, an 8250/16450 serial port
+//! wired to this terminal (input and output, with interrupts), two cascaded 8259 PICs and an 8254
+//! PIT for the timer, CMOS clock registers, an i8042 PS/2 controller with keyboard and mouse plus
+//! VMware's absolute-pointer backdoor (Linux's vmmouse driver), and "nothing here" (0xFF) for
+//! every other port. No PCI, no ACPI, no local APIC: the kernel command line tells Linux not to
+//! look for them. Must run as root.
 //!
 //! The default initramfs starts a BusyBox shell on the serial console; type `exit` to power the
 //! VM off. Input can also be piped in, e.g. `printf 'uname -a\nexit\n' | iskra-vmm-linux`.
@@ -19,9 +21,15 @@
 //!
 //! Display: a 1024x768 32-bit linear framebuffer above RAM, described to Linux in the boot
 //! parameters (screen_info), so Linux's simpledrm and framebuffer console draw into it; a thread
-//! copies it into an Iskra window ten times a second. Without a desktop it stays headless.
+//! copies it into an Iskra window ten times a second. Keys, pointer, buttons and wheel in that
+//! window go to the guest's PS/2 keyboard and (absolute) mouse. Without a desktop it stays headless.
 //!
-//! Usage: iskra-vmm-linux [bzImage] [initramfs] [extra kernel arguments...]
+//! `--chromium` boots the Chromium guest instead (Alpine, Xorg, Chromium full screen on the VM
+//! display; /usr/share/iskra-vmm/initramfs-chromium.img, 2 GiB of RAM). Add
+//! `iskra.url=https://...` as an extra kernel argument to open another page.
+//!
+//! Usage: iskra-vmm-linux [--ram MIB] [--chromium] [--pass BB:DD.F] [bzImage] [initramfs]
+//!        [extra kernel arguments...]
 
 use std::{
     arch::x86_64::{__cpuid_count, _rdtsc},
@@ -35,17 +43,19 @@ use std::{
 };
 
 use iskra_vmm::{
-    EXIT_CPUID, EXIT_HLT, EXIT_INTR, EXIT_IO, EXIT_MSR, EXIT_NPF, EXIT_SHUTDOWN, EXIT_XSETBV,
+    EXIT_CPUID, EXIT_HLT, EXIT_INTR, EXIT_IO, EXIT_MSR, EXIT_NPF, EXIT_SHUTDOWN, EXIT_VMMCALL, EXIT_XSETBV,
     RFLAGS_IF, Regs, Seg, Vm,
 };
 
-const RAM: u64 = 256 << 20;
+/// Default guest RAM; `--ram MIB` changes it (up to just below the framebuffer).
+const RAM_DEFAULT_MIB: u64 = 256;
 // Guest-physical layout (below 1 MiB, inside RAM).
 const GDT_AT: u64 = 0x6000;
 const BOOT_PARAMS_AT: u64 = 0x7000;
 const PAGE_TABLES_AT: u64 = 0x9000; // PML4, PDPT, PD (identity map of the first 1 GiB)
 const CMDLINE_AT: u64 = 0x20000;
-const INITRD_AT: u64 = 96 << 20;
+/// Lowest initramfs address; it goes higher when the decompressed kernel reaches past it.
+const INITRD_MIN: u64 = 96 << 20;
 // Framebuffer: guest-physical, above RAM (not in the e820 map), XRGB8888.
 const FB_AT: u64 = 0xD000_0000;
 const FB_W: usize = 1024;
@@ -54,7 +64,7 @@ const FB_H: usize = 768;
 const CMDLINE: &str = "console=tty0 console=ttyS0 earlyprintk=serial,ttyS0,115200 rdinit=/init \
     nolapic noapic acpi=off pci=off nosmp nokaslr hpet=disable \
     tsc=reliable no_timer_check lpj=4000000 \
-    i8042.noaux i8042.nokbd i8042.nopnp mitigations=off nopti panic=-1";
+    i8042.nopnp mitigations=off nopti panic=-1";
 
 const PIT_HZ: f64 = 1_193_182.0;
 
@@ -69,8 +79,27 @@ fn main() -> io::Result<()> {
         }
         _ => None,
     };
+    let mut ram_mib = None;
+    if let Some(i) = args.iter().position(|a| a == "--ram") {
+        let v = args.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+        ram_mib = Some(v.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--ram wants MiB"))?);
+        args.drain(i..i + 2);
+    }
+    let chromium = match args.iter().position(|a| a == "--chromium") {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    };
+    let ram = ram_mib.unwrap_or(if chromium { 2048 } else { RAM_DEFAULT_MIB }) << 20;
+    if !(64 << 20..=FB_AT).contains(&ram) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "--ram: 64 MiB up to 3328 MiB"));
+    }
+    let default_initrd =
+        if chromium { "/usr/share/iskra-vmm/initramfs-chromium.img" } else { "/usr/share/iskra-vmm/initramfs.cpio" };
     let kernel_path = args.get(1).map(String::as_str).unwrap_or("/usr/share/iskra-vmm/vmlinuz");
-    let initrd_path = args.get(2).map(String::as_str).unwrap_or("/usr/share/iskra-vmm/initramfs.cpio");
+    let initrd_path = args.get(2).map(String::as_str).unwrap_or(default_initrd);
     let extra = args.get(3..).map(|a| a.join(" ")).unwrap_or_default();
 
     // Linux's own quick TSC calibration fails under emulation; measure the rate and pass it on.
@@ -81,14 +110,14 @@ fn main() -> io::Result<()> {
     let initrd = fs::read(initrd_path)?;
     let vm = Vm::new()?;
     let cmdline = if pass.is_some() { CMDLINE.replace("pci=off", "pci=conf1,nomsi") } else { CMDLINE.into() };
-    let entry = load_linux(&vm, &kernel, &initrd, &format!("{cmdline} {extra}"))?;
+    let entry = load_linux(&vm, ram, &kernel, &initrd, &format!("{cmdline} {extra}"))?;
     let device = pass.map(|bdf| Passthrough::new(&vm, bdf)).transpose()?;
     eprintln!(
         "[iskra-vmm-linux] {} ({} KiB) + initramfs ({} KiB), {} MiB RAM, entry {entry:#x}",
         kernel_path,
         kernel.len() / 1024,
         initrd.len() / 1024,
-        RAM >> 20
+        ram >> 20
     );
 
     let mut regs = Regs::long64(PAGE_TABLES_AT);
@@ -105,7 +134,8 @@ fn main() -> io::Result<()> {
     // Frames are read from guest memory here, between runs (reading while the guest runs is not
     // safe on Iskra's /scheme/sys/vmm), and handed to the window thread.
     let (frame_tx, frames) = mpsc::sync_channel::<Vec<u8>>(1);
-    thread::spawn(move || display(frames));
+    let (ui_tx, ui) = mpsc::channel::<Ui>();
+    thread::spawn(move || display(frames, ui_tx));
     let mut next_frame = Instant::now();
 
     // Terminal input arrives on its own thread so the VM never blocks on it.
@@ -126,6 +156,9 @@ fn main() -> io::Result<()> {
     let mut exits: u64 = 0;
     loop {
         m.take_input(&input);
+        while let Ok(event) = ui.try_recv() {
+            m.ps2.ui(event);
+        }
         m.poll_device()?;
         m.deliver(&vm)?;
         if Instant::now() >= next_frame {
@@ -157,6 +190,13 @@ fn main() -> io::Result<()> {
                     r.gpr[2] = 0;
                 }
                 r.rip += 2;
+                vm.set_regs(&r)?;
+            }
+            EXIT_VMMCALL => {
+                // A hypercall (Linux may try KVM's): none exist, answer -KVM_ENOSYS.
+                let mut r = vm.regs()?;
+                r.gpr[0] = (-1000i64) as u64;
+                r.rip += 3;
                 vm.set_regs(&r)?;
             }
             EXIT_XSETBV => {
@@ -204,7 +244,7 @@ fn main() -> io::Result<()> {
                 // Outside RAM: hardware Linux probes for but this VMM does not have. Back the page
                 // with 0xFF bytes, the PC convention for "no device here", and let it continue.
                 let page = exit.info2 & !0xFFF;
-                if exit.info2 < RAM || m.absent_pages >= 64 {
+                if exit.info2 < ram || m.absent_pages >= 64 {
                     let r = vm.regs()?;
                     eprintln!(
                         "\n[iskra-vmm-linux] unexpected nested page fault at {:#x} (rip {:#x})",
@@ -233,7 +273,7 @@ fn main() -> io::Result<()> {
 }
 
 /// Load a bzImage per the Linux x86 boot protocol (64-bit entry). Returns the entry address.
-fn load_linux(vm: &Vm, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Result<u64> {
+fn load_linux(vm: &Vm, ram: u64, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Result<u64> {
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
     if kernel.len() < 0x1000 || &kernel[0x202..0x206] != b"HdrS" {
         return Err(bad("not a bzImage"));
@@ -249,15 +289,22 @@ fn load_linux(vm: &Vm, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Resul
     };
     let load_at = u64_at(0x258); // pref_address
     let payload = &kernel[(setup_sects + 1) * 512..];
+    // The kernel decompresses itself into load_at .. load_at + init_size; the initramfs goes
+    // after that (2 MiB aligned), and must fit in RAM.
+    let init_size = u32::from_le_bytes(kernel[0x260..0x264].try_into().unwrap()) as u64;
+    let initrd_at = INITRD_MIN.max((load_at + init_size).next_multiple_of(2 << 20));
+    if initrd_at + initrd.len() as u64 > ram {
+        return Err(bad("initramfs does not fit in guest RAM (use --ram)"));
+    }
 
     // All of RAM is populated up front (zeros), including the legacy hole below 1 MiB that
     // Linux scans for BIOS tables.
     let zeros = vec![0u8; 1 << 20];
-    for mib in 0..(RAM >> 20) {
+    for mib in 0..(ram >> 20) {
         vm.write_mem(mib << 20, &zeros)?;
     }
     vm.write_mem(load_at, payload)?;
-    vm.write_mem(INITRD_AT, initrd)?;
+    vm.write_mem(initrd_at, initrd)?;
     let mut cmd = cmdline.as_bytes().to_vec();
     cmd.push(0);
     vm.write_mem(CMDLINE_AT, &cmd)?;
@@ -275,11 +322,11 @@ fn load_linux(vm: &Vm, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Resul
     bp[0x1F1..hdr_end].copy_from_slice(&kernel[0x1F1..hdr_end]);
     bp[0x210] = 0xFF; // type_of_loader: undefined
     bp[0x211] |= 0x80; // loadflags: CAN_USE_HEAP
-    bp[0x218..0x21C].copy_from_slice(&(INITRD_AT as u32).to_le_bytes()); // ramdisk_image
+    bp[0x218..0x21C].copy_from_slice(&(initrd_at as u32).to_le_bytes()); // ramdisk_image
     bp[0x21C..0x220].copy_from_slice(&(initrd.len() as u32).to_le_bytes()); // ramdisk_size
     bp[0x228..0x22C].copy_from_slice(&(CMDLINE_AT as u32).to_le_bytes()); // cmd_line_ptr
     // e820 map: low memory and everything from 1 MiB.
-    let e820: [(u64, u64, u32); 2] = [(0, 0x9F000, 1), (1 << 20, RAM - (1 << 20), 1)];
+    let e820: [(u64, u64, u32); 2] = [(0, 0x9F000, 1), (1 << 20, ram - (1 << 20), 1)];
     bp[0x1E8] = e820.len() as u8;
     for (i, (addr, size, kind)) in e820.iter().enumerate() {
         let o = 0x2D0 + 20 * i;
@@ -300,6 +347,34 @@ fn load_linux(vm: &Vm, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Resul
     bp[0x26..0x2E].copy_from_slice(&[8, 16, 8, 8, 8, 0, 8, 24]); // red, green, blue, rsvd size/pos
     vm.write_mem(BOOT_PARAMS_AT, &bp)?;
     Ok(load_at + 0x200) // startup_64
+}
+
+/// CMOS clock register `index` (BCD, 24-hour) for the current UTC time, so the guest's clock is
+/// right from boot.
+fn rtc(index: u8) -> u8 {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (days, rem) = ((secs / 86400) as i64, secs % 86400);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + (month <= 2) as i64;
+    let v = match index {
+        0x00 => rem % 60,
+        0x02 => rem / 60 % 60,
+        0x04 => rem / 3600,
+        0x06 => (days + 4).rem_euclid(7) as u64 + 1, // 1970-01-01 was a Thursday; Sunday = 1
+        0x07 => day as u64,
+        0x08 => month as u64,
+        0x09 => (year % 100) as u64,
+        _ => (year / 100) as u64, // 0x32: century
+    };
+    ((v / 10) << 4 | v % 10) as u8
 }
 
 /// TSC rate of this CPU in kHz, measured against the wall clock over 50 ms.
@@ -346,10 +421,12 @@ fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
             _ => host(leaf, sub),
         },
         0x4000_0000 => {
-            // Hypervisor signature "IskraIskraIs".
-            let sig = b"IskraIskraIs";
+            // Hypervisor signature: KVM's, with no KVM features (leaf 0x4000_0001 is all zero), so
+            // Linux uses no paravirtual interfaces. Linux enables its VMware absolute mouse
+            // (vmmouse, emulated here) only under a hypervisor it knows, VMware or KVM.
+            let sig = b"KVMKVMKVM\0\0\0";
             let w = |i: usize| u32::from_le_bytes(sig[i..i + 4].try_into().unwrap());
-            (0x4000_0000, w(0), w(4), w(8))
+            (0x4000_0001, w(0), w(4), w(8))
         }
         0x8000_0000 => (max_ext.min(0x8000_0008), 0, 0, 0),
         0x8000_0001 if max_ext >= 0x8000_0001 => {
@@ -388,6 +465,13 @@ struct Machine {
     pic_isr: u8,
     /// Initialization bytes still expected on port 0x21 after ICW1, in order; empty = normal mode.
     pic_icw: Vec<Icw>,
+    // Slave 8259 PIC on the master's IRQ 2 (IRQs 8-15): vector base, mask, in-service bits.
+    pic2_base: u8,
+    pic2_mask: u8,
+    pic2_isr: u8,
+    pic2_icw: Vec<Icw>,
+    /// i8042 PS/2 controller, keyboard, mouse (IRQ 1 and 12) and the VMware mouse backdoor.
+    ps2: Ps2,
     // 8254 PIT channel 0.
     pit_reload: u16,
     pit_lsb: Option<u8>,
@@ -516,6 +600,11 @@ impl Machine {
             pic_mask: 0xFF,
             pic_isr: 0,
             pic_icw: Vec::new(),
+            pic2_base: 0x70,
+            pic2_mask: 0xFF,
+            pic2_isr: 0,
+            pic2_icw: Vec::new(),
+            ps2: Ps2::new(),
             pit_reload: 0,
             pit_lsb: None,
             pit_since: Instant::now(),
@@ -579,12 +668,17 @@ impl Machine {
     }
 
     /// The IRQ to inject next, if any: one at a time (the PIC has nothing in service, which also
-    /// matches the kernel's single pending-interrupt slot), timer before serial, masks respected.
+    /// matches the kernel's single pending-interrupt slot), in PC priority order (0, 1, 2 = the
+    /// slave's 8-15, then 3-7), masks respected.
     fn next_irq(&self) -> Option<u8> {
-        if self.pic_isr != 0 {
+        if self.pic_isr != 0 || self.pic2_isr != 0 {
             None
         } else if self.timer_pending && self.pic_mask & 0x01 == 0 {
             Some(0)
+        } else if self.ps2.irq1 && self.pic_mask & 0x02 == 0 {
+            Some(1)
+        } else if self.ps2.irq12 && self.pic_mask & 0x04 == 0 && self.pic2_mask & 0x10 == 0 {
+            Some(12)
         } else if self.uart_irq().is_some() && self.pic_mask & 0x10 == 0 {
             Some(4)
         } else if self.device.as_ref().is_some_and(|d| d.pending) && self.pic_mask & (1 << DEVICE_IRQ) == 0 {
@@ -663,9 +757,19 @@ impl Machine {
 
     fn deliver(&mut self, vm: &Vm) -> io::Result<()> {
         let Some(irq) = self.next_irq() else { return Ok(()) };
-        if irq == 0 {
-            self.timer_pending = false;
-            self.ticks += 1;
+        match irq {
+            0 => {
+                self.timer_pending = false;
+                self.ticks += 1;
+            }
+            1 => self.ps2.irq1 = false,
+            12 => self.ps2.irq12 = false,
+            _ => {}
+        }
+        if irq >= 8 {
+            self.pic_isr |= 1 << 2; // the cascade line
+            self.pic2_isr |= 1 << (irq - 8);
+            return vm.inject(self.pic2_base + (irq - 8));
         }
         self.pic_isr |= 1 << irq;
         vm.inject(self.pic_base + irq)
@@ -679,6 +783,11 @@ impl Machine {
         if exit.info1 & (1 << 2) != 0 {
             eprintln!("\n[iskra-vmm-linux] string I/O on port {port:#x} is not supported (rip {:#x})", r.rip);
             std::process::exit(1);
+        }
+        if port == VMWARE_PORT && is_in && size == 4 {
+            self.ps2.backdoor(&mut r);
+            r.rip = exit.info2;
+            return vm.set_regs(&r);
         }
         if (0xCF8..=0xCFF).contains(&port) {
             let mask: u64 = match size {
@@ -736,6 +845,10 @@ impl Machine {
             0x3FF => self.scr,
             0x20 => self.pic_isr,                        // PIC ISR (OCW3 read-select ignored)
             0x21 => self.pic_mask,
+            0xA0 => self.pic2_isr,
+            0xA1 => self.pic2_mask,
+            0x60 => self.ps2.read_data(),
+            0x64 => self.ps2.status(),
             0x40 => {
                 // PIT channel 0 counter, counting down from the reload value.
                 let reload = if self.pit_reload == 0 { 65536.0 } else { self.pit_reload as f64 };
@@ -747,6 +860,7 @@ impl Machine {
                 0x0A => 0x26,                            // UIP clear
                 0x0B => 0x02,                            // 24-hour, BCD
                 0x0D => 0x80,                            // valid RAM/time
+                i @ (0x00 | 0x02 | 0x04 | 0x06 | 0x07 | 0x08 | 0x09 | 0x32) => rtc(i),
                 _ => 0,
             },
             _ => 0xFF,                                   // nothing here
@@ -807,6 +921,31 @@ impl Machine {
                     self.pic_base = v & 0xF8;
                 }
             }
+            0xA0 if v & 0x10 != 0 => {
+                self.pic2_icw = vec![Icw::VectorBase];
+                if v & 0x02 == 0 {
+                    self.pic2_icw.push(Icw::Cascade);
+                }
+                if v & 0x01 != 0 {
+                    self.pic2_icw.push(Icw::Mode);
+                }
+            }
+            0xA0 if v & 0x18 == 0 && v & 0x20 != 0 => {
+                if v & 0x40 != 0 {
+                    self.pic2_isr &= !(1 << (v & 7));
+                } else {
+                    self.pic2_isr &= self.pic2_isr.wrapping_sub(1);
+                }
+            }
+            0xA0 => {}
+            0xA1 if self.pic2_icw.is_empty() => self.pic2_mask = v,
+            0xA1 => {
+                if self.pic2_icw.remove(0) == Icw::VectorBase {
+                    self.pic2_base = v & 0xF8;
+                }
+            }
+            0x60 => self.ps2.write_data(v),
+            0x64 => self.ps2.command(v),
             0x43 => {
                 // Mode/command: channel 0, lobyte/hibyte access starts a new reload value.
                 if v >> 6 == 0 && (v >> 4) & 3 == 3 {
@@ -828,27 +967,331 @@ impl Machine {
     }
 }
 
-/// Show guest frames (from the VM loop) in an Iskra window. Returns without a desktop (no
-/// Orbital), so the serial console keeps working on its own.
+/// Input from the VM's window, for the PS/2 devices.
+enum Ui {
+    /// Orbital scancode (PS/2 set 1, extended keys without their 0xE0), pressed.
+    Key(u8, bool),
+    /// Pointer position in framebuffer pixels.
+    Pointer(i32, i32),
+    /// Left, middle, right.
+    Buttons(bool, bool, bool),
+    /// Wheel steps, up positive.
+    Wheel(i32),
+}
+
+/// VMware's I/O backdoor port, as used by Linux's vmmouse driver.
+const VMWARE_PORT: u16 = 0x5658;
+const VMWARE_MAGIC: u32 = 0x564D_5868;
+
+/// i8042 PS/2 controller with a keyboard (IRQ 1) and a mouse (IRQ 12), and the VMware absolute
+/// pointer behind the backdoor port. The controller translates to scancode set 1 (Linux's
+/// default), which is what Orbital's scancodes already are, so keys pass straight through.
+/// The VMware pointer is the PS/2 mouse plus a queue of absolute positions read through the
+/// backdoor; a 3-byte PS/2 packet tells Linux to read the queue. Without it (Linux decided
+/// against vmmouse), the mouse sends ordinary relative packets.
+struct Ps2 {
+    /// Controller configuration byte: 0x01 keyboard IRQ, 0x02 mouse IRQ, 0x10/0x20 port disabled,
+    /// 0x40 translation.
+    ctr: u8,
+    /// The output buffer: (byte, came from the mouse).
+    out: Option<(u8, bool)>,
+    /// Controller command answers, then keyboard bytes, then mouse bytes, in that priority.
+    ctl: VecDeque<u8>,
+    kbd: VecDeque<u8>,
+    aux: VecDeque<u8>,
+    /// Controller command waiting for its data byte on port 0x60.
+    pending: Option<u8>,
+    kbd_param: Option<u8>,
+    aux_param: Option<u8>,
+    /// The mouse reports movement (enabled with 0xF4).
+    streaming: bool,
+    irq1: bool,
+    irq12: bool,
+    /// VMware absolute pointer: on, and its queue of 4-word reports.
+    vmmouse: bool,
+    vm_queue: VecDeque<u32>,
+    pos: (i32, i32),
+    buttons: (bool, bool, bool),
+}
+
+impl Ps2 {
+    fn new() -> Self {
+        Ps2 {
+            ctr: 0x65,
+            out: None,
+            ctl: VecDeque::new(),
+            kbd: VecDeque::new(),
+            aux: VecDeque::new(),
+            pending: None,
+            kbd_param: None,
+            aux_param: None,
+            streaming: false,
+            irq1: false,
+            irq12: false,
+            vmmouse: false,
+            vm_queue: VecDeque::new(),
+            pos: (0, 0),
+            buttons: (false, false, false),
+        }
+    }
+
+    /// Load the next byte into the empty output buffer and raise its interrupt.
+    fn refill(&mut self) {
+        if self.out.is_some() {
+            return;
+        }
+        if let Some(b) = self.ctl.pop_front() {
+            self.out = Some((b, false));
+        } else if let Some(b) = self.kbd.pop_front() {
+            self.out = Some((b, false));
+            self.irq1 = self.ctr & 0x01 != 0;
+        } else if let Some(b) = self.aux.pop_front() {
+            self.out = Some((b, true));
+            self.irq12 = self.ctr & 0x02 != 0;
+        }
+    }
+
+    fn status(&mut self) -> u8 {
+        self.refill();
+        // SYS flag, keyboard unlocked, output full, mouse data.
+        0x14 | match self.out {
+            Some((_, aux)) => 0x01 | (aux as u8) << 5,
+            None => 0,
+        }
+    }
+
+    fn read_data(&mut self) -> u8 {
+        self.refill();
+        let b = self.out.take().map_or(0, |(b, _)| b);
+        self.refill();
+        b
+    }
+
+    fn command(&mut self, c: u8) {
+        match c {
+            0x20 => self.ctl.push_back(self.ctr),
+            0x21..=0x3F => self.ctl.push_back(0),
+            0x60 | 0xD1..=0xD4 => self.pending = Some(c),
+            0xA7 => self.ctr |= 0x20,
+            0xA8 => self.ctr &= !0x20,
+            0xA9 | 0xAB => self.ctl.push_back(0x00), // port tests: no error
+            0xAA => self.ctl.push_back(0x55),        // self-test passed
+            0xAD => self.ctr |= 0x10,
+            0xAE => self.ctr &= !0x10,
+            0xC0 => self.ctl.push_back(0x00),
+            0xD0 => self.ctl.push_back(0x01),
+            _ => {} // output port pulses, reset: ignored
+        }
+        self.refill();
+    }
+
+    fn write_data(&mut self, v: u8) {
+        match self.pending.take() {
+            Some(0x60) => self.ctr = v,
+            Some(0xD1) => {}
+            Some(0xD2) => self.kbd.push_back(v), // loopback as if from the keyboard
+            Some(0xD3) => self.aux.push_back(v), // ... or from the mouse
+            Some(0xD4) => self.mouse_command(v),
+            _ => self.keyboard_command(v),
+        }
+        self.refill();
+    }
+
+    fn keyboard_command(&mut self, v: u8) {
+        if self.kbd_param.take().is_some() {
+            self.kbd.push_back(0xFA); // LEDs, typematic rate, scancode set: acknowledged
+            return;
+        }
+        match v {
+            0xFF => self.kbd.extend([0xFA, 0xAA]),       // reset, self-test passed
+            0xF2 => self.kbd.extend([0xFA, 0xAB, 0x41]), // MF2 keyboard (translated ID)
+            0xEE => self.kbd.push_back(0xEE),            // echo
+            0xED | 0xF0 | 0xF3 => {
+                self.kbd_param = Some(v);
+                self.kbd.push_back(0xFA);
+            }
+            _ => self.kbd.push_back(0xFA),
+        }
+    }
+
+    fn mouse_command(&mut self, v: u8) {
+        if self.aux_param.take().is_some() {
+            self.aux.push_back(0xFA); // sample rate, resolution: acknowledged
+            return;
+        }
+        match v {
+            0xFF => {
+                self.streaming = false;
+                self.aux.extend([0xFA, 0xAA, 0x00]); // reset: self-test passed, ID 0
+            }
+            0xF2 => self.aux.extend([0xFA, 0x00]),             // ID: standard mouse
+            0xE9 => self.aux.extend([0xFA, 0x00, 0x02, 0x64]), // status: 4 counts/mm, 100/s
+            0xEB => self.aux.extend([0xFA, 0x08, 0x00, 0x00]), // read data: no motion
+            0xE8 | 0xF3 => {
+                self.aux_param = Some(v);
+                self.aux.push_back(0xFA);
+            }
+            0xF4 => {
+                self.streaming = true;
+                self.aux.push_back(0xFA);
+            }
+            0xF5 | 0xF6 => {
+                self.streaming = false;
+                self.aux.push_back(0xFA);
+            }
+            _ => self.aux.push_back(0xFA),
+        }
+    }
+
+    /// The VMware backdoor (`in eax, dx` with eax = magic, ecx = command, ebx = argument).
+    fn backdoor(&mut self, r: &mut Regs) {
+        let (eax, ebx, cmd) = (r.gpr[0] as u32, r.gpr[3] as u32, r.gpr[1] as u16);
+        let set = |r: &mut Regs, i: usize, v: u32| r.gpr[i] = (r.gpr[i] & !0xFFFF_FFFF) | v as u64;
+        if eax != VMWARE_MAGIC {
+            return;
+        }
+        match cmd {
+            10 => {
+                // GETVERSION: version in eax, magic in ebx says "VMware here".
+                set(r, 0, 6);
+                set(r, 3, VMWARE_MAGIC);
+            }
+            39 => {
+                // ABSPOINTER_DATA: ebx words from the queue into eax, ebx, ecx, edx.
+                for reg in [0, 3, 1, 2].into_iter().take(ebx.min(4) as usize) {
+                    let w = self.vm_queue.pop_front().unwrap_or(0);
+                    set(r, reg, w);
+                }
+            }
+            40 => set(r, 0, self.vm_queue.len() as u32), // ABSPOINTER_STATUS: queued words
+            41 => match ebx {
+                // ABSPOINTER_COMMAND
+                0x4541_4552 => {
+                    // enable: the queue starts with the version ID
+                    self.vm_queue.clear();
+                    self.vm_queue.push_back(0x3442_554A);
+                }
+                0x0000_00F5 => {
+                    self.vmmouse = false;
+                    self.vm_queue.clear();
+                }
+                0x5342_4152 => self.vmmouse = true, // request absolute
+                0x4C45_5252 => self.vmmouse = false, // request relative
+                _ => {}
+            },
+            _ => set(r, 0, !0),
+        }
+    }
+
+    fn ui(&mut self, event: Ui) {
+        match event {
+            Ui::Key(code, pressed) => self.key(code, pressed),
+            Ui::Pointer(x, y) => self.pointer(x, y, 0),
+            Ui::Buttons(l, m, r) => {
+                self.buttons = (l, m, r);
+                self.pointer(self.pos.0, self.pos.1, 0);
+            }
+            Ui::Wheel(z) => self.pointer(self.pos.0, self.pos.1, z),
+        }
+        self.refill();
+    }
+
+    fn key(&mut self, code: u8, pressed: bool) {
+        // Orbital codes for the numeric keypad and right Alt, as set 1 (0xE0 = extended key).
+        let (ext, sc) = match code {
+            0 => return,
+            0x70..=0x79 => (false, [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49][(code - 0x70) as usize]),
+            0x7A => (false, 0x53),
+            0x7B => (false, 0x4A),
+            0x7C => (false, 0x4E),
+            0x7D => (false, 0x37),
+            0x7E => (true, 0x35),
+            0x7F => (true, 0x1C),
+            0x64 => (true, 0x38),
+            0x47..=0x49 | 0x4B | 0x4D | 0x4F..=0x53 | 0x5B..=0x5D => (true, code),
+            c if c < 0x60 => (false, c),
+            _ => return,
+        };
+        if self.kbd.len() > 1024 {
+            return; // nobody is reading
+        }
+        if ext {
+            self.kbd.push_back(0xE0);
+        }
+        self.kbd.push_back(if pressed { sc } else { sc | 0x80 });
+    }
+
+    fn pointer(&mut self, x: i32, y: i32, wheel: i32) {
+        let x = x.clamp(0, FB_W as i32 - 1);
+        let y = y.clamp(0, FB_H as i32 - 1);
+        let (dx, dy) = (x - self.pos.0, y - self.pos.1);
+        self.pos = (x, y);
+        if !self.streaming || self.aux.len() > 96 {
+            return;
+        }
+        let (l, m, r) = self.buttons;
+        if self.vmmouse {
+            if self.vm_queue.len() < 4 * 64 {
+                let status = (l as u32) << 5 | (r as u32) << 4 | (m as u32) << 3;
+                let ax = (x as u32 * 0xFFFF) / (FB_W as u32 - 1);
+                let ay = (y as u32 * 0xFFFF) / (FB_H as u32 - 1);
+                self.vm_queue.extend([status, ax, ay, (-wheel) as u32]);
+            }
+            self.aux.extend([0x08, 0, 0]); // "read the queue"
+            return;
+        }
+        // Relative PS/2 packet: buttons and signs, then X and Y (Y grows upwards).
+        let (dx, dy) = (dx.clamp(-255, 255), (-dy).clamp(-255, 255));
+        let b0 = 0x08 | l as u8 | (r as u8) << 1 | (m as u8) << 2 | ((dx < 0) as u8) << 4 | ((dy < 0) as u8) << 5;
+        self.aux.extend([b0, dx as u8, dy as u8]);
+    }
+}
+
+/// Show guest frames (from the VM loop) in an Iskra window, and send the window's input back.
+/// Returns without a desktop (no Orbital), so the serial console keeps working on its own.
 // ponytail: full-frame copy every 100 ms; track dirty pages or let the guest signal flushes
 // (virtio-gpu) when the copy cost matters.
-fn display(frames: Receiver<Vec<u8>>) {
+fn display(frames: Receiver<Vec<u8>>, ui: mpsc::Sender<Ui>) {
     use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
-    let Some(mut win) = Window::new_flags(80, 60, FB_W as u32, FB_H as u32, "Linux VM", &[WindowFlag::Async])
-    else {
-        eprintln!("[iskra-vmm-linux] no desktop window (Orbital unavailable); display not shown");
-        return;
+    // Started at boot (config/iskra-hv-demo.toml) the desktop may not be up yet: wait up to a minute.
+    let mut tries = 0;
+    let mut win = loop {
+        match Window::new_flags(80, 60, FB_W as u32, FB_H as u32, "Linux VM", &[WindowFlag::Async]) {
+            Some(w) => break w,
+            None if tries < 120 && std::path::Path::new("/scheme/orbital").exists() || tries < 20 => {
+                tries += 1;
+                sleep(Duration::from_millis(500));
+            }
+            None => {
+                eprintln!("[iskra-vmm-linux] no desktop window (Orbital unavailable); display not shown");
+                return;
+            }
+        }
     };
     eprintln!("[iskra-vmm-linux] display: window \"Linux VM\" {FB_W}x{FB_H}");
     win.sync();
-    while let Ok(frame) = frames.recv() {
-        for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
-            *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
+    loop {
+        match frames.recv_timeout(Duration::from_millis(15)) {
+            Ok(frame) => {
+                for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
+                    *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
+                }
+                win.sync();
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
         }
-        win.sync();
         for event in win.events() {
-            if let EventOption::Quit(_) = event.to_option() {
-                std::process::exit(0);
+            let sent = match event.to_option() {
+                EventOption::Quit(_) => std::process::exit(0),
+                EventOption::Key(k) => ui.send(Ui::Key(k.scancode, k.pressed)),
+                EventOption::Mouse(m) => ui.send(Ui::Pointer(m.x, m.y)),
+                EventOption::Button(b) => ui.send(Ui::Buttons(b.left, b.middle, b.right)),
+                EventOption::Scroll(s) => ui.send(Ui::Wheel(s.y)),
+                _ => Ok(()),
+            };
+            if sent.is_err() {
+                return;
             }
         }
     }

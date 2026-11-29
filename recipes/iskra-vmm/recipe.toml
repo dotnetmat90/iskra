@@ -1,4 +1,4 @@
-# Iskra hypervisor userspace: minimal VMMs that drive /scheme/sys/vmm, plus a Linux guest
+# Iskra hypervisor userspace: minimal VMMs that drive /scheme/sys/vmm, plus Linux guests
 # (Alpine's virt kernel and static BusyBox, pinned by checksum; initramfs images built here).
 # Needs a kernel with Iskra's hypervisor patches (config/iskra-hv.toml).
 [build]
@@ -38,4 +38,9 @@ mkdir -p "${COOKBOOK_BUILD}/busybox"
 tar xzf "${COOKBOOK_BUILD}/busybox-static.apk" -C "${COOKBOOK_BUILD}/busybox" 2>/dev/null || true
 python3 "${COOKBOOK_RECIPE}/crate/linux/mkcpio.py" "${COOKBOOK_RECIPE}/crate/linux/shell.init" \
     "${COOKBOOK_BUILD}/busybox/bin/busybox.static" ${MODS} > "${SHARE}/initramfs.cpio"
+
+# Chromium guest (iskra-vmm-linux --chromium): Alpine userland, Xorg and Chromium, with the
+# modules of the same linux-virt package; about 270 MiB.
+bash "${COOKBOOK_RECIPE}/crate/linux/chromium/build-root.sh" "${COOKBOOK_BUILD}/chromium" \
+    "${COOKBOOK_BUILD}/linux-virt" "${SHARE}/initramfs-chromium.img"
 """

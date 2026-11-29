@@ -17,7 +17,8 @@ pub const PORTS: u64 = REGS + 0x4000;
 pub const MMIO: u64 = REGS + 0x5000;
 pub const DEVCFG: u64 = REGS + 0x10000;
 
-// SVM exit codes (AMD APM vol. 2, appendix C).
+// SVM exit codes (AMD APM vol. 2, appendix C); the kernel's Intel VT-x back end reports its exits
+// with these too.
 pub const EXIT_INTR: u64 = 0x60;
 pub const EXIT_HLT: u64 = 0x78;
 pub const EXIT_IO: u64 = 0x7B;
@@ -25,6 +26,7 @@ pub const EXIT_CPUID: u64 = 0x72;
 pub const EXIT_MSR: u64 = 0x7C;
 pub const EXIT_SHUTDOWN: u64 = 0x7F;
 pub const EXIT_XSETBV: u64 = 0x8D;
+pub const EXIT_VMMCALL: u64 = 0x81; // VMMCALL on AMD, VMCALL on Intel (both 3 bytes)
 pub const EXIT_NPF: u64 = 0x400;
 
 pub const COM1: u64 = 0x3F8;

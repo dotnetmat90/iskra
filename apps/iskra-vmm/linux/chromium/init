@@ -1,0 +1,55 @@
+#!/bin/sh
+# /init of the Chromium guest: Alpine userland, Xorg on the VMM's framebuffer (simpledrm),
+# keyboard and absolute pointer through the VMM's PS/2 controller and VMware mouse, Chromium
+# full screen. A root shell stays on the serial console (the terminal iskra-vmm-linux runs in).
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+# BusyBox applets (apk ran without install scripts, so the links are made here).
+/bin/busybox --install -s 2>/dev/null
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+hostname linux-in-iskra
+ip link set lo up
+echo "[guest] modules"
+for m in simpledrm psmouse evdev virtio_net e1000e e1000 af_packet; do modprobe $m 2>/dev/null; done
+echo "[guest] udev"
+udevd --daemon
+udevadm trigger --action=add
+udevadm settle -t 15
+# Network: a NIC given to this VM (iskra-vmm-linux --pass) gets an address by DHCP.
+for i in /sys/class/net/*; do
+    n=${i##*/}
+    [ "$n" = lo ] && continue
+    ip link set "$n" up
+    udhcpc -i "$n" -q -n -t 5 -s /usr/share/udhcpc/default.script >/dev/null 2>&1 &&
+        echo "[guest] network $n: $(ip -4 -o addr show $n | awk '{print $4}')"
+done
+URL=$(sed -n 's/.*iskra.url=\([^ ]*\).*/\1/p' /proc/cmdline)
+[ -n "$URL" ] || URL=file:///usr/share/iskra/start.html
+echo "[guest] Xorg"
+Xorg :0 vt1 -nolisten tcp -noreset -nocursor >/tmp/xorg.log 2>&1 &
+for _ in $(seq 120); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.5; done
+echo "[guest] Chromium: $URL"
+(
+    while :; do
+        DISPLAY=:0 chromium --no-sandbox --test-type --disable-gpu --disable-dev-shm-usage \
+            --no-first-run --no-default-browser-check --disable-features=Translate,MediaRouter \
+            --password-store=basic --user-data-dir=/tmp/chromium --start-fullscreen \
+            --window-position=0,0 --window-size=1024,768 "$URL" >/tmp/chromium.log 2>&1
+        echo "[guest] Chromium exited ($?); restarting"
+        sleep 1
+    done
+) &
+cat <<'BANNER'
+
+  Linux (Alpine) runs in a virtual machine on Iskra's own hypervisor, Chromium on its screen.
+  Root shell on this console. Logs: /tmp/xorg.log /tmp/chromium.log. Power off: poweroff -f
+
+BANNER
+setsid sh -c 'exec sh -l <>/dev/ttyS0 >&0 2>&1'
+poweroff -f

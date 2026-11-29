@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chromium on Linux on Iskra</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: "DejaVu Sans", sans-serif; color: #eef0f6;
+    background: radial-gradient(circle at 20% 15%, #4b3fa8 0, #1b1d2b 55%, #10111a 100%); }
+  main { max-width: 880px; margin: 0 auto; padding: 48px 32px; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .sub { color: #b9bdd3; margin: 0 0 28px; font-size: 16px; }
+  .stack { display: flex; gap: 10px; align-items: center; margin-bottom: 26px; flex-wrap: wrap; }
+  .layer { padding: 10px 16px; border-radius: 10px; background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.14); font-size: 15px; }
+  .layer b { color: #fff; }
+  .arrow { color: #8b5cf6; font-size: 20px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .card { background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12);
+    border-radius: 12px; padding: 14px 16px; font-size: 14px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #a8acc4; margin: 0 0 8px; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 13px; word-break: break-all; }
+  input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; border: 1px solid #555a78;
+    background: #14151f; color: #fff; font-size: 15px; }
+  canvas { width: 100%; height: 90px; display: block; }
+  #fps { color: #2fbf71; font-weight: bold; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Chromium, running on Linux, running on Iskra</h1>
+  <p class="sub">Iskra's own hypervisor (<code>/scheme/sys/vmm</code>) runs the Linux VM.</p>
+  <div class="stack">
+    <span class="layer"><b>Chromium</b> + Xorg</span><span class="arrow">&rarr;</span>
+    <span class="layer"><b>Alpine Linux</b> 6.18 kernel</span><span class="arrow">&rarr;</span>
+    <span class="layer"><b>iskra-vmm-linux</b></span><span class="arrow">&rarr;</span>
+    <span class="layer"><b>Iskra</b> kernel hypervisor (Intel VT-x or AMD SVM)</span>
+  </div>
+  <div class="grid">
+    <div class="card"><h2>Browser</h2><code id="ua"></code></div>
+    <div class="card"><h2>Guest</h2><div id="guest"></div></div>
+    <div class="card"><h2>Type here</h2><input id="t" placeholder="keyboard: Iskra window &rarr; PS/2 &rarr; Linux" autofocus>
+      <div id="echo" style="margin-top:8px;color:#b9bdd3"></div></div>
+    <div class="card"><h2>Pointer and rendering <span id="fps"></span></h2><canvas id="c" width="400" height="90"></canvas>
+      <div id="pos" style="color:#b9bdd3">move the mouse over this page</div></div>
+  </div>
+</main>
+<script>
+  document.getElementById('ua').textContent = navigator.userAgent;
+  document.getElementById('guest').innerHTML =
+    'Cores: ' + navigator.hardwareConcurrency + '<br>Screen: ' + screen.width + '&times;' + screen.height +
+    '<br>Started: ' + new Date().toLocaleString();
+  const t = document.getElementById('t'), echo = document.getElementById('echo');
+  t.addEventListener('input', () => echo.textContent = t.value.length + ' characters');
+  addEventListener('mousemove', e => document.getElementById('pos').textContent = 'pointer at ' + e.clientX + ', ' + e.clientY);
+  addEventListener('mousedown', e => document.getElementById('pos').textContent = 'click at ' + e.clientX + ', ' + e.clientY);
+  const c = document.getElementById('c'), g = c.getContext('2d');
+  let frames = 0, last = performance.now();
+  function draw(now) {
+    g.fillStyle = '#14151f'; g.fillRect(0, 0, 400, 90);
+    for (let i = 0; i < 40; i++) {
+      const x = (i * 10 + now / 8) % 400, y = 45 + 30 * Math.sin(i / 3 + now / 300);
+      g.fillStyle = 'hsl(' + (260 + i * 3) + ',70%,65%)'; g.fillRect(x, y, 8, 8);
+    }
+    frames++;
+    if (now - last > 1000) { document.getElementById('fps').textContent = frames + ' fps'; frames = 0; last = now; }
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+</script>
+</body>
+</html>
