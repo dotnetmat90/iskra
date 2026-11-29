@@ -100,9 +100,9 @@ Rounded squares (9–10 px radius) in distinct colours with a white glyph: Files
 graphite `#2c2f39`, Browser `#f2652f`, Editor `#2fbf71`, AI assistant `#8b5cf6`, Store `#e5484d`,
 Settings grey.
 
-## Implementation status (2026-11-27)
+## Implementation status (2026-11-28)
 
-Built natively on Orbital in `apps/iskra-shell/` (`iskra-greeter`, `iskra-panel`) with
+Built natively on Orbital in `apps/iskra-shell/` (`iskra-greeter`, `iskra-panel`, `iskra-settings`) with
 orbclient + orbfont, the libraries orblogin and launcher use, instead of iced: it builds in about a
 minute, needs no GPU path, and gives pixel control for the glass. Layout is computed from content
 sizes (rows/stacks), not fixed screen coordinates. Inter comes from `recipes/font-inter/`.
@@ -116,13 +116,25 @@ Differences from the design, and why:
 - **No battery or Wi-Fi state:** Redox exposes neither; the tray shows static glyphs, and the
   spark cannot pause on battery. It stops after login (the greeter closes) and honours
   `spark = "on" | "still" | "off"` and `reduce_motion = true` in `/etc/iskra/greeter.toml`.
-- **Clock is UTC** (no timezone data on Redox yet). Tabular digits are drawn per digit, as rusttype
-  cannot enable Inter's `tnum`.
+- **Time zone is a fixed UTC offset** (no timezone data on Redox yet; no daylight saving), set in
+  Settings → Date and time (`~/.config/iskra/utc-offset`, else `/etc/iskra/utc-offset`). Tabular
+  digits are drawn per digit, as rusttype cannot enable Inter's `tnum`.
 - **Greeter:** first normal user only; no theme setting (dark only, no light mode yet); unlock
   melts the blur away (~300 ms) but the card and clock disappear at once rather than fading.
-- **Panel:** pinned Files, Terminal, Browser, Editor and Ask AI; running apps get the highlight and
-  a dot (Orbital does not tell clients which window is focused). Agent dot is static; no
-  quick-settings panel, auto-hide or top placement yet.
+- **Panel:** stays above windows. Tiles for pinned apps (default Files, Terminal, Browser, Editor,
+  Settings, Ask AI) and for every open window, read from Orbital's window list
+  (`system/orbital/window-list.patch`): a dot under running apps, a wider one under the app in
+  front. Click opens the app, brings its windows forward, or minimises them when it is already in
+  front; right-click gives Open / New window, Move left / right, Pin / Unpin, Close. Pins are saved
+  in `~/.config/iskra/panel.toml`. Windows are matched to apps by the launch that opened them, else
+  by title. The tray opens quick settings: time and date, volume (slider and mute, the same
+  `/scheme/audio/volume` Orbital's volume keys use), Log out, Restart, Shut down. Agent dot is
+  static; no auto-hide or top placement; tiles that don't fit are dropped (Super+Tab reaches
+  their windows).
+- **Settings** (`iskra-settings`): Wallpaper (the default, `/usr/share/ui/backgrounds/` and
+  `~/Pictures`; copied to `~/background.*`), Panel (remove, reorder, reset pins), Sound (volume),
+  Date and time (UTC offset), About. The panel picks up pin, wallpaper and time-zone changes
+  within a second.
 - **Command bar:** Recent, Apps, Files (two levels of `$HOME`), Actions (Log out, Restart, Shut
   down) and Ask AI. Ask AI opens a terminal running `ai "<question>"` instead of streaming into the
   panel; no permission prompts (no agent runtime yet); no "hold Space to speak".

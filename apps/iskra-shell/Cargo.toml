@@ -2,7 +2,7 @@
 name = "iskra-shell"
 version = "0.1.0"
 edition = "2021"
-description = "Iskra desktop shell on Orbital: greeter, floating panel, command bar"
+description = "Iskra desktop shell on Orbital: greeter, floating panel, command bar, settings"
 license = "MIT"
 
 [[bin]]
@@ -12,6 +12,10 @@ path = "src/greeter.rs"
 [[bin]]
 name = "iskra-panel"
 path = "src/panel.rs"
+
+[[bin]]
+name = "iskra-settings"
+path = "src/settings.rs"
 
 [dependencies]
 orbclient = { version = "0.4.4", features = ["image"] }

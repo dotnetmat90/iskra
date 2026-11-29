@@ -4,8 +4,14 @@ Goal: every change can be checked by booting the real image in QEMU and driving 
 does: boot, log in, open apps, use the command bar, run a VM, ask the agent, with results that are
 reliable enough to block a merge.
 
-What exists today: `./iskra test` (boots headless, passes when `login:` appears on serial) and
-`tools/shots.py` (keystrokes and screenshots through QEMU's text monitor). What hurt with them:
+What exists today: `./iskra test` (boots headless, passes when `login:` appears on serial),
+`tools/shots.py` (keystrokes and screenshots through QEMU's text monitor) and `tools/desk.py`
+(QMP: keys, pointer, screenshots; steps given as arguments or appended to `OUTDIR/steps.txt` while
+the VM runs; `DESK_REL=1` for a relative USB/PS2 mouse, `DESK_NOSNAP=1` to keep the disk's writes
+so files can be read afterwards with `redoxfs`). Found with it on x86 q35 (2026-11-28): QEMU's
+`usb-tablet` never moves Redox's pointer; `usb-mouse` works, but xhcid sometimes doesn't start its
+driver or the guest hangs while it starts (xhcid "Lost event TRB" warnings); the PS/2 mouse doesn't
+move it and Super doesn't arrive from the PS/2 keyboard. What hurt with them:
 fixed sleeps instead of waiting for a condition, screenshots that miss short moments, the shared
 serial/monitor console getting out of step (monitor commands typed into the login prompt), relative
 mouse moves that land in the wrong place, and test VMs left running.

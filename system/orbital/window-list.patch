@@ -1,0 +1,187 @@
+diff --git a/src/core.rs b/src/core.rs
+index 7977405..c797f23 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -57,6 +57,8 @@ enum Handle {
+     DisplaySize(usize),
+     Window(WindowId),
+     Clipboard(WindowId),
++    // Iskra: the window list for the panel (dup "windows" on a window).
++    WindowList(WindowId),
+ }
+ 
+ pub struct Orbital {
+@@ -367,6 +369,14 @@ impl SchemeSync for Orbital {
+                 number: new_id,
+                 flags: NewFdFlags::POSITIONED,
+             })
++        } else if buf == b"windows" {
++            let new_id = self.next_id;
++            self.handles.insert(new_id, Handle::WindowList(id));
++            self.next_id += 1;
++            Ok(OpenResult::ThisScheme {
++                number: new_id,
++                flags: NewFdFlags::POSITIONED,
++            })
+         } else {
+             Err(syscall::Error::new(EINVAL))
+         }
+@@ -385,6 +395,14 @@ impl SchemeSync for Orbital {
+         //TODO: implement better clipboard mechanism
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_read(id, offset, buf),
++            Handle::WindowList(id) => {
++                let list = self.handler.handle_window_list(id);
++                let bytes = list.as_bytes();
++                let start = (offset as usize).min(bytes.len());
++                let n = buf.len().min(bytes.len() - start);
++                buf[..n].copy_from_slice(&bytes[start..start + n]);
++                return Ok(n);
++            }
+             Handle::Window(id) => id,
+             Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
+         };
+@@ -413,7 +431,9 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_write(id, offset, buf),
+             Handle::Window(id) => id,
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::WindowList(_) => {
++                return Err(syscall::Error::new(EBADF))
++            }
+         };
+ 
+         if let Ok(msg) = str::from_utf8(buf) {
+@@ -503,6 +523,18 @@ impl SchemeSync for Orbital {
+ 
+                     Ok(buf.len())
+                 }
++                // Iskra: "W,F,<id>" focus (and show), "W,H,<id>" hide, "W,C,<id>" close another
++                // window, by the id the window list reports.
++                "W" => {
++                    let mut parts = data.splitn(2, ',');
++                    let action = parts.next().unwrap_or("");
++                    let target = parts.next().unwrap_or("").parse::<usize>();
++                    let Ok(target) = target else {
++                        return Err(syscall::Error::new(EINVAL));
++                    };
++                    self.handler.handle_window_manage(action, WindowId(target))?;
++                    Ok(buf.len())
++                }
+                 "T" => {
+                     self.handler.handle_window_title(id, data.to_string())?;
+ 
+@@ -643,7 +675,7 @@ impl Orbital {
+         if let Some(handle) = self.handles.get(&id) {
+             match *handle {
+                 Handle::Clipboard(id) | Handle::Window(id) => self.handler.should_delay(id),
+-                Handle::SchemeRoot | Handle::DisplaySize(_) => false,
++                Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::WindowList(_) => false,
+             }
+         } else {
+             false
+@@ -658,7 +690,7 @@ impl Orbital {
+         match handle {
+             Handle::Clipboard(_id) => {}
+             Handle::Window(id) => self.handler.handle_window_close(id),
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => {}
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::WindowList(_) => {}
+         };
+     }
+ 
+diff --git a/src/scheme.rs b/src/scheme.rs
+index a8dcfa9..7aa9f78 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -9,7 +9,7 @@ use log::{error, info, warn};
+ use orbclient::image::Image;
+ use orbclient::rect::{Rect, RectEdge};
+ use orbclient::*;
+-use syscall::error::{EBADF, Error, Result};
++use syscall::error::{EBADF, EINVAL, Error, Result};
+ 
+ use crate::compositor::{Compositor, SCALE_BASELINE};
+ use crate::config::Config;
+@@ -448,6 +448,65 @@ impl OrbitalScheme {
+         Ok(())
+     }
+ 
++    /// Iskra: the app windows for the panel, front to back, one per line:
++    /// `id<TAB>active<TAB>hidden<TAB>title`. `active` marks the app window that was focused last
++    /// (the panel itself takes focus when clicked). The asking window, windows without a title
++    /// and Back/Front windows (wallpaper, popups) are left out.
++    pub fn handle_window_list(&self, asker: WindowId) -> String {
++        let mut out = String::new();
++        let mut active = true;
++        for id in self.order.focus_order() {
++            let Some(w) = self.windows.get(&id) else { continue };
++            if id == asker || w.title.is_empty() || w.zorder != WindowZOrder::Normal {
++                continue;
++            }
++            let is_active = active && !w.hidden;
++            if is_active {
++                active = false;
++            }
++            out.push_str(&format!(
++                "{}\t{}\t{}\t{}\n",
++                id.0,
++                is_active as u8,
++                w.hidden as u8,
++                w.title.replace(['\t', '\n'], " ")
++            ));
++        }
++        out
++    }
++
++    /// Iskra: focus ("F"), hide ("H") or close ("C") a window from the panel.
++    pub fn handle_window_manage(&mut self, action: &str, target: WindowId) -> Result<()> {
++        if !self.windows.contains_key(&target) {
++            return Err(Error::new(EBADF));
++        }
++        match action {
++            "F" => {
++                self.handle_window_set_flag(target, WindowFlag::Hidden, false)?;
++                if let Some(id) = self.order.focused() {
++                    self.focus(id, false);
++                }
++                self.order.make_focused(target);
++                self.focus(target, true);
++            }
++            "H" => {
++                self.handle_window_set_flag(target, WindowFlag::Hidden, true)?;
++                self.focus(target, false);
++                self.order.move_to_back(target);
++                if let Some(id) = self.order.focused() {
++                    self.focus(id, true);
++                }
++            }
++            "C" => {
++                if let Some(w) = self.windows.get_mut(&target) {
++                    w.event(QuitEvent.to_event());
++                }
++            }
++            _ => return Err(Error::new(EINVAL)),
++        }
++        Ok(())
++    }
++
+     /// Called when the window asks to change title
+     pub fn handle_window_title(&mut self, id: WindowId, title: String) -> Result<()> {
+         let window = self.windows.get_mut(&id).ok_or(Error::new(EBADF))?;
+diff --git a/src/window_order.rs b/src/window_order.rs
+index 850fa86..901de62 100644
+--- a/src/window_order.rs
++++ b/src/window_order.rs
+@@ -43,6 +43,12 @@ impl WindowOrder {
+         self.focus_order.push_front(id);
+     }
+ 
++    // Iskra: a hidden window gives up its place at the front.
++    pub(crate) fn move_to_back(&mut self, id: WindowId) {
++        self.focus_order.retain(|&e| e != id);
++        self.focus_order.push_back(id);
++    }
++
+     pub(crate) fn move_focused_after(&mut self, id: WindowId) {
+         let after_index = self.focus_order.iter().position(|&e| e == id).unwrap();
+         let front_id = self.focus_order.pop_front().unwrap();

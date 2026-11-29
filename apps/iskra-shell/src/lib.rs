@@ -248,12 +248,95 @@ pub const MONTHS: [&str; 12] = [
     "November", "December",
 ];
 
-// ponytail: UTC; Redox has no timezone database wired up yet.
+/// Fixed offset from UTC in seconds: `~/.config/iskra/utc-offset`, else `/etc/iskra/utc-offset`
+/// ("+01:00", "-05:30"); 0 if neither exists. Read on every call so Settings changes show at once.
+// ponytail: fixed offset, no DST; Redox has no timezone database wired up yet.
+pub fn utc_offset() -> i64 {
+    let user = std::env::var("HOME").ok().and_then(|h| std::fs::read_to_string(format!("{}/.config/iskra/utc-offset", h)).ok());
+    let s = user.or_else(|| std::fs::read_to_string("/etc/iskra/utc-offset").ok()).unwrap_or_default();
+    parse_offset(s.trim())
+}
+
+pub fn parse_offset(s: &str) -> i64 {
+    let (sign, rest) = match s.strip_prefix('-') {
+        Some(r) => (-1, r),
+        None => (1, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let mut it = rest.split(':').map(|p| p.parse::<i64>().unwrap_or(0));
+    let (h, m) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
+    sign * (h * 3600 + m * 60)
+}
+
+pub fn format_offset(secs: i64) -> String {
+    let a = secs.abs();
+    format!("{}{:02}:{:02}", if secs < 0 { '-' } else { '+' }, a / 3600, a / 60 % 60)
+}
+
+/// Writes the user's UTC offset (Settings → Date and time).
+pub fn set_utc_offset(secs: i64) {
+    if let Ok(h) = std::env::var("HOME") {
+        let dir = format!("{}/.config/iskra", h);
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(format!("{}/utc-offset", dir), format_offset(secs));
+    }
+}
+
+// ---- audio volume (Orbital's volume keys use the same file) ----
+
+pub const VOLUME: &str = "/scheme/audio/volume";
+
+pub fn volume() -> Option<i32> {
+    std::fs::read_to_string(VOLUME).ok()?.trim().parse().ok()
+}
+
+pub fn set_volume(v: i32) {
+    let _ = std::fs::write(VOLUME, format!("{}", v.clamp(0, 100)));
+}
+
+// ---- panel pins: ~/.config/iskra/panel.toml (the panel and Settings) ----
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Pin {
+    pub name: String,
+    pub exec: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct PanelConfig {
+    #[serde(default)]
+    pins: Vec<Pin>,
+}
+
+pub fn panel_config_path() -> Option<String> {
+    std::env::var("HOME").ok().map(|h| format!("{}/.config/iskra/panel.toml", h))
+}
+
+/// The saved pins, or None when the user never changed them (use the defaults).
+pub fn load_pins() -> Option<Vec<Pin>> {
+    let s = std::fs::read_to_string(panel_config_path()?).ok()?;
+    let c: PanelConfig = toml::from_str(&s).ok()?;
+    (!c.pins.is_empty()).then_some(c.pins)
+}
+
+pub fn save_pins(pins: Vec<Pin>) {
+    let Some(path) = panel_config_path() else { return };
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if pins.is_empty() {
+        let _ = std::fs::remove_file(&path); // back to the defaults
+    } else if let Ok(s) = toml::to_string(&PanelConfig { pins }) {
+        let _ = std::fs::write(&path, s);
+    }
+}
+
+
 pub fn now() -> Clock {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .unwrap_or(0)
+        + utc_offset();
     let days = secs.div_euclid(86400);
     let s = secs.rem_euclid(86400);
     // Howard Hinnant's civil_from_days
@@ -286,23 +369,44 @@ impl Clock {
     }
 }
 
-/// Monotonic timer fd for redox_event: `arm(ms)` asks for one wake-up `ms` from now.
-pub struct Timer(pub File);
+/// Timer for redox_event: `arm(ms)` asks for wake-ups every `ms` (callers re-arm after each tick,
+/// so a one-shot use works too). Subscribe `timer.0` (a pipe) for READ.
+///
+/// A thread sleeps and writes a byte to the pipe. Writing an absolute deadline to
+/// /scheme/time lost wake-ups when the process ran late (the deadline had already passed), which
+/// froze the panel's tick after about a minute under emulation.
+pub struct Timer(pub std::io::PipeReader, std::sync::Arc<std::sync::atomic::AtomicU64>, std::thread::Thread);
 
 impl Timer {
     pub fn new() -> std::io::Result<Timer> {
-        Ok(Timer(File::open(format!("/scheme/time/{}", libredox::flag::CLOCK_MONOTONIC))?))
+        use std::os::unix::io::AsRawFd;
+        use std::sync::atomic::Ordering;
+        let (rx, mut tx) = std::io::pipe()?;
+        let _ = libredox::call::fcntl(rx.as_raw_fd() as usize, syscall::F_SETFL, syscall::O_NONBLOCK as usize);
+        let period = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let p = period.clone();
+        let t = std::thread::spawn(move || loop {
+            let ms = p.load(Ordering::Relaxed);
+            if ms == 0 {
+                std::thread::park(); // not armed yet
+                continue;
+            }
+            let d = std::time::Duration::from_millis(ms);
+            let start = std::time::Instant::now();
+            std::thread::park_timeout(d);
+            // Woken early by arm(): start again with the new period.
+            if start.elapsed() >= d && tx.write(&[1]).is_err() {
+                return; // the reader is gone
+            }
+        });
+        Ok(Timer(rx, period, t.thread().clone()))
     }
+
     pub fn arm(&mut self, ms: u64) {
-        let mut buf = [0u8; std::mem::size_of::<libredox::data::TimeSpec>()];
-        if self.0.read(&mut buf).unwrap_or(0) < buf.len() {
-            return;
-        }
-        let t = libredox::data::timespec_from_mut_bytes(&mut buf);
-        let ns = t.tv_nsec as u64 + ms * 1_000_000;
-        t.tv_sec = (t.tv_sec as u64 + ns / 1_000_000_000) as _;
-        t.tv_nsec = (ns % 1_000_000_000) as _;
-        let _ = self.0.write(&buf);
+        let mut buf = [0u8; 64];
+        while matches!(self.0.read(&mut buf), Ok(n) if n > 0) {} // drain ticks already delivered
+        self.1.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+        self.2.unpark();
     }
 }
 

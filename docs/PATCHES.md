@@ -9,7 +9,7 @@ upstream code is listed here, with the reason.
 |---|---|---|
 | `recipes/gui/orbdata/recipe.toml` | After copying upstream's data, copy `branding/share/` over `/usr/share/` if that folder exists | Iskra wallpaper, start-button icon and Orbital colours. Config `[[files]]` entries can only hold text, and a second package shipping the same paths would conflict. |
 | `recipes/core/base/recipe.toml` | `rev` pinned to 6cf80970 (the commit of the prebuilt package) and `patches = ["../../iskra/base/fbbootlogd-splash.patch", "../../iskra/base/legacy-intx.patch"]` | Boot splash from the start of userspace (DESIGN.md); `config/iskra.toml` builds base from source. |
-| `recipes/gui/orbital/recipe.toml` | `rev` pinned to 56620bba (the commit of the prebuilt package) and `patches = ["../../iskra/orbital/hide-pointer-at-start.patch"]` | No pointer during the boot splash; `config/iskra.toml` builds orbital from source. |
+| `recipes/gui/orbital/recipe.toml` | `rev` pinned to 56620bba (the commit of the prebuilt package) and `patches` = `hide-pointer-at-start.patch`, `window-list.patch` (`system/orbital/`) | No pointer during the boot splash; the panel's window list. `config/iskra-base.toml` builds orbital from source. |
 
 ## Patches to Redox components (`system/`)
 
@@ -25,6 +25,7 @@ upstream code is listed here, with the reason.
 | Redox relibc @ fa338783 (`system/relibc/thread-dtors-reentrant.patch`) | `src/cxa.rs`: thread destructors run with the list unborrowed, and registration never allocates while it is borrowed | "RefCell already borrowed" killed Orbital, rm and mkdir on ARM64. Upstreamable. |
 | Redox base @ 6cf80970 (`system/base/fbbootlogd-splash.patch`) | `console-draw`: `V2DisplayMap::draw_raw` for direct framebuffer drawing; `fbbootlogd`: draws Iskra's spark on black instead of the boot log, keeps the log in memory and shows it on Esc; the animation stops after 60 s | Iskra boot splash. Upstream's fbbootlogd already suggests a quiet-mode splash; a configurable version could go upstream. |
 | Orbital @ 56620bba (`system/orbital/hide-pointer-at-start.patch`) | Starts with no pointer; a window hiding or showing the pointer takes effect at once when the pointer is over it (upstream waits for the next mouse event) | Clean boot splash and greeter fade-in. The second part is an upstream bug fix worth sending. |
+| Orbital @ 56620bba (`system/orbital/window-list.patch`) | `dup(window, "windows")` returns the app windows (id, focused-last, hidden, title; Normal z-order only, the asking window left out); a window may write `W,F,<id>` (focus and show), `W,H,<id>` (hide), `W,C,<id>` (ask to close) for another window | The panel's taskbar: running apps, click to focus or minimise, close from the menu. A general version (a window-list protocol for docks) could go upstream. |
 
 Editing a patch does not make the cookbook rebuild that package: delete
 `.redox/recipes/<core|gui>/<name>/source` and `target` first.

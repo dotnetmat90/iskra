@@ -1,9 +1,13 @@
 [source]
 git = "https://gitlab.redox-os.org/redox-os/orbital.git"
 # Iskra: pinned to the commit of the prebuilt package it replaces, plus a patch that hides the
-# pointer until the mouse first moves (clean boot splash).
+# pointer until the mouse first moves (clean boot splash) and one that lets the panel list,
+# focus, hide and close windows (system/orbital/window-list.patch).
 rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
-patches = ["../../iskra/orbital/hide-pointer-at-start.patch"]
+patches = [
+    "../../iskra/orbital/hide-pointer-at-start.patch",
+    "../../iskra/orbital/window-list.patch",
+]
 
 [build]
 template = "cargo"

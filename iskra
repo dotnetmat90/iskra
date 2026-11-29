@@ -35,17 +35,19 @@ fetch() {
 #   apps/N    -> .redox/recipes/iskra/N/crate/  (a Cargo crate; other apps are copied as they are)
 overlay() {
   [ -d "$REDOX/.git" ] || fetch
-  cp -r "$ROOT/overlay/." "$REDOX/"
-  cp "$ROOT"/config/*.toml "$REDOX/config/"
-  rm -rf "$REDOX/branding" && cp -r "$ROOT/branding" "$REDOX/branding"
+  # -p keeps modification times: the cookbook re-prepares (and re-patches) a source whose
+  # recipe or patches look newer, and re-applying a patch to a patched tree stops at a prompt.
+  cp -rp "$ROOT/overlay/." "$REDOX/"
+  cp -p "$ROOT"/config/*.toml "$REDOX/config/"
+  rm -rf "$REDOX/branding" && cp -rp "$ROOT/branding" "$REDOX/branding"
   rm -rf "$REDOX/recipes/iskra"
   for d in "$ROOT"/recipes/* "$ROOT"/system/*; do
-    mkdir -p "$REDOX/recipes/iskra/${d##*/}" && cp -r "$d/." "$REDOX/recipes/iskra/${d##*/}/"
+    mkdir -p "$REDOX/recipes/iskra/${d##*/}" && cp -rp "$d/." "$REDOX/recipes/iskra/${d##*/}/"
   done
   for d in "$ROOT"/apps/*; do
     t=$REDOX/recipes/iskra/${d##*/}
     mkdir -p "$t"
-    if [ -f "$d/Cargo.toml" ]; then cp -r "$d" "$t/crate"; else cp -r "$d/." "$t/"; fi
+    if [ -f "$d/Cargo.toml" ]; then cp -rp "$d" "$t/crate"; else cp -rp "$d/." "$t/"; fi
   done
 }
 

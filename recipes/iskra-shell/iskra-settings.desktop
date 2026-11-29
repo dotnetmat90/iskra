@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Wallpaper, panel, sound, date and time
+Exec=iskra-settings
+Categories=Settings;
