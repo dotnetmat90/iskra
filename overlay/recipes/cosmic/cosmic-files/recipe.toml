@@ -13,6 +13,9 @@ script = """
 # relibc: thread-local storage of libc.so is garbage on new threads, and processes started
 # together (pipes) sometimes abort in startup. Static linking avoids the dynamic loader.
 export ZSTD_SYS_USE_PKG_CONFIG=1
+# Iskra: link libzstd.a, not libzstd.so (a .so makes the whole program dynamically linked).
+# This sysroot is this recipe's own copy.
+rm -f "${COOKBOOK_SYSROOT}"/usr/lib/libzstd.so*
 cookbook_cargo --no-default-features
 
 mkdir -pv "${COOKBOOK_STAGE}/usr/share/ui/apps/"
