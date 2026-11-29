@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 description = "Minimal VMMs for Iskra's /scheme/sys/vmm"
 
+[dependencies]
+orbclient = "0.4.4"
+
 [[bin]]
 name = "iskra-vmm-hello"
 path = "src/main.rs"

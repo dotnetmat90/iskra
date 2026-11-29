@@ -6,6 +6,15 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 hostname linux-in-iskra
+# Display: simpledrm drives the framebuffer the VMM described; fbcon then draws tty1 on it.
+for m in i2c-core fb drm_panel_orientation_quirks drm drm_kms_helper drm_sysfb_helper \
+    fb_sys_fops sysimgblt sysfillrect syscopyarea drm_shmem_helper drm_client_lib simpledrm; do
+    insmod /lib/modules/$m.ko || echo "insmod $m failed"
+done
+if [ -e /dev/tty1 ]; then
+    printf '\n  Linux on Iskra: this screen is the VM display.\n\n' >/dev/tty1
+    setsid sh -c 'exec sh -l <>/dev/tty1 >&0 2>&1' &
+fi
 cat <<'BANNER'
 
   Linux is running in a virtual machine on Iskra's own hypervisor.

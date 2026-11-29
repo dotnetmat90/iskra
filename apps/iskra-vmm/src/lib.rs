@@ -122,6 +122,9 @@ impl Vm {
     pub fn write_mem(&self, gpa: u64, data: &[u8]) -> io::Result<()> {
         self.0.write_all_at(data, gpa)
     }
+    pub fn read_mem(&self, gpa: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.0.read_exact_at(buf, gpa)
+    }
     pub fn regs(&self) -> io::Result<Regs> {
         let mut r = Regs::default();
         self.0.read_exact_at(bytes_mut(&mut r), REGS)?;

@@ -10,11 +10,21 @@ script = """
 # Linux guest for iskra-vmm-linux
 SHARE="${COOKBOOK_STAGE}/usr/share/iskra-vmm"
 mkdir -p "${SHARE}"
-KERNEL_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/netboot/vmlinuz-virt
-KERNEL_SHA256=1e8ac7aebfab3f0fcb443eae94ad320efbbda51be91b928c32ca1740b44ebe9d
-curl -fsSL -o "${COOKBOOK_BUILD}/vmlinuz-virt" "${KERNEL_URL}"
-echo "${KERNEL_SHA256}  ${COOKBOOK_BUILD}/vmlinuz-virt" | sha256sum -c -
-cp "${COOKBOOK_BUILD}/vmlinuz-virt" "${SHARE}/vmlinuz"
+# Kernel and its modules from one package, so the display driver (simpledrm) matches.
+KERNEL_URL=https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.65-r0.apk
+KERNEL_SHA256=364e4276a4e758bfdf0056ec9601bcbec15e511234593cdc6e6ae4cb8ae9ee75
+curl -fsSL -o "${COOKBOOK_BUILD}/linux-virt.apk" "${KERNEL_URL}"
+echo "${KERNEL_SHA256}  ${COOKBOOK_BUILD}/linux-virt.apk" | sha256sum -c -
+rm -rf "${COOKBOOK_BUILD}/linux-virt" && mkdir -p "${COOKBOOK_BUILD}/linux-virt"
+tar xzf "${COOKBOOK_BUILD}/linux-virt.apk" -C "${COOKBOOK_BUILD}/linux-virt" 2>/dev/null || true
+cp "${COOKBOOK_BUILD}/linux-virt/boot/vmlinuz-virt" "${SHARE}/vmlinuz"
+MODS=""
+for name in i2c-core fb drm_panel_orientation_quirks drm drm_kms_helper drm_sysfb_helper \
+        fb_sys_fops sysimgblt sysfillrect syscopyarea drm_shmem_helper drm_client_lib simpledrm; do
+    ko=$(find "${COOKBOOK_BUILD}/linux-virt/lib/modules" -name "${name}.ko.gz")
+    gunzip -c "${ko}" > "${COOKBOOK_BUILD}/${name}.ko"
+    MODS="${MODS} lib/modules/${name}.ko=${COOKBOOK_BUILD}/${name}.ko"
+done
 x86_64-unknown-redox-as "${COOKBOOK_RECIPE}/crate/linux/init.S" -o "${COOKBOOK_BUILD}/init.o"
 x86_64-unknown-redox-ld -static -nostdlib -e _start "${COOKBOOK_BUILD}/init.o" -o "${COOKBOOK_BUILD}/init"
 python3 "${COOKBOOK_RECIPE}/crate/linux/mkcpio.py" "${COOKBOOK_BUILD}/init" > "${SHARE}/initramfs-hello.cpio"
@@ -27,5 +37,5 @@ echo "${BUSYBOX_SHA256}  ${COOKBOOK_BUILD}/busybox-static.apk" | sha256sum -c -
 mkdir -p "${COOKBOOK_BUILD}/busybox"
 tar xzf "${COOKBOOK_BUILD}/busybox-static.apk" -C "${COOKBOOK_BUILD}/busybox" 2>/dev/null || true
 python3 "${COOKBOOK_RECIPE}/crate/linux/mkcpio.py" "${COOKBOOK_RECIPE}/crate/linux/shell.init" \
-    "${COOKBOOK_BUILD}/busybox/bin/busybox.static" > "${SHARE}/initramfs.cpio"
+    "${COOKBOOK_BUILD}/busybox/bin/busybox.static" ${MODS} > "${SHARE}/initramfs.cpio"
 """

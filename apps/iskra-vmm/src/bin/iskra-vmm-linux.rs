@@ -1,6 +1,6 @@
 //! iskra-vmm-linux: boot a Linux kernel in a VM on Iskra's hypervisor (hypervisor step 7).
 //!
-//! A deliberately small VMM: 64-bit Linux boot protocol (bzImage + initramfs), 128 MiB of RAM,
+//! A deliberately small VMM: 64-bit Linux boot protocol (bzImage + initramfs), 256 MiB of RAM,
 //! CPUID passthrough minus what it cannot provide, an 8250/16450 serial port wired to this
 //! terminal (input and output, with interrupts), an 8259 PIC and an 8254 PIT for the timer,
 //! CMOS clock registers, and "nothing here" (0xFF) for every other port. No PCI, no ACPI, no
@@ -16,6 +16,10 @@
 //! reads and writes proxied to the real device, MSI and MSI-X capabilities unlinked so Linux uses
 //! legacy INTx), and
 //! forwards its interrupt line as guest IRQ 5.
+//!
+//! Display: a 1024x768 32-bit linear framebuffer above RAM, described to Linux in the boot
+//! parameters (screen_info), so Linux's simpledrm and framebuffer console draw into it; a thread
+//! copies it into an Iskra window ten times a second. Without a desktop it stays headless.
 //!
 //! Usage: iskra-vmm-linux [bzImage] [initramfs] [extra kernel arguments...]
 
@@ -35,15 +39,19 @@ use iskra_vmm::{
     RFLAGS_IF, Regs, Seg, Vm,
 };
 
-const RAM: u64 = 128 << 20;
+const RAM: u64 = 256 << 20;
 // Guest-physical layout (below 1 MiB, inside RAM).
 const GDT_AT: u64 = 0x6000;
 const BOOT_PARAMS_AT: u64 = 0x7000;
 const PAGE_TABLES_AT: u64 = 0x9000; // PML4, PDPT, PD (identity map of the first 1 GiB)
 const CMDLINE_AT: u64 = 0x20000;
 const INITRD_AT: u64 = 96 << 20;
+// Framebuffer: guest-physical, above RAM (not in the e820 map), XRGB8888.
+const FB_AT: u64 = 0xD000_0000;
+const FB_W: usize = 1024;
+const FB_H: usize = 768;
 
-const CMDLINE: &str = "console=ttyS0 earlyprintk=serial,ttyS0,115200 rdinit=/init \
+const CMDLINE: &str = "console=tty0 console=ttyS0 earlyprintk=serial,ttyS0,115200 rdinit=/init \
     nolapic noapic acpi=off pci=off nosmp nokaslr hpet=disable \
     tsc=reliable no_timer_check lpj=4000000 \
     i8042.noaux i8042.nokbd i8042.nopnp mitigations=off nopti panic=-1";
@@ -94,6 +102,12 @@ fn main() -> io::Result<()> {
     regs.gpr[6] = BOOT_PARAMS_AT; // rsi
     vm.set_regs(&regs)?;
 
+    // Frames are read from guest memory here, between runs (reading while the guest runs is not
+    // safe on Iskra's /scheme/sys/vmm), and handed to the window thread.
+    let (frame_tx, frames) = mpsc::sync_channel::<Vec<u8>>(1);
+    thread::spawn(move || display(frames));
+    let mut next_frame = Instant::now();
+
     // Terminal input arrives on its own thread so the VM never blocks on it.
     let (input_tx, input) = mpsc::channel::<u8>();
     thread::spawn(move || {
@@ -114,6 +128,13 @@ fn main() -> io::Result<()> {
         m.take_input(&input);
         m.poll_device()?;
         m.deliver(&vm)?;
+        if Instant::now() >= next_frame {
+            next_frame = Instant::now() + Duration::from_millis(100);
+            let mut frame = vec![0u8; FB_W * FB_H * 4];
+            if vm.read_mem(FB_AT, &mut frame).is_ok() {
+                let _ = frame_tx.try_send(frame); // drop the frame if the window is still drawing
+            }
+        }
         let exit = vm.run()?;
         exits += 1;
         match exit.code {
@@ -266,6 +287,17 @@ fn load_linux(vm: &Vm, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Resul
         bp[o + 8..o + 16].copy_from_slice(&size.to_le_bytes());
         bp[o + 16..o + 20].copy_from_slice(&kind.to_le_bytes());
     }
+    // Framebuffer (screen_info at the start of the zero page): VIDEO_TYPE_VLFB, XRGB8888.
+    vm.write_mem(FB_AT, &vec![0u8; FB_W * FB_H * 4])?;
+    bp[0x0F] = 0x23; // orig_video_isVGA = VIDEO_TYPE_VLFB
+    bp[0x12..0x14].copy_from_slice(&(FB_W as u16).to_le_bytes()); // lfb_width
+    bp[0x14..0x16].copy_from_slice(&(FB_H as u16).to_le_bytes()); // lfb_height
+    bp[0x16..0x18].copy_from_slice(&32u16.to_le_bytes()); // lfb_depth
+    bp[0x18..0x1C].copy_from_slice(&(FB_AT as u32).to_le_bytes()); // lfb_base
+    let size_64k = (FB_W * FB_H * 4).div_ceil(1 << 16) as u32; // VLFB: lfb_size in 64 KiB units
+    bp[0x1C..0x20].copy_from_slice(&size_64k.to_le_bytes());
+    bp[0x24..0x26].copy_from_slice(&((FB_W * 4) as u16).to_le_bytes()); // lfb_linelength
+    bp[0x26..0x2E].copy_from_slice(&[8, 16, 8, 8, 8, 0, 8, 24]); // red, green, blue, rsvd size/pos
     vm.write_mem(BOOT_PARAMS_AT, &bp)?;
     Ok(load_at + 0x200) // startup_64
 }
@@ -793,5 +825,31 @@ impl Machine {
             _ => {}                                      // ignored (0x80 delays, unknown devices)
         }
         Ok(())
+    }
+}
+
+/// Show guest frames (from the VM loop) in an Iskra window. Returns without a desktop (no
+/// Orbital), so the serial console keeps working on its own.
+// ponytail: full-frame copy every 100 ms; track dirty pages or let the guest signal flushes
+// (virtio-gpu) when the copy cost matters.
+fn display(frames: Receiver<Vec<u8>>) {
+    use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
+    let Some(mut win) = Window::new_flags(80, 60, FB_W as u32, FB_H as u32, "Linux VM", &[WindowFlag::Async])
+    else {
+        eprintln!("[iskra-vmm-linux] no desktop window (Orbital unavailable); display not shown");
+        return;
+    };
+    eprintln!("[iskra-vmm-linux] display: window \"Linux VM\" {FB_W}x{FB_H}");
+    win.sync();
+    while let Ok(frame) = frames.recv() {
+        for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
+            *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
+        }
+        win.sync();
+        for event in win.events() {
+            if let EventOption::Quit(_) = event.to_option() {
+                std::process::exit(0);
+            }
+        }
     }
 }
