@@ -8,7 +8,7 @@ The first one is **Chromium**, which works like any other app: click its tile in
 
 Video (log in, open Chromium from the panel, browse GitHub, type a Wikipedia address; 2x speed):
 [media/iskra-chromium-app-demo.mp4](media/iskra-chromium-app-demo.mp4).
-More: [Wikipedia](media/chromium-app-wikipedia.png), [the panel tile](media/panel-chromium-tile.png),
+More: [3 vCPUs](media/chromium-smp-3-cores.png), [Wikipedia](media/chromium-app-wikipedia.png), [the panel tile](media/panel-chromium-tile.png),
 [Proxmox web console](media/proxmox-chromium.png).
 
 Tested (2026-11-29): Intel VT-x under nested KVM on Proxmox (i5-13500), in QEMU, as a Proxmox VM
@@ -67,11 +67,13 @@ connection of the NAT.
   connections for any address and joins each to a socket Iskra opens to the real destination; DNS
   goes to Iskra's resolver. UDP other than DNS (QUIC) and ICMP are dropped; Chromium runs with
   `--disable-quic`.
-- **CPU:** one vCPU with AVX/AVX2 (the kernel switches XCR0 and the AVX state around each run).
+- **CPUs:** up to 4 vCPUs (one fewer than Iskra has; `--cpus N` by hand), each with an x2APIC
+  emulated by the VMM, AVX/AVX2 (the kernel switches XCR0 and the AVX state around each run).
 
 ## Limits (next steps; docs/HYPERVISOR.md)
 
-- **One vCPU**, no local APIC: page loads use one core.
+- **SMP is new:** device interrupts all go to vCPU 0 (no IOAPIC); one test run in four stalled
+  once (see docs/HYPERVISOR.md).
 - **Software rendering** (`--disable-gpu`), full-frame copies 25 times a second, fixed 1024x768.
 - **Boots per launch** (~20 s); no suspend/resume of the VM yet.
 - **No UDP besides DNS, no ping** from the guest.

@@ -1,7 +1,7 @@
 # Iskra's hypervisor, feature by feature (compared with FreeBSD bhyve)
 
 Iskra's hypervisor is the kernel's `/scheme/sys/vmm` (AMD SVM: `svm.rs`, Intel VT-x: `vmx.rs`,
-guest FPU/AVX state: `xstate.rs`; kernel patches 0001-0013) plus userspace VMMs in
+guest FPU/AVX state: `xstate.rs`; kernel patches 0001-0014) plus userspace VMMs in
 `apps/iskra-vmm` (`iskra-vmm-linux` is the full one). bhyve (FreeBSD's `vmm.ko` + `bhyve(8)`) is
 the reference: same split, same license family, and its sources are the model for several parts.
 
@@ -18,8 +18,9 @@ Status as of 2026-11-29. "Tested" means run end to end; the hardware it ran on i
 | CPUID policy | yes | yes (userspace) | host CPUID filtered by the VMM; KVM signature without features |
 | MSR handling | yes | yes | VMCB/VMCS-held MSRs in the kernel, the rest answered by the VMM |
 | Interrupt injection, interrupt windows, re-injection | yes | **yes** | both back ends |
-| Multiple vCPUs (SMP) | yes (up to 256) | **no** | one vCPU per VM: the next big step |
-| In-kernel local APIC, x2APIC, IOAPIC | yes | **no** | VMM emulates two 8259s; no APIC, so no MSI and no SMP |
+| Multiple vCPUs (SMP) | yes (up to 256) | **yes** (up to 16) | `/scheme/sys/vmm/vcpu/<VMID>` (patch 0014), a thread per vCPU, kicks by IPI; Linux 6.18 boots 2-3 vCPUs and runs Chromium (tested under nested KVM) |
+| Local APIC, x2APIC | yes (in kernel) | **yes, in the VMM** | x2APIC through MSR exits (`apic.rs`): priorities, EOI, IPIs (physical and cluster), INIT/SIPI, TSC-deadline/one-shot/periodic timer; MP table for `acpi=off` guests |
+| IOAPIC | yes | **no** | device interrupts stay on the 8259s and vCPU 0 |
 | MSI / MSI-X | yes | no | needs the APIC |
 | VPID / ASID tagging, VMRESUME fast path | yes | partial | SVM uses ASID 1 with flushes; VT-x does VMCLEAR + VMLAUNCH every run |
 | TSC offsetting, invariant TSC | yes | partial | guest sees the host TSC (offset 0) |
@@ -56,8 +57,9 @@ disk, and uses AVX2. Tested under nested KVM on Intel and under emulated AMD SVM
 
 ## Next, in order
 
-1. **SMP with a local APIC** (x2APIC through MSRs, so no MMIO decoding), an MP table, INIT/SIPI,
-   per-vCPU threads in the VMM and a kick to interrupt a running vCPU. Then MSI for virtio.
+1. **SMP hardening:** one run in four stalled once (all vCPUs idle, guest waiting) and did not
+   reproduce; find it. The APIC in the kernel instead of MSR exits to the VMM; an IOAPIC and MSI
+   to spread device interrupts.
 2. **VT-x fast path:** keep the VMCS loaded per CPU and VMRESUME, VPID; measure exits first.
 3. **Instruction decoding for MMIO** (an IOAPIC, virtio-mmio, a real framebuffer device).
 4. **Networking:** UDP and ICMP through the NAT; a bridged back end once Iskra's network stack
