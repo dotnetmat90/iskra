@@ -1,0 +1,138 @@
+diff -ru a/src/ld_so/dso.rs b/src/ld_so/dso.rs
+--- a/src/ld_so/dso.rs	2026-11-29 14:59:32.834310211 +0100
++++ b/src/ld_so/dso.rs	2026-11-29 14:59:32.858418326 +0100
+@@ -432,7 +432,7 @@
+                     image_size: usize::try_from(ph.p_filesz(NativeEndian))
+                         .expect("always within bounds"),
+                     segment_size: memsz,
+-                    offset: (tls_offset + memsz).next_multiple_of(align),
++                    offset: tls_block_end(tls_offset, memsz, align),
+                 }
+             })
+             .unwrap();
+@@ -443,7 +443,7 @@
+             name: String::from("libc.so.6"),
+             path_c: CString::from_str(path).unwrap(),
+             id,
+-            tls_offset: tcb_master.offset,
++            tls_offset: tls_module_offset(&tcb_master),
+             tls_module_id,
+             link,
+             mmap_symbols,
+@@ -487,7 +487,7 @@
+         }
+         .to_string();
+         let tls_offset = match tcb_master {
+-            Some(ref master) => master.offset,
++            Some(ref master) => tls_module_offset(master),
+             _ => 0,
+         };
+         let entry_point = if is_pie_enabled(&elf) {
+@@ -844,7 +844,7 @@
+                         image_size: usize::try_from(ph.p_filesz(endian))
+                             .expect("always within bounds"),
+                         segment_size: memsz,
+-                        offset: (tls_offset + memsz).next_multiple_of(align),
++                        offset: tls_block_end(tls_offset, memsz, align),
+                     });
+                     log::trace!("  tcb master {:x?}", tcb_master);
+                 }
+@@ -1393,7 +1393,10 @@
+                     0
+                 };
+ 
+-                set_usize(if reloc.kind == RelocationKind::TPOFF {
++                set_usize(if cfg!(target_arch = "aarch64") {
++                    // Iskra: variant I, positive offset from TP.
++                    a + b + tls_obj.tls_offset
++                } else if reloc.kind == RelocationKind::TPOFF {
+                     (a + b).wrapping_sub(tls_obj.tls_offset)
+                 } else {
+                     tls_obj.tls_offset.wrapping_sub(a + b)
+@@ -1776,3 +1779,23 @@
+ // TODO: Add safety comment.
+ unsafe impl Send for DSO {}
+ unsafe impl Sync for DSO {}
++
++/// Iskra: end of a static TLS block relative to the start of the TLS area. On AArch64
++/// (variant I) blocks start at an aligned offset from TP, which sits 16 bytes (the TCB)
++/// before the TLS area; elsewhere this is the existing "aligned end" layout.
++pub(super) fn tls_block_end(prev_end: usize, memsz: usize, align: usize) -> usize {
++    if cfg!(target_arch = "aarch64") {
++        (prev_end + 16).next_multiple_of(align.max(1)) + memsz - 16
++    } else {
++        (prev_end + memsz).next_multiple_of(align)
++    }
++}
++
++/// Iskra: the offset TLSDESC/TPREL use for a module. AArch64: block start relative to TP.
++pub(super) fn tls_module_offset(master: &Master) -> usize {
++    if cfg!(target_arch = "aarch64") {
++        master.offset - master.segment_size + 16
++    } else {
++        master.offset
++    }
++}
+diff -ru a/src/ld_so/linker.rs b/src/ld_so/linker.rs
+--- a/src/ld_so/linker.rs	2026-11-29 14:59:32.836879269 +0100
++++ b/src/ld_so/linker.rs	2026-11-29 14:59:32.859472499 +0100
+@@ -761,7 +761,13 @@
+                         //
+                         // FIXME(andypython): https://gitlab.redox-os.org/redox-os/relibc/-/merge_requests/570#note_35788
+                         let tls_start = tcb.tls_end.sub(tcb.tls_len);
+-                        tcb.dtv_mut()[dtv_idx] = tls_start.add(obj.tls_offset);
++                        // Iskra: AArch64 tls_offset is TP-relative; TP = tls_start - 16.
++                        let off = if cfg!(target_arch = "aarch64") {
++                            obj.tls_offset - 16
++                        } else {
++                            obj.tls_offset
++                        };
++                        tcb.dtv_mut()[dtv_idx] = tls_start.add(off);
+                     }
+                 }
+ 
+diff -ru a/src/ld_so/mod.rs b/src/ld_so/mod.rs
+--- a/src/ld_so/mod.rs	2026-11-29 14:59:32.837820234 +0100
++++ b/src/ld_so/mod.rs	2026-11-29 14:59:32.860098254 +0100
+@@ -110,7 +110,13 @@
+             unsafe {
+                 STATIC_TCB_MASTER.ptr = p_vaddr as *const u8;
+                 STATIC_TCB_MASTER.image_size = p_filesz;
+-                STATIC_TCB_MASTER.offset = valign;
++                STATIC_TCB_MASTER.offset = if cfg!(target_arch = "aarch64") {
++                    // Iskra: block starts at align_up(16, align) from TP (variant I).
++                    let _ = valign;
++                    self::dso::tls_block_end(0, p_memsz, p_align)
++                } else {
++                    valign
++                };
+ 
+                 let tcb = Tcb::new(vsize).expect("failed to allocate TCB");
+                 tcb.masters_ptr = ptr::addr_of_mut!(STATIC_TCB_MASTER);
+diff -ru a/src/ld_so/tcb.rs b/src/ld_so/tcb.rs
+--- a/src/ld_so/tcb.rs	2026-11-29 14:59:32.835724387 +0100
++++ b/src/ld_so/tcb.rs	2026-11-29 14:59:32.858976538 +0100
+@@ -163,8 +163,9 @@
+                     // x86{_64} TLS layout is backwards
+                     self.tls_len - master.offset..self.tls_len - master.offset + master.image_size
+                 } else if cfg!(target_arch = "aarch64") {
+-                    // AArch64 p_vaddr is ignored for first master, this is experimentally determined
+-                    let start = if master_idx == 0 { 0 } else { master.offset };
++                    // Iskra: block start relative to the TLS area (offset is its end).
++                    let _ = master_idx;
++                    let start = master.offset - master.segment_size;
+                     start..start + master.image_size
+                 } else {
+                     master.offset..master.offset + master.image_size
+@@ -235,8 +236,9 @@
+                         // x86{_64} TLS layout is backwards
+                         self.tls_len - master.offset
+                     } else if cfg!(target_arch = "aarch64") {
+-                        // AArch64 p_vaddr is ignored for first master
+-                        if i == 0 { 0 } else { master.offset }
++                        // Iskra: block start relative to the TLS area.
++                        let _ = i;
++                        master.offset - master.segment_size
+                     } else {
+                         master.offset
+                     };
