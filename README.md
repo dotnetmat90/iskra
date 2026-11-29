@@ -21,12 +21,13 @@ On a Linux host (x86_64, or an arm64 VM such as OrbStack on Apple silicon):
 ```
 
 `ISKRA_CONFIG=iskra-hv` builds the hypervisor development image (docs/ROADMAP.md, Phase 3).
-`ISKRA_CONFIG=iskra-hv-demo` starts **Chromium in a Linux VM** on Iskra's own hypervisor at boot
-(Intel VT-x or AMD SVM; docs/LINUX-VM.md). Where static.redox-os.org's prebuilt packages cannot be
+`ISKRA_CONFIG=iskra-hv-lite` has **Chromium** as a desktop app: a Linux VM on Iskra's own
+hypervisor (Intel VT-x or AMD SVM) with network, shown in a window (docs/LINUX-VM.md,
+docs/HYPERVISOR.md). Where static.redox-os.org's prebuilt packages cannot be
 downloaded (it blocks some datacenter IPs), `ISKRA_FROM_SOURCE=1` builds everything from source
 (docs/PROXMOX.md).
 
-![Chromium in a Linux VM on the Iskra desktop](docs/media/chromium-typed.png)
+![Chromium on the Iskra desktop](docs/media/chromium-app-github.png)
 
 ## Layout
 
@@ -36,10 +37,10 @@ downloaded (it blocks some datacenter IPs), `ISKRA_FROM_SOURCE=1` builds everyth
 | `recipes/` | Cookbook recipes for Iskra packages (`font-inter`, `iskra-shell`, …) |
 | `system/` | Patches to Redox components: `kernel` (hypervisor), `base` (boot splash), `orbital` (pointer) |
 | `overlay/` | Iskra's versions of upstream Redox files, copied over `.redox/` (listed in docs/PATCHES.md) |
-| `config/` | Image configurations: `iskra.toml`, `iskra-hv.toml`, `iskra-hv-lite.toml`, `iskra-hv-demo.toml` |
+| `config/` | Image configurations: `iskra.toml`, `iskra-hv.toml`, `iskra-hv-lite.toml` |
 | `branding/` | Wallpaper, Orbital theme; copied into `/usr/share` by the orbdata recipe |
 | `design/` | The desktop design, as HTML pages (`design/desktop.html` …) and their generator in `design/src/` |
-| `docs/` | ISKRA.md (overview), DESIGN.md, ROADMAP.md, PATCHES.md, EXPERIMENTS.md, PROXMOX.md, LINUX-VM.md, USB.md |
+| `docs/` | ISKRA.md (overview), DESIGN.md, ROADMAP.md, PATCHES.md, EXPERIMENTS.md, PROXMOX.md, LINUX-VM.md, HYPERVISOR.md, USB.md |
 | `tools/` | `shots.py` (headless screenshots), `desk.py` (drive a VM over QMP and serial; screenshots, recordings) |
 
 ## Licence

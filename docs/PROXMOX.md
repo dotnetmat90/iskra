@@ -5,8 +5,8 @@ the web console is the screen, and nested virtualization lets Iskra's own hyperv
 inside it: Chromium in a Linux VM on the Iskra desktop (docs/LINUX-VM.md).
 
 **Status (2026-11-29):** verified on a Hetzner server with Proxmox VE (kernel 7.0.14-pve) and an
-**Intel** i5-13500: sections 1 and 2, including Chromium in a Linux VM on Iskra's hypervisor
-(Intel VT-x back end) in the web console. The build was done in steps while its problems were being
+**Intel** i5-13500: sections 1 and 2, including the Chromium app (a Linux VM on Iskra's
+hypervisor, Intel VT-x back end) browsing the web in the Proxmox web console. The build was done in steps while its problems were being
 fixed (the Rust route, the rootfs step); the single command in section 1 is the result, not yet
 run again from a fresh clone. Screenshots and a video:
 [docs/media/](media/). The AMD SVM back end was only run under QEMU's emulated EPYC here, not on
@@ -69,8 +69,8 @@ with a Cloudflare challenge (HTTP 403)** and the build stops at `clang-install.t
 everything from source instead, with a smaller image (no COSMIC apps, NetSurf, bash, curl or git):
 
 ```bash
-ISKRA_FROM_SOURCE=1 ISKRA_CONFIG=iskra-hv-demo ./iskra build
-# -> .redox/build/x86_64/iskra-hv-demo/harddrive.img; roughly 1.5 h on 14 cores the first time
+ISKRA_FROM_SOURCE=1 ISKRA_CONFIG=iskra-hv-lite ./iskra build
+# -> .redox/build/x86_64/iskra-hv-lite/harddrive.img; roughly 1.5 h on 14 cores the first time
 #    (binutils, GCC, LLVM/clang, relibc, then the packages; Rust comes from static.rust-lang.org)
 ```
 
@@ -79,8 +79,7 @@ dies with it. Images:
 
 | `ISKRA_CONFIG` | What |
 |---|---|
-| `iskra-hv-demo` | `iskra-hv-lite` that starts Chromium in a Linux VM at boot (section 2) |
-| `iskra-hv-lite` | hypervisor kernel, Iskra desktop on the minimal upstream desktop, `iskra-vmm-*` |
+| `iskra-hv-lite` | hypervisor kernel, Iskra desktop on the minimal upstream desktop, the Chromium app, `iskra-vmm-*` |
 | `iskra-hv`, `iskra` | full desktop; need the prebuilt packages (not from a blocked IP) |
 
 `./iskra test` boots an image headless in the build VM; `./iskra run` serves its desktop on VNC
@@ -92,7 +91,7 @@ Copy the image to the host, then create the VM. CPU type `host` passes VT-x (or 
 which Iskra's hypervisor needs; 6 GB of RAM leaves room for the 2 GB Linux guest.
 
 ```bash
-scp iskra@10.10.10.20:iskra/.redox/build/x86_64/iskra-hv-demo/harddrive.img /root/iskra.img
+scp iskra@10.10.10.20:iskra/.redox/build/x86_64/iskra-hv-lite/harddrive.img /root/iskra.img
 STORAGE=local BRIDGE=vmbr0 ID=9100
 qm create $ID --name iskra --memory 6144 --cores 4 --cpu host --machine q35 --bios ovmf \
   --efidisk0 $STORAGE:1,format=qcow2,efitype=4m,pre-enrolled-keys=0 \
@@ -107,23 +106,32 @@ qm start $ID
 1. Redox's bootloader shows a resolution menu and waits: press **Enter** (or `qm sendkey 9100 ret`).
 2. Iskra boots to its login screen; the kernel log on the serial port has
    `iskra-vmx: io exits: PASS` (the VT-x self-test; `iskra-svm: ... PASS` on AMD).
-3. About 20 s later a **Linux VM** window opens with Chromium in it. Type: keys go to Linux (the
-   page's text field has focus, no click needed); the pointer works too.
-4. The window covers the login card. To log in, drag the window down by its title bar, click
-   **Password** and press Enter (user `user`, empty password). The VM keeps running; its window
-   stays, and the panel shows it.
+3. Log in: click **Password**, Enter (user `user`, empty password).
+4. Click **Chromium** in the panel (orange globe). About 20 s later its window opens; browse as
+   usual. Chromium needs network on Iskra: see the next section on a bridge without DHCP.
 
 Notes:
 
 - `pre-enrolled-keys=0` keeps Secure Boot off; Redox's bootloader is not signed.
-- SATA and e1000 have Redox drivers. The e1000 asks for DHCP; on a NAT bridge without a DHCP
-  server Iskra gets no address (the Chromium demo needs none). Not yet done: a static address.
+- SATA and e1000 have Redox drivers. The e1000 asks for DHCP. On a NAT bridge **without a DHCP
+  server** Iskra gets no address (Iskra does not apply `/etc/net/ip` by itself); give it a static
+  one, as root on the serial console (`qm terminal 9100`), for example 10.10.10.30:
+
+  ```
+  echo 10.10.10.30/24 > /scheme/netcfg/ifaces/eth0/addr/set
+  echo default via 10.10.10.1 > /scheme/netcfg/route/add
+  echo 1.1.1.1 > /scheme/netcfg/resolv/nameserver
+  ```
+
+  To keep it across reboots, put those three lines in `/etc/net/static.ion` and add
+  `/usr/lib/init.d/11_static_net` containing `nowait ion /etc/net/static.ion`. Iskra does not
+  answer ping; check with Chromium (or `cat /scheme/netcfg/ifaces/eth0/addr/list`).
 - The web console's pointer works (absolute, through QEMU's VMware mouse, which Redox drives).
   `qm monitor`'s `mouse_move` does not move it; QMP's `input-send-event` does.
 - Serial console: `qm terminal 9100` (leave with Ctrl-O), log in as `root` / `password`. There,
-  `iskra-vmm-linux --chromium` starts another Chromium VM, `iskra-vmm-linux` a BusyBox shell,
-  `iskra-vmm-hello`, `-timer`, `-long` the small test guests. The desktop user cannot start VMs
-  (`/scheme/sys/vmm` is root only); that is why the demo image starts one from init.
+  `iskra-vmm-linux --chromium` starts a Chromium VM with its guest's root shell on the console,
+  `iskra-vmm-linux` a BusyBox shell, `iskra-vmm-hello`, `-timer`, `-long` the small test guests.
+  The desktop user starts Chromium through the root service `iskra-vmmd` (docs/LINUX-VM.md).
 - To update to a new build: `qm stop 9100`, `qm importdisk` the new image, `qm set 9100 --sata0
   <new disk>`, delete the old disk (`qm disk unlink 9100 --idlist unused0 --force`).
 
@@ -196,7 +204,7 @@ virtualization QEMU can still emulate AMD SVM (`ISKRA_QEMU_CPU=EPYC`, no KVM; sl
 
 ### H3. The hypervisor image as a Proxmox VM
 
-As section 2, with the `iskra-hv-lite` image (no VM at boot). In the serial console
+As section 2. In the serial console
 (`qm terminal 9100`, `root` / `password`):
 
 ```

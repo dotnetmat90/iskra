@@ -108,14 +108,18 @@ The blueprint's `iskra-vmm`, modelled on FreeBSD bhyve (BSD-2-Clause, compatible
      `iskra-vmm-linux --chromium` boots Alpine with Xorg and Chromium (2 GiB, `--ram`) and shows
      its framebuffer in a "Linux VM" window; the VMM emulates an i8042 keyboard and mouse, the
      slave 8259 and VMware's absolute pointer (Linux's vmmouse), so typing and clicking work, and a
-     CMOS clock with the real time. `config/iskra-hv-demo.toml` starts it at boot.
+     CMOS clock with the real time.
+   - [x] **Chromium as a desktop app with network (2026-11-29):** panel tile → `iskra-chromium` →
+     root service `iskra-vmmd` starts the VM; virtio-net with a user-mode NAT (TCP + DNS through
+     Iskra's sockets), virtio-blk profile disk, virtio-rng; guest AVX/AVX2 (kernel patch 0013).
+     Feature comparison with bhyve and next steps: docs/HYPERVISOR.md.
    - [x] **Intel VT-x back end (2026-11-29)**, kernel patch 0012 (`vmx.rs`, docs/PROXMOX.md):
      the same `/scheme/sys/vmm` VMs on Intel, with EPT and unrestricted guests; exits reported with
      SVM's codes, so every `iskra-vmm-*` runs unchanged. Tested under nested KVM on Proxmox
      (i5-13500): self-test, hello, timer, long mode, BusyBox Linux and Chromium.
-   - [ ] Next for Linux: network for the guest (virtio-net with a NAT to Iskra's stack), virtio
-     block, more than one vCPU, a local APIC, dirty-page tracking for the display, VMRESUME on
-     VT-x; or a QEMU accelerator backend on `/scheme/sys/vmm` for full device support.
+   - [ ] Next for Linux (docs/HYPERVISOR.md): more than one vCPU with a local APIC (x2APIC), MSI,
+     MMIO instruction decoding, UDP/ICMP in the NAT, dirty-page tracking for the display,
+     VMRESUME/VPID on VT-x; or a QEMU accelerator backend on `/scheme/sys/vmm`.
    - [x] Step 8, PCI device passthrough with the AMD IOMMU: a small AMD-Vi driver in the kernel
      (IVRS discovery, device table, command buffer; started lazily, every other device stays
      untranslated) and `/scheme/sys/vmm` operations to assign a device to a VM (DMA remapped to

@@ -1,72 +1,78 @@
-# Linux apps on Iskra: Chromium in a Linux VM
+# Linux apps on Iskra: Chromium
 
 Iskra runs Linux programs the way it will run Linux drivers: in a Linux virtual machine on its
-own hypervisor (`/scheme/sys/vmm`, ROADMAP.md Phase 3), shown in a window on the Iskra desktop.
-The first one is Chromium.
+own hypervisor (`/scheme/sys/vmm`; docs/HYPERVISOR.md), shown in a window on the Iskra desktop.
+The first one is **Chromium**, which works like any other app: click its tile in the panel.
 
-![Chromium in a Linux VM on the Iskra desktop](media/chromium-typed.png)
+![Chromium on the Iskra desktop, browsing GitHub](media/chromium-app-github.png)
 
-Video (boot, login screen, the VM window opening, typing and clicking in Chromium; 2x speed):
-[media/iskra-chromium-demo.mp4](media/iskra-chromium-demo.mp4).
+Video (log in, open Chromium from the panel, browse GitHub, type a Wikipedia address; 2x speed):
+[media/iskra-chromium-app-demo.mp4](media/iskra-chromium-app-demo.mp4).
+More: [Wikipedia](media/chromium-app-wikipedia.png), [the panel tile](media/panel-chromium-tile.png),
+[Proxmox web console](media/proxmox-chromium.png).
 
-Tested (2026-11-29): Intel VT-x under nested KVM on Proxmox (i5-13500), as a Proxmox VM and from
-a live image on an emulated USB stick; AMD SVM under QEMU's emulated EPYC
-([screenshot](media/amd-svm-emulated-chromium.png)). Not yet on real AMD hardware.
+Tested (2026-11-29): Intel VT-x under nested KVM on Proxmox (i5-13500), in QEMU, as a Proxmox VM
+and from the live image on an emulated USB stick; AMD SVM under QEMU's emulated EPYC, browsing
+GitHub ([screenshot](media/amd-svm-emulated-github.png)). Not yet on real AMD hardware.
 
-## Run it
+## Using it
 
-As root on Iskra (serial console, or any root shell):
+- **Open:** the Chromium tile in the panel (orange globe). It is also in the command bar's app
+  list (Super+Space; from `/usr/share/applications/chromium.desktop`) and on Super+B; those two
+  paths are not tested yet. The window appears about 20 seconds later (Linux boots each time).
+- **Browse:** address bar, tabs, back/forward, keyboard and pointer as usual. The profile
+  (history, cookies, logins) is kept on a disk image, `/var/lib/iskra-vmm/chromium.img` (256 MiB).
+- **Close:** the window's close button stops the VM. One Chromium VM runs at a time; opening it
+  again while it runs does nothing.
+- **Needs:** a CPU with VT-x or AMD SVM (with EPT/NPT), about 2.5 GB of free RAM, and network on
+  Iskra itself (Chromium's traffic leaves through Iskra's TCP/IP).
 
-```
-iskra-vmm-linux --chromium                                  # the start page
-iskra-vmm-linux --chromium iskra.url=https://example.com    # another page (needs a guest NIC, below)
-```
-
-or build `ISKRA_CONFIG=iskra-hv-demo`, which starts it at boot (docs/PROXMOX.md). It needs a CPU
-with VT-x or AMD SVM and nested paging (EPT / NPT), and about 2.5 GB of free RAM. Close the
-"Linux VM" window to stop the VM.
+From a root shell: `iskra-vmm-linux --chromium` (add `iskra.url=https://...` to open a page,
+`--disk FILE` for a profile disk, `--no-net` without network). `ISKRA_NET_DEBUG=1` logs each
+connection of the NAT.
 
 ## How it fits together
 
 ```
-Iskra desktop (Orbital)                                   Linux guest (Alpine, 2 GiB, 1 vCPU)
-┌──────────────────────────────┐                          ┌─────────────────────────────────┐
-│ window "Linux VM" 1024x768   │ ◀── framebuffer copy ──  │ simpledrm -> Xorg (modesetting) │
-│ keys, pointer, buttons, wheel│ ──▶ i8042 keyboard ────▶ │ atkbd                           │
-│                              │ ──▶ VMware abs. mouse ─▶ │ psmouse/vmmouse -> libinput     │
-│ iskra-vmm-linux (userspace)  │     serial console ◀──▶  │ root shell on ttyS0             │
-│   PIC x2, PIT, CMOS clock,   │                          │ Chromium --start-fullscreen     │
-│   8250 UART, i8042, backdoor │                          └─────────────────────────────────┘
-└──────────────┬───────────────┘
-               │ /scheme/sys/vmm: guest memory, registers, run, inject
-┌──────────────▼───────────────┐
-│ Iskra kernel: svm.rs (AMD) or vmx.rs (Intel), nested paging / EPT                          │
-└──────────────────────────────┘
+ desktop user                              root
+┌──────────────────────┐   Unix socket   ┌───────────────────────────────────────────────┐
+│ panel / command bar  │ ──────────────▶ │ iskra-vmmd (started by init)                  │
+│ "Chromium" → iskra-  │  "chromium"     │  starts iskra-vmm-linux --chromium --disk ... │
+│ chromium (client)    │                 └──────────────────────┬────────────────────────┘
+└──────────────────────┘                                        │
+┌───────────────────────────────────────────────────────────────▼────────────────────────┐
+│ iskra-vmm-linux                                         Linux guest (Alpine, 2 GiB)    │
+│  window "Chromium" ◀── framebuffer, 25 fps ───────────  simpledrm → Xorg → Chromium    │
+│  keys, pointer ──────▶ i8042 + VMware abs. pointer ──▶  atkbd, vmmouse → libinput      │
+│  NAT (smoltcp) ◀─────▶ virtio-net ◀───────────────────▶ eth0 10.0.2.15                 │
+│    TCP + DNS ⇄ Iskra sockets                                                           │
+│  profile image ◀─────▶ virtio-blk ◀───────────────────▶ /dev/vda → /data (ext4)        │
+│  /scheme/rand ───────▶ virtio-rng ────────────────────▶ hwrng                          │
+└───────────────────────────────┬────────────────────────────────────────────────────────┘
+                                │ /scheme/sys/vmm
+┌───────────────────────────────▼──────────────────────────────────────────────────────┐
+│ Iskra kernel: vmx.rs (Intel) / svm.rs (AMD), EPT / NPT, xstate.rs (AVX)               │
+└──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+- **Why a service:** `/scheme/sys/vmm` is root only. `iskra-vmmd` (root, started by init) accepts
+  one fixed request on `/tmp/iskra-vmmd.sock`, so the desktop user can start Chromium but cannot
+  pass anything else to the root VMM.
 - **Guest:** Alpine's `linux-virt` kernel (pinned by checksum) and an initramfs built by
-  `apps/iskra-vmm/linux/chromium/build-root.sh`: Alpine userland, eudev, Xorg, Chromium, DejaVu
-  fonts, about 270 MiB compressed, unpacked into RAM. `init` starts udev, Xorg on the framebuffer
-  and Chromium full screen, and keeps a root shell on the serial console.
-- **Display:** a linear framebuffer above guest RAM, described to Linux in the boot parameters;
-  the VMM copies it into the window ten times a second.
-- **Input:** the VMM emulates an i8042 controller (keyboard on IRQ 1, mouse on IRQ 12 behind a
-  second 8259) and VMware's absolute-pointer backdoor, which Linux's `vmmouse` driver uses when it
-  sees a hypervisor it knows (the VMM reports KVM's CPUID signature, with no KVM features).
-  Orbital's scancodes are PS/2 set 1, so keys pass straight through; pointer positions are
-  absolute, so a click lands where it was made.
-- **Clock:** the CMOS registers return the host's UTC time.
+  `apps/iskra-vmm/linux/chromium/build-root.sh` (Alpine userland, eudev, Xorg, Chromium, e2fsprogs;
+  about 270 MiB compressed). `init` loads the virtio and input modules, sets the network, mounts the
+  profile disk (formatting it on first use), starts Xorg on the framebuffer and Chromium.
+- **Network:** virtio-net (legacy virtio-PCI) into a user-mode NAT inside the VMM (`net.rs`): a
+  smoltcp interface answers the gateway 10.0.2.2 and DNS 10.0.2.3, accepts the guest's TCP
+  connections for any address and joins each to a socket Iskra opens to the real destination; DNS
+  goes to Iskra's resolver. UDP other than DNS (QUIC) and ICMP are dropped; Chromium runs with
+  `--disable-quic`.
+- **CPU:** one vCPU with AVX/AVX2 (the kernel switches XCR0 and the AVX state around each run).
 
-## Limits (next steps)
+## Limits (next steps; docs/HYPERVISOR.md)
 
-- **No network yet.** Linux has no NIC: virtio-net (or an e1000) emulated by the VMM, with a NAT
-  to Iskra's network stack, is next. On AMD a host NIC can be passed through (`--pass`, needs a
-  device Iskra itself does not drive); Intel needs VT-d first.
-- **One vCPU, no local APIC.** Chromium runs, but page loads are single-core.
-- **Software rendering.** Chromium draws with the CPU (`--disable-gpu`); a virtio-gpu device or
-  GPU passthrough is later work.
-- **Root only.** `/scheme/sys/vmm` is root only and the desktop's Terminal cannot `sudo` yet, so
-  the desktop user cannot start a VM; the demo image starts it from init.
-- **Fixed 1024x768**, full frames ten times a second; no dirty tracking.
-- **Keyboard:** fast bursts were dropped before the key queue was enlarged; typing is reliable
-  now. US layout only (the guest's Xorg default).
+- **One vCPU**, no local APIC: page loads use one core.
+- **Software rendering** (`--disable-gpu`), full-frame copies 25 times a second, fixed 1024x768.
+- **Boots per launch** (~20 s); no suspend/resume of the VM yet.
+- **No UDP besides DNS, no ping** from the guest.
+- **US keyboard layout** only (Xorg's default in the guest).
