@@ -28,15 +28,16 @@ New VM, Virtualize, Other/Linux (or `make new virtual machine` from AppleScript)
 | Display | `virtio-gpu-pci` | UTM's firmware gives no framebuffer for `ramfb` |
 | Input | USB support **disabled** | UTM's USB 3.0 puts tablet and keyboard on an NEC xHCI; the QEMU arguments below add a `qemu-xhci` with them instead |
 | Network | `virtio-net-pci`, shared | |
-| QEMU arguments | `-machine acpi=off -device qemu-xhci,id=ixhci -device usb-tablet,bus=ixhci.0 -device usb-kbd,bus=ixhci.0` | devicetree PCI interrupts (not ACPI); USB tablet and keyboard on a controller Redox drives |
+| QEMU arguments | `-machine acpi=off -device qemu-xhci,id=ixk -device usb-kbd,bus=ixk.0 -device qemu-xhci,id=ixt -device usb-tablet,bus=ixt.0` | devicetree PCI interrupts (not ACPI); keyboard and tablet each on their own controller, so each gets its own `xhcid` (one `xhcid` serves requests on a single thread, and one device's stuck request left the other dead about 1 boot in 13; 30 of 30 boots fine with two) |
 | Serial | pseudo-TTY | boot log; `/dev/ttysN` on the Mac |
 
 Iskra boots to the greeter in under a minute. Log in as `user` (empty password, press Enter):
 the desktop with the floating panel opens. The USB keyboard attaches about 20 s into boot.
 
 Known problems (2026-11-29):
-- About 1 boot in 13 the USB tablet gets no driver (`xhcid` waits forever on a transfer that never
-  completes, so it can't serve the tablet's driver); the pointer stays dead until a reboot.
+- One `xhcid` serving several USB devices can stall: a control transfer that never completes
+  blocks its only request thread (hence one controller per device above).
+- Each `usbhidd` uses a lot of CPU (about 20% each while idle); not looked into yet.
 - About 1 pipeline in 10 a program in it aborts right after start (`ls | head`): a fresh process
   sometimes sees wrong memory contents (missing aux vector entry, zero static data), also with one
   vCPU. Likely in the kernel around fork/exec; not found yet.
@@ -52,7 +53,7 @@ qemu-system-aarch64 -machine virt,acpi=off -cpu max -smp 1 -m 2048 \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
   -drive if=pflash,format=raw,file=vars.fd \
   -device virtio-net-pci,netdev=n0 -netdev user,id=n0 -device virtio-gpu-pci \
-  -device qemu-xhci -device usb-tablet -device usb-kbd \
+  -device qemu-xhci,id=xk -device usb-kbd,bus=xk.0 -device qemu-xhci,id=xt -device usb-tablet,bus=xt.0 \
   -drive file=harddrive.img,format=raw,if=none,id=d0,snapshot=on -device nvme,drive=d0,serial=ISKRA \
   -serial stdio -monitor unix:/tmp/mon,server,nowait
 ```
