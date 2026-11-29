@@ -1,0 +1,703 @@
+From 6c504dd9709e6fbd7322cf113bf1eca069bdac47 Mon Sep 17 00:00:00 2001
+From: iskra <iskra@localhost>
+Date: Sun, 29 Nov 2026 22:35:58 +0100
+Subject: [PATCH] Iskra: several vCPUs per VM (SMP) and vCPU kicks for
+ /scheme/sys/vmm
+
+Guest memory (EPT / NPT, frames, assigned device) moves into a shared Mem
+(Arc + spin::Mutex) in both back ends. /scheme/sys/vmm/vcpu/<VMID> opens
+another vCPU of a VM (root only); VMID reads a handle's id. vCPUs run
+concurrently from separate threads. KICK sends a wakeup IPI to the CPU a
+vCPU is running on, so it exits soon (EXIT_INTR).
+---
+ src/arch/x86_shared/svm.rs | 217 +++++++++++++++++++++----------------
+ src/arch/x86_shared/vmx.rs | 137 ++++++++++++++---------
+ src/scheme/sys/mod.rs      |   9 ++
+ src/scheme/sys/vmm.rs      |  48 ++++++++
+ 4 files changed, 268 insertions(+), 143 deletions(-)
+
+diff --git a/src/arch/x86_shared/svm.rs b/src/arch/x86_shared/svm.rs
+index 7d57d09d..cb5e0d04 100644
+--- a/src/arch/x86_shared/svm.rs
++++ b/src/arch/x86_shared/svm.rs
+@@ -460,7 +460,7 @@ fn test_io_exits() -> Result<(), &'static str> {
+ // Step 4: a VM that userspace drives through /scheme/sys/vmm (see scheme/sys/vmm.rs).
+ // ---------------------------------------------------------------------------------------------
+ 
+-use alloc::{collections::BTreeMap, vec::Vec};
++use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+ use core::sync::atomic::{AtomicU64, Ordering};
+ 
+ use crate::{
+@@ -580,14 +580,96 @@ fn svm_on_this_cpu() -> Option<u64> {
+     Some(host.load(Ordering::Relaxed))
+ }
+ 
++/// Guest memory, its nested page tables and an assigned PCI device: one per VM, shared by its
++/// vCPUs (each holds an `Arc`), freed with the last of them.
++struct Mem {
++    npt: u64,
++    inner: spin::Mutex<MemInner>,
++}
++
++struct MemInner {
++    /// guest-physical page -> host frame
++    pages: BTreeMap<u64, Frame>,
++    /// Nested and I/O page tables, freed with the memory: (frame, order).
++    owned: Vec<(Frame, u32)>,
++    /// PCI device given to this VM (bus << 8 | dev << 3 | fn) and the root of its I/O page table.
++    device: Option<(u16, u64)>,
++}
++
++impl MemInner {
++    fn domain(&self) -> u16 {
++        // One device per VM, so the device names the domain: 1..=255 (0 unused; QEMU's AMD-Vi
++        // model also rejects DTEs with bit 8 set in the domain-ID word).
++        self.device.map_or(0, |(bdf, _)| bdf % 255 + 1)
++    }
++
++    fn io_map(&mut self, root: u64, gpa: u64, hpa: u64) -> Option<()> {
++        let owned = &mut self.owned;
++        super::amd_vi::map_4k(root, gpa, hpa, || {
++            let f = allocate_frame(true)?;
++            owned.push((f, 0));
++            Some(f.base().data() as u64)
++        })
++    }
++
++    /// Nested page table leaf entry for `gpa`, allocating intermediate tables.
++    fn npt_entry(&mut self, npt: u64, gpa: u64) -> Option<*mut u64> {
++        let mut table = npt;
++        for shift in [39, 30, 21] {
++            let entry = unsafe { virt(table).add(((gpa >> shift) & 0x1FF) as usize) };
++            if unsafe { *entry } & 1 == 0 {
++                let next = allocate_frame(true)?;
++                self.owned.push((next, 0));
++                unsafe { *entry = next.base().data() as u64 | NPT_FLAGS };
++            }
++            table = unsafe { *entry } & 0x000F_FFFF_FFFF_F000;
++        }
++        Some(unsafe { virt(table).add(((gpa >> 12) & 0x1FF) as usize) })
++    }
++
++    /// Host frame backing guest page `gpa_page`, allocated and mapped on first use. Adding an NPT
++    /// entry needs no flush (every VMRUN flushes the TLB anyway), so vCPUs may run meanwhile.
++    fn page(&mut self, npt: u64, gpa_page: u64) -> Option<*mut u8> {
++        if !self.pages.contains_key(&gpa_page) {
++            let frame = allocate_frame(true)?;
++            let hpa = frame.base().data() as u64;
++            let entry = self.npt_entry(npt, gpa_page)?;
++            unsafe { *entry = hpa | NPT_FLAGS };
++            self.pages.insert(gpa_page, frame);
++            if let Some((_, root)) = self.device {
++                self.io_map(root, gpa_page, hpa)?;
++            }
++        }
++        let frame = *self.pages.get(&gpa_page)?;
++        Some(RmmA::phys_to_virt(frame.base()).data() as *mut u8)
++    }
++}
++
++impl Drop for Mem {
++    fn drop(&mut self) {
++        let inner = self.inner.get_mut();
++        // The device must stop using the I/O page table before its frames are freed.
++        if let Some((bdf, _)) = inner.device {
++            super::amd_vi::detach(bdf, inner.domain());
++        }
++        unsafe {
++            for (_, frame) in core::mem::take(&mut inner.pages) {
++                deallocate_frame(frame);
++            }
++            for (frame, order) in inner.owned.drain(..) {
++                deallocate_p2frame(frame, order);
++            }
++        }
++    }
++}
++
+ pub struct Vm {
+     vmcb: Vmcb,
+     /// Guest general registers that VMRUN does not switch (RAX and RSP live in the VMCB).
+     gpr: [u64; 16],
+-    npt: u64,
+-    /// guest-physical page -> host frame
+-    pages: BTreeMap<u64, Frame>,
+-    /// Nested page tables, VMCB and permission maps, freed with the VM: (frame, order).
++    /// Guest memory, shared with the VM's other vCPUs.
++    mem: Arc<Mem>,
++    /// This vCPU's VMCB and permission maps: (frame, order).
+     owned: Vec<(Frame, u32)>,
+     /// External interrupt queued by userspace, delivered as soon as the guest can take it.
+     pending_irq: Option<u8>,
+@@ -595,8 +677,6 @@ pub struct Vm {
+     xs: super::xstate::Guest,
+     /// I/O permission map (12 KiB): a set bit makes the port exit to userspace.
+     iopm: u64,
+-    /// PCI device given to this VM (bus << 8 | dev << 3 | fn) and the root of its I/O page table.
+-    device: Option<(u16, u64)>,
+ }
+ 
+ // Only physical addresses and kernel-direct-map pointers inside; access is serialized by the scheme.
+@@ -607,6 +687,22 @@ impl Vm {
+     pub fn new() -> Option<Self> {
+         svm_supported().ok()?;
+         npt_supported().then_some(())?;
++        let root = allocate_frame(true)?;
++        let npt = root.base().data() as u64;
++        let mem = Mem {
++            npt,
++            inner: spin::Mutex::new(MemInner { pages: BTreeMap::new(), owned: alloc::vec![(root, 0)], device: None }),
++        };
++        Self::with_mem(Arc::new(mem))
++    }
++
++    /// Another vCPU of this VM: same memory, its own VMCB and registers (reset state, as a CPU
++    /// before its startup IPI).
++    pub fn new_vcpu(&self) -> Option<Self> {
++        Self::with_mem(self.mem.clone())
++    }
++
++    fn with_mem(mem: Arc<Mem>) -> Option<Self> {
+         let mut owned = Vec::new();
+         let mut alloc = |order: u32, fill: u8| -> Option<u64> {
+             let frame = allocate_p2frame(order, true)?;
+@@ -617,7 +713,6 @@ impl Vm {
+             }
+             Some(frame.base().data() as u64)
+         };
+-        let npt = alloc(0, 0)?;
+         let iopm = alloc(2, 0xFF)?; // 12 KiB used: intercept every port
+         let msrpm = alloc(1, 0xFF)?; // 8 KiB: intercept every MSR read and write
+ 
+@@ -636,63 +731,38 @@ impl Vm {
+             vmcb.w64(CTRL_MSRPM_BASE_PA, msrpm);
+             *vmcb.va.add(CTRL_V_INTR_MASKING) = 1; // guest IF cannot block host interrupts
+             vmcb.w64(CTRL_NP_ENABLE, 1);
+-            vmcb.w64(CTRL_N_CR3, npt);
++            vmcb.w64(CTRL_N_CR3, mem.npt);
+         }
+-        Some(Self {
+-            vmcb,
+-            gpr: [0; 16],
+-            npt,
+-            pages: BTreeMap::new(),
+-            owned,
+-            pending_irq: None,
+-            xs: super::xstate::Guest::new(),
+-            iopm,
+-            device: None,
+-        })
+-    }
+-
+-    fn domain(&self) -> u16 {
+-        // One device per VM, so the device names the domain: 1..=255 (0 unused; QEMU's AMD-Vi
+-        // model also rejects DTEs with bit 8 set in the domain-ID word).
+-        self.device.map_or(0, |(bdf, _)| bdf % 255 + 1)
++        Some(Self { vmcb, gpr: [0; 16], mem, owned, pending_irq: None, xs: super::xstate::Guest::new(), iopm })
+     }
+ 
+     /// Give PCI device `bdf` to this guest: its DMA goes through the IOMMU to the guest's RAM
+     /// (guest-physical addresses), and only there. Populate guest RAM first; pages added later are
+     /// mapped too.
+     pub fn assign_device(&mut self, bdf: u16) -> Option<()> {
+-        if self.device.is_some() {
++        let mut inner = self.mem.inner.lock();
++        if inner.device.is_some() {
+             return None;
+         }
+         let root = allocate_frame(true)?;
+-        self.owned.push((root, 0));
++        inner.owned.push((root, 0));
+         let root = root.base().data() as u64;
+-        let pages: Vec<(u64, u64)> =
+-            self.pages.iter().map(|(gpa, f)| (*gpa, f.base().data() as u64)).collect();
++        let pages: Vec<(u64, u64)> = inner.pages.iter().map(|(gpa, f)| (*gpa, f.base().data() as u64)).collect();
+         for (gpa, hpa) in pages {
+-            self.io_map(root, gpa, hpa)?;
++            inner.io_map(root, gpa, hpa)?;
+         }
+-        self.device = Some((bdf, root));
+-        if !super::amd_vi::attach(bdf, root, self.domain()) {
+-            self.device = None;
++        inner.device = Some((bdf, root));
++        if !super::amd_vi::attach(bdf, root, inner.domain()) {
++            inner.device = None;
+             return None;
+         }
+         Some(())
+     }
+ 
+-    fn io_map(&mut self, root: u64, gpa: u64, hpa: u64) -> Option<()> {
+-        let owned = &mut self.owned;
+-        super::amd_vi::map_4k(root, gpa, hpa, || {
+-            let f = allocate_frame(true)?;
+-            owned.push((f, 0));
+-            Some(f.base().data() as u64)
+-        })
+-    }
+-
+     /// Let the guest use host I/O ports `base..base + len` directly (no exits). Only inside an
+-    /// I/O BAR of the assigned device.
++    /// I/O BAR of the assigned device. (This vCPU's permission map.)
+     pub fn allow_ports(&mut self, base: u64, len: u64) -> Option<()> {
+-        let (bdf, _) = self.device?;
++        let (bdf, _) = self.mem.inner.lock().device?;
+         let inside_bar = (0..6).any(|i| {
+             let bar = super::amd_vi::pci_read(bdf, 0x10 + 4 * i);
+             bar & 1 == 1 && (bar & !3) as u64 == base
+@@ -708,7 +778,8 @@ impl Vm {
+     /// Map the assigned device's memory BAR at host-physical `base` (`len` bytes) into the guest at
+     /// the same address, uncached, so the guest drives the device's registers directly.
+     pub fn map_mmio(&mut self, base: u64, len: u64) -> Option<()> {
+-        let (bdf, _) = self.device?;
++        let mut inner = self.mem.inner.lock();
++        let (bdf, _) = inner.device?;
+         let is_bar = (0..6u8).any(|i| {
+             let lo = super::amd_vi::pci_read(bdf, 0x10 + 4 * i);
+             let hi = if lo & 0x7 == 0x4 && i < 5 { super::amd_vi::pci_read(bdf, 0x14 + 4 * i) } else { 0 };
+@@ -718,25 +789,16 @@ impl Vm {
+         ok.then_some(())?;
+         let (base, end) = (base, base.checked_add(len).filter(|e| *e <= VM_GPA_LIMIT)?);
+         for gpa in (base..end).step_by(4096) {
+-            let mut table = self.npt;
+-            for shift in [39, 30, 21] {
+-                let entry = unsafe { virt(table).add(((gpa >> shift) & 0x1FF) as usize) };
+-                if unsafe { *entry } & 1 == 0 {
+-                    let next = allocate_frame(true)?;
+-                    self.owned.push((next, 0));
+-                    unsafe { *entry = next.base().data() as u64 | NPT_FLAGS };
+-                }
+-                table = unsafe { *entry } & 0x000F_FFFF_FFFF_F000;
+-            }
++            let entry = inner.npt_entry(self.mem.npt, gpa)?;
+             // PCD | PWT: uncached, as device registers need.
+-            unsafe { *virt(table).add(((gpa >> 12) & 0x1FF) as usize) = gpa | NPT_FLAGS | (1 << 4) | (1 << 3) };
++            unsafe { *entry = gpa | NPT_FLAGS | (1 << 4) | (1 << 3) };
+         }
+         Some(())
+     }
+ 
+     /// Configuration space of the assigned device (aligned dwords).
+     pub fn device_config(&self, reg: u8, write: Option<u32>) -> Option<u32> {
+-        let (bdf, _) = self.device?;
++        let (bdf, _) = self.mem.inner.lock().device?;
+         match write {
+             Some(v) => {
+                 super::amd_vi::pci_write(bdf, reg, v);
+@@ -746,39 +808,15 @@ impl Vm {
+         }
+     }
+ 
+-    /// Host frame backing guest page `gpa_page`, allocated and mapped on first use.
+-    fn page(&mut self, gpa_page: u64) -> Option<*mut u8> {
+-        if !self.pages.contains_key(&gpa_page) {
+-            let frame = allocate_frame(true)?;
+-            let hpa = frame.base().data() as u64;
+-            let mut table = self.npt;
+-            for shift in [39, 30, 21] {
+-                let entry = unsafe { virt(table).add(((gpa_page >> shift) & 0x1FF) as usize) };
+-                if unsafe { *entry } & 1 == 0 {
+-                    let next = allocate_frame(true)?;
+-                    self.owned.push((next, 0));
+-                    unsafe { *entry = next.base().data() as u64 | NPT_FLAGS };
+-                }
+-                table = unsafe { *entry } & 0x000F_FFFF_FFFF_F000;
+-            }
+-            unsafe { *virt(table).add(((gpa_page >> 12) & 0x1FF) as usize) = hpa | NPT_FLAGS };
+-            self.pages.insert(gpa_page, frame);
+-            if let Some((_, root)) = self.device {
+-                self.io_map(root, gpa_page, hpa)?;
+-            }
+-        }
+-        let frame = *self.pages.get(&gpa_page)?;
+-        Some(RmmA::phys_to_virt(frame.base()).data() as *mut u8)
+-    }
+-
+     /// Copy `data` into guest memory at `gpa`.
+     pub fn write_mem(&mut self, gpa: u64, data: &[u8]) -> Option<()> {
++        let mut inner = self.mem.inner.lock();
+         let mut done = 0;
+         while done < data.len() {
+             let addr = gpa.checked_add(done as u64).filter(|a| *a < VM_GPA_LIMIT)?;
+             let off = (addr & 0xFFF) as usize;
+             let n = (4096 - off).min(data.len() - done);
+-            let page = self.page(addr & !0xFFF)?;
++            let page = inner.page(self.mem.npt, addr & !0xFFF)?;
+             unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), page.add(off), n) };
+             done += n;
+         }
+@@ -787,12 +825,13 @@ impl Vm {
+ 
+     /// Copy guest memory at `gpa` into `out` (unpopulated pages read as zero).
+     pub fn read_mem(&self, gpa: u64, out: &mut [u8]) {
++        let inner = self.mem.inner.lock();
+         let mut done = 0;
+         while done < out.len() {
+             let addr = gpa.wrapping_add(done as u64);
+             let off = (addr & 0xFFF) as usize;
+             let n = (4096 - off).min(out.len() - done);
+-            match self.pages.get(&(addr & !0xFFF)) {
++            match inner.pages.get(&(addr & !0xFFF)) {
+                 Some(frame) => unsafe {
+                     let page = RmmA::phys_to_virt(frame.base()).data() as *const u8;
+                     core::ptr::copy_nonoverlapping(page.add(off), out[done..].as_mut_ptr(), n);
+@@ -1036,14 +1075,8 @@ impl Vm {
+ 
+ impl Drop for Vm {
+     fn drop(&mut self) {
+-        // The device must stop using the I/O page table before its frames are freed.
+-        if let Some((bdf, _)) = self.device {
+-            super::amd_vi::detach(bdf, self.domain());
+-        }
++        // This vCPU's VMCB and maps; guest memory goes with the last vCPU (Mem's Drop).
+         unsafe {
+-            for (_, frame) in core::mem::take(&mut self.pages) {
+-                deallocate_frame(frame);
+-            }
+             for (frame, order) in self.owned.drain(..) {
+                 deallocate_p2frame(frame, order);
+             }
+diff --git a/src/arch/x86_shared/vmx.rs b/src/arch/x86_shared/vmx.rs
+index 9d7454b1..1216e365 100644
+--- a/src/arch/x86_shared/vmx.rs
++++ b/src/arch/x86_shared/vmx.rs
+@@ -30,7 +30,7 @@
+ //! Field encodings and checks follow the Intel SDM vol. 3C (chapters 24-28) and FreeBSD bhyve's
+ //! sys/amd64/vmm/intel/ (vmx.c, vmcs.c, ept.c; BSD-2-Clause). No Linux KVM code is used.
+ 
+-use alloc::{collections::BTreeMap, vec::Vec};
++use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+ use core::{
+     arch::{asm, x86_64::__cpuid},
+     sync::atomic::{AtomicU64, Ordering},
+@@ -336,6 +336,71 @@ struct Msrs {
+     pat: u64,
+ }
+ 
++/// Guest memory and its EPT: one per VM, shared by its vCPUs (each holds an `Arc`), freed with
++/// the last of them.
++struct Mem {
++    /// EPT root (PML4).
++    ept: u64,
++    inner: spin::Mutex<MemInner>,
++}
++
++struct MemInner {
++    /// guest-physical page -> host frame
++    pages: BTreeMap<u64, Frame>,
++    /// EPT tables (and the root), freed with the memory.
++    owned: Vec<Frame>,
++}
++
++impl Mem {
++    fn new() -> Option<Self> {
++        let (root, ept, _) = zeroed_page()?;
++        Some(Mem { ept, inner: spin::Mutex::new(MemInner { pages: BTreeMap::new(), owned: alloc::vec![root] }) })
++    }
++
++    /// EPT leaf entry for guest page `gpa`, allocating intermediate tables.
++    fn ept_entry(&self, inner: &mut MemInner, gpa: u64) -> Option<*mut u64> {
++        let mut table = self.ept;
++        for shift in [39, 30, 21] {
++            let entry = unsafe { virt(table).add(((gpa >> shift) & 0x1FF) as usize) };
++            if unsafe { *entry } & EPT_RWX == 0 {
++                let (frame, next, _) = zeroed_page()?;
++                inner.owned.push(frame);
++                unsafe { *entry = next | EPT_RWX };
++            }
++            table = unsafe { *entry } & 0x000F_FFFF_FFFF_F000;
++        }
++        Some(unsafe { virt(table).add(((gpa >> 12) & 0x1FF) as usize) })
++    }
++
++    /// Host frame backing guest page `gpa_page`, allocated and mapped on first use. Adding an EPT
++    /// entry needs no flush, so vCPUs may run meanwhile.
++    fn page(&self, inner: &mut MemInner, gpa_page: u64) -> Option<*mut u8> {
++        if !inner.pages.contains_key(&gpa_page) {
++            let frame = allocate_frame(true)?;
++            let hpa = frame.base().data() as u64;
++            let entry = self.ept_entry(inner, gpa_page)?;
++            unsafe { *entry = hpa | EPT_RWX | EPT_WB };
++            inner.pages.insert(gpa_page, frame);
++        }
++        let frame = *inner.pages.get(&gpa_page)?;
++        Some(RmmA::phys_to_virt(frame.base()).data() as *mut u8)
++    }
++}
++
++impl Drop for Mem {
++    fn drop(&mut self) {
++        let inner = self.inner.get_mut();
++        unsafe {
++            for (_, frame) in core::mem::take(&mut inner.pages) {
++                deallocate_frame(frame);
++            }
++            for frame in inner.owned.drain(..) {
++                deallocate_frame(frame);
++            }
++        }
++    }
++}
++
+ pub struct Vm {
+     ctl: Controls,
+     vmcs: Frame,
+@@ -345,12 +410,8 @@ pub struct Vm {
+     msrs: Msrs,
+     /// Guest interruptibility state (STI / MOV SS blocking).
+     interruptibility: u32,
+-    /// EPT root (PML4).
+-    ept: u64,
+-    /// guest-physical page -> host frame
+-    pages: BTreeMap<u64, Frame>,
+-    /// EPT tables and the VMCS, freed with the VM.
+-    owned: Vec<Frame>,
++    /// Guest memory, shared with the VM's other vCPUs.
++    mem: Arc<Mem>,
+     pending_irq: Option<u8>,
+     /// An event whose delivery an exit cut off: (interruption info, error code, instruction length).
+     reinject: Option<(u32, u32, u32)>,
+@@ -376,10 +437,19 @@ unsafe impl Sync for Vm {}
+ impl Vm {
+     pub fn new() -> Option<Self> {
+         supported().ok()?;
++        Self::with_mem(Arc::new(Mem::new()?))
++    }
++
++    /// Another vCPU of this VM: same memory, its own VMCS and registers (reset state, as a CPU
++    /// before its startup IPI).
++    pub fn new_vcpu(&self) -> Option<Self> {
++        Self::with_mem(self.mem.clone())
++    }
++
++    fn with_mem(mem: Arc<Mem>) -> Option<Self> {
+         let ctl = Controls::read()?;
+         let (vmcs, vmcs_pa, va) = zeroed_page()?;
+         unsafe { va.cast::<u32>().write(ctl.revision) };
+-        let (ept_frame, ept, _) = zeroed_page()?;
+         let mut regs = VmRegs { rflags: 0x2, cr0: 0x10, ..Default::default() };
+         // Reset-like real mode, as svm.rs starts; userspace sets real registers before running.
+         for i in [0, 2, 3, 4, 5] {
+@@ -397,9 +467,7 @@ impl Vm {
+             regs,
+             msrs: Msrs { pat: 0x0007_0406_0007_0406, ..Default::default() },
+             interruptibility: 0,
+-            ept,
+-            pages: BTreeMap::new(),
+-            owned: alloc::vec![ept_frame],
++            mem,
+             pending_irq: None,
+             reinject: None,
+             xs: super::xstate::Guest::new(),
+@@ -411,41 +479,14 @@ impl Vm {
+         })
+     }
+ 
+-    /// EPT leaf entry for guest page `gpa`, allocating intermediate tables.
+-    fn ept_entry(&mut self, gpa: u64) -> Option<*mut u64> {
+-        let mut table = self.ept;
+-        for shift in [39, 30, 21] {
+-            let entry = unsafe { virt(table).add(((gpa >> shift) & 0x1FF) as usize) };
+-            if unsafe { *entry } & EPT_RWX == 0 {
+-                let (frame, next, _) = zeroed_page()?;
+-                self.owned.push(frame);
+-                unsafe { *entry = next | EPT_RWX };
+-            }
+-            table = unsafe { *entry } & 0x000F_FFFF_FFFF_F000;
+-        }
+-        Some(unsafe { virt(table).add(((gpa >> 12) & 0x1FF) as usize) })
+-    }
+-
+-    /// Host frame backing guest page `gpa_page`, allocated and mapped on first use.
+-    fn page(&mut self, gpa_page: u64) -> Option<*mut u8> {
+-        if !self.pages.contains_key(&gpa_page) {
+-            let frame = allocate_frame(true)?;
+-            let hpa = frame.base().data() as u64;
+-            let entry = self.ept_entry(gpa_page)?;
+-            unsafe { *entry = hpa | EPT_RWX | EPT_WB };
+-            self.pages.insert(gpa_page, frame);
+-        }
+-        let frame = *self.pages.get(&gpa_page)?;
+-        Some(RmmA::phys_to_virt(frame.base()).data() as *mut u8)
+-    }
+-
+     pub fn write_mem(&mut self, gpa: u64, data: &[u8]) -> Option<()> {
++        let mut inner = self.mem.inner.lock();
+         let mut done = 0;
+         while done < data.len() {
+             let addr = gpa.checked_add(done as u64).filter(|a| *a < VM_GPA_LIMIT)?;
+             let off = (addr & 0xFFF) as usize;
+             let n = (4096 - off).min(data.len() - done);
+-            let page = self.page(addr & !0xFFF)?;
++            let page = self.mem.page(&mut inner, addr & !0xFFF)?;
+             unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), page.add(off), n) };
+             done += n;
+         }
+@@ -453,12 +494,13 @@ impl Vm {
+     }
+ 
+     pub fn read_mem(&self, gpa: u64, out: &mut [u8]) {
++        let inner = self.mem.inner.lock();
+         let mut done = 0;
+         while done < out.len() {
+             let addr = gpa.wrapping_add(done as u64);
+             let off = (addr & 0xFFF) as usize;
+             let n = (4096 - off).min(out.len() - done);
+-            match self.pages.get(&(addr & !0xFFF)) {
++            match inner.pages.get(&(addr & !0xFFF)) {
+                 Some(frame) => unsafe {
+                     let page = RmmA::phys_to_virt(frame.base()).data() as *const u8;
+                     core::ptr::copy_nonoverlapping(page.add(off), out[done..].as_mut_ptr(), n);
+@@ -726,7 +768,7 @@ impl Vm {
+     }
+ 
+     fn eptp(&self) -> u64 {
+-        self.ept | (3 << 3) | 6 // 4-level walk, write-back
++        self.mem.ept | (3 << 3) | 6 // 4-level walk, write-back
+     }
+ 
+     fn write_guest(&mut self) {
+@@ -1012,15 +1054,8 @@ unsafe fn launch(gpr: *mut u64) -> bool {
+ 
+ impl Drop for Vm {
+     fn drop(&mut self) {
+-        unsafe {
+-            for (_, frame) in core::mem::take(&mut self.pages) {
+-                deallocate_frame(frame);
+-            }
+-            for frame in self.owned.drain(..) {
+-                deallocate_frame(frame);
+-            }
+-            deallocate_frame(self.vmcs);
+-        }
++        // The VMCS is this vCPU's; guest memory goes with the last vCPU (Mem's Drop).
++        unsafe { deallocate_frame(self.vmcs) };
+     }
+ }
+ 
+diff --git a/src/scheme/sys/mod.rs b/src/scheme/sys/mod.rs
+index 0a75b968..ad806140 100644
+--- a/src/scheme/sys/mod.rs
++++ b/src/scheme/sys/mod.rs
+@@ -145,6 +145,15 @@ impl KernelScheme for SysScheme {
+             let slot = vmm::create()?;
+             let id = HANDLES.write(token.token()).insert(Handle::Vm(slot));
+             Ok(OpenResult::SchemeLocal(id, InternalFlags::POSITIONED))
++        } else if let Some(vm_id) = path.strip_prefix("vmm/vcpu/") {
++            // Iskra: another vCPU of an existing VM (SMP); see vmm.rs.
++            if ctx.uid != 0 {
++                return Err(Error::new(EPERM));
++            }
++            let vm_id: usize = vm_id.parse().map_err(|_| Error::new(EINVAL))?;
++            let slot = vmm::create_vcpu(vm_id, token)?;
++            let id = HANDLES.write(token.token()).insert(Handle::Vm(slot));
++            Ok(OpenResult::SchemeLocal(id, InternalFlags::POSITIONED))
+         } else {
+             //Have to iterate to get the path without allocation
+             let entry = FILES
+diff --git a/src/scheme/sys/vmm.rs b/src/scheme/sys/vmm.rs
+index 1e98f862..cbd0a0ad 100644
+--- a/src/scheme/sys/vmm.rs
++++ b/src/scheme/sys/vmm.rs
+@@ -14,6 +14,13 @@
+ //! | [`PORTS`] (REGS + 16 KiB) | `[base, len]` (2 x u64): an I/O BAR of that device the guest may use directly | - |
+ //! | [`MMIO`] (REGS + 20 KiB) | `[base, len]` (2 x u64): a memory BAR of that device, mapped into the guest at the same address | - |
+ //! | [`DEVCFG`] + reg (REGS + 64 KiB) | u32 to the device's PCI config register | u32 from it |
++//! | [`VMID`] (REGS + 24 KiB) | - | this handle's id (u64), for opening more vCPUs |
++//! | [`KICK`] (REGS + 28 KiB) | anything: if this vCPU is in RUN, make it exit soon (an IPI to its CPU) | - |
++//!
++//! More vCPUs (SMP): open `/scheme/sys/vmm/vcpu/<VMID>` (root only) once per extra vCPU. Each such
++//! handle is a vCPU of the same VM (same guest memory), in its reset state, with the same offsets
++//! for its registers, RUN and INJECT; vCPUs run concurrently from separate threads. Guest memory
++//! lives as long as any of the VM's handles.
+ //!
+ //! The kernel intercepts interrupts, every I/O port, every MSR, CPUID and HLT, so a guest never
+ //! reaches host hardware or host MSRs; userspace decides how to answer each exit. Closing the
+@@ -41,6 +48,13 @@ pub const INJECT: u64 = REGS + 0x2000;
+ pub const ASSIGN: u64 = REGS + 0x3000;
+ pub const PORTS: u64 = REGS + 0x4000;
+ pub const MMIO: u64 = REGS + 0x5000;
++pub const VMID: u64 = REGS + 0x6000;
++pub const KICK: u64 = REGS + 0x7000;
++
++/// Handles whose vCPU is in RUN right now, and the CPU it entered on (for KICK).
++#[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
++static RUNNING: spin::Mutex<alloc::collections::BTreeMap<usize, u32>> =
++    spin::Mutex::new(alloc::collections::BTreeMap::new());
+ pub const DEVCFG: u64 = REGS + 0x10000;
+ /// Largest single memory read or write.
+ const MAX_IO: usize = 1 << 20;
+@@ -74,6 +88,12 @@ mod imp {
+                 svm::Vm::new().map(Vm::Svm)
+             }
+         }
++        pub fn new_vcpu(&self) -> Option<Self> {
++            match self {
++                Vm::Svm(vm) => vm.new_vcpu().map(Vm::Svm),
++                Vm::Vmx(vm) => vm.new_vcpu().map(Vm::Vmx),
++            }
++        }
+         pub fn regs(&self) -> VmRegs {
+             each!(self, vm => vm.regs())
+         }
+@@ -124,6 +144,20 @@ pub fn create() -> Result<Slot> {
+     }
+ }
+ 
++/// A new vCPU for the VM behind handle `vm_id` (which must not be running at this moment).
++pub fn create_vcpu(vm_id: usize, token: &mut CleanLockToken) -> Result<Slot> {
++    #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
++    {
++        let vcpu = with_vm(vm_id, token, |vm| vm.new_vcpu())?.ok_or(Error::new(ENODEV))?;
++        Ok(Some(Box::new(vcpu)))
++    }
++    #[cfg(not(all(target_arch = "x86_64", feature = "iskra_svm_selftest")))]
++    {
++        let _ = (vm_id, token);
++        Err(Error::new(ENODEV))
++    }
++}
++
+ #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
+ fn with_vm<R>(id: usize, token: &mut CleanLockToken, f: impl FnOnce(&mut imp::Vm) -> R) -> Result<R> {
+     let mut handles = HANDLES.write(token.token());
+@@ -142,6 +176,9 @@ pub fn read(id: usize, buf: UserSliceWo, pos: u64, token: &mut CleanLockToken) -
+             let regs = with_vm(id, token, |vm| vm.regs())?;
+             return buf.copy_common_bytes_from_slice(bytes_of(&regs));
+         }
++        if pos == VMID {
++            return buf.copy_common_bytes_from_slice(&(id as u64).to_ne_bytes());
++        }
+         if pos == RUN {
+             // Check the VM out of the handle table so the lock is not held while the guest runs.
+             let mut vm = {
+@@ -151,7 +188,9 @@ pub fn read(id: usize, buf: UserSliceWo, pos: u64, token: &mut CleanLockToken) -
+                     _ => return Err(Error::new(EINVAL)),
+                 }
+             };
++            RUNNING.lock().insert(id, crate::cpu_id().get());
+             let exit = vm.run();
++            RUNNING.lock().remove(&id);
+             if let Handle::Vm(slot) = HANDLES.write(token.token()).get_mut(id)? {
+                 *slot = Some(vm);
+             }
+@@ -188,6 +227,15 @@ pub fn write(id: usize, buf: UserSliceRo, pos: u64, token: &mut CleanLockToken)
+             with_vm(id, token, |vm| vm.set_regs(&regs))?;
+             return Ok(core::mem::size_of::<VmRegs>());
+         }
++        if pos == KICK {
++            // The vCPU is checked out while it runs, so this does not touch its slot. A host
++            // interrupt on that CPU exits the guest (EXIT_INTR to its VMM thread).
++            let cpu = RUNNING.lock().get(&id).copied();
++            if let Some(block) = cpu.and_then(|c| crate::percpu::get_percpu_block(crate::cpu_set::LogicalCpuId::new(c))) {
++                crate::ipi::ipi_single(crate::ipi::IpiKind::Wakeup, block);
++            }
++            return Ok(buf.len());
++        }
+         if pos == INJECT {
+             let vector = buf.read_usize()?;
+             if !(32..=255).contains(&vector) {
+-- 
+2.47.3
+
