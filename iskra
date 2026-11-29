@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Iskra build tool for a Linux host (x86_64 server or arm64 VM).
-# Usage: ./iskra check | setup | fetch | build | run | test | shots OUTDIR [steps...]
+# Usage: ./iskra check | setup | fetch | build | live | run | test | shots OUTDIR [steps...]
 #
 # Iskra keeps only its own files. `fetch` checks out upstream Redox's build system at the commit in
 # REDOX_REV into .redox/ (git-ignored); every build copies Iskra's files over it (see overlay below)
@@ -87,7 +87,16 @@ fetch)
 build)
   overlay
   cd "$REDOX"
-  printf 'ARCH?=%s\nCONFIG_NAME?=%s\nREPO_BINARY?=1\nPODMAN_BUILD?=1\nFSTOOLS_IN_PODMAN?=1\n' "$ARCH" "$CONFIG" > .config
+  # ISKRA_FROM_SOURCE=1 builds the toolchain and every package from source, for hosts that cannot
+  # download Redox's prebuilt ones from static.redox-os.org (it answers some datacenter IPs, e.g.
+  # Hetzner, with a Cloudflare challenge: HTTP 403). Much slower; pair it with a small config
+  # such as iskra-hv-lite.
+  # The Rust compiler then comes from static.rust-lang.org (nightly of the same date as Redox's
+  # fork; x86_64-unknown-redox is a Tier 2 target there): Redox's own from-source rust step fails
+  # at this REDOX_REV (host:zlib is built with the clang-only toolchain).
+  bin=1; [ "${ISKRA_FROM_SOURCE:-0}" = 1 ] && bin=0
+  printf 'ARCH?=%s\nCONFIG_NAME?=%s\nREPO_BINARY?=%s\nPREFIX_BINARY?=%s\nPREFIX_USE_UPSTREAM_RUST_COMPILER?=%s\nPODMAN_BUILD?=1\nFSTOOLS_IN_PODMAN?=1\n' \
+    "$ARCH" "$CONFIG" "$bin" "$bin" "$((1 - bin))" > .config
   # orbdata copies branding/share at build time; drop its old output, and the repo tag so make
   # re-runs packaging (it otherwise only does that when the config file changes).
   # The kernel too: iskra and iskra-hv share its target dir but build it differently.
@@ -97,12 +106,18 @@ build)
   # Programs link relibc statically from the toolchain sysroot, which ships the prebuilt relibc;
   # put the patched one (system/relibc) there once it is built. Already-linked programs keep the
   # old one until rebuilt.
-  t=$(ls -d prefix/*-unknown-redox/sysroot/*-unknown-redox 2>/dev/null | grep "/$ARCH-" | head -1)
+  t=$(ls -d prefix/*-unknown-redox/sysroot/*-unknown-redox 2>/dev/null | grep "/$ARCH-" | head -1 || true)
   s=recipes/core/relibc/target/$ARCH-unknown-redox/stage/usr
   if [ -n "$t" ] && [ -f "$s/lib/libc.a" ]; then cp -r "$s/." "$t/"; fi
   # CI=1 turns off the cookbook's full-screen progress view, which crashes without a terminal.
   make all CI=1
   ls -lh "$BUILD/harddrive.img"
+  ;;
+live)
+  # USB stick / live image of the last build: the bootloader loads the whole image into RAM, so it
+  # boots from any USB port the firmware can read (write it with dd, Rufus in DD mode or Etcher).
+  make -C "$REDOX" live ARCH=$ARCH CONFIG_NAME=$CONFIG CI=1
+  ls -lh "$REDOX/$BUILD/redox-live.iso"
   ;;
 run)
   # Desktop over VNC on localhost only. From your machine:
