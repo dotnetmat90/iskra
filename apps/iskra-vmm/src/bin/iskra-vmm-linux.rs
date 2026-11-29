@@ -21,15 +21,18 @@
 //!
 //! Display: a 1024x768 32-bit linear framebuffer above RAM, described to Linux in the boot
 //! parameters (screen_info), so Linux's simpledrm and framebuffer console draw into it; a thread
-//! copies it into an Iskra window ten times a second. Keys, pointer, buttons and wheel in that
+//! copies it into an Iskra window 25 times a second. Keys, pointer, buttons and wheel in that
 //! window go to the guest's PS/2 keyboard and (absolute) mouse. Without a desktop it stays headless.
 //!
 //! `--chromium` boots the Chromium guest instead (Alpine, Xorg, Chromium full screen on the VM
 //! display; /usr/share/iskra-vmm/initramfs-chromium.img, 2 GiB of RAM). Add
 //! `iskra.url=https://...` as an extra kernel argument to open another page.
 //!
-//! Usage: iskra-vmm-linux [--ram MIB] [--chromium] [--pass BB:DD.F] [bzImage] [initramfs]
-//!        [extra kernel arguments...]
+//! Virtio devices (virtio.rs, net.rs): network with a user-mode NAT at 00:02.0 (`--no-net` to
+//! leave it out), entropy at 00:03.0, and a disk image at 00:04.0 with `--disk FILE`.
+//!
+//! Usage: iskra-vmm-linux [--ram MIB] [--chromium] [--disk FILE] [--no-net] [--pass BB:DD.F]
+//!        [bzImage] [initramfs] [extra kernel arguments...]
 
 use std::{
     arch::x86_64::{__cpuid_count, _rdtsc},
@@ -43,6 +46,8 @@ use std::{
 };
 
 use iskra_vmm::{
+    net::VirtioNet,
+    virtio::{Block, Entropy, VirtioPci},
     EXIT_CPUID, EXIT_HLT, EXIT_INTR, EXIT_IO, EXIT_MSR, EXIT_NPF, EXIT_SHUTDOWN, EXIT_VMMCALL, EXIT_XSETBV,
     RFLAGS_IF, Regs, Seg, Vm,
 };
@@ -85,6 +90,18 @@ fn main() -> io::Result<()> {
         ram_mib = Some(v.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--ram wants MiB"))?);
         args.drain(i..i + 2);
     }
+    let mut disk = None;
+    if let Some(i) = args.iter().position(|a| a == "--disk") {
+        disk = Some(args.get(i + 1).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--disk wants a path"))?);
+        args.drain(i..i + 2);
+    }
+    let no_net = match args.iter().position(|a| a == "--no-net") {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    };
     let chromium = match args.iter().position(|a| a == "--chromium") {
         Some(i) => {
             args.remove(i);
@@ -109,7 +126,9 @@ fn main() -> io::Result<()> {
     let kernel = fs::read(kernel_path)?;
     let initrd = fs::read(initrd_path)?;
     let vm = Vm::new()?;
-    let cmdline = if pass.is_some() { CMDLINE.replace("pci=off", "pci=conf1,nomsi") } else { CMDLINE.into() };
+    // PCI is on for the virtio devices (and a passed-through device): configuration mechanism #1,
+    // INTx only (no MSI without a local APIC).
+    let cmdline = CMDLINE.replace("pci=off", "pci=conf1,nomsi");
     let entry = load_linux(&vm, ram, &kernel, &initrd, &format!("{cmdline} {extra}"))?;
     let device = pass.map(|bdf| Passthrough::new(&vm, bdf)).transpose()?;
     eprintln!(
@@ -135,7 +154,8 @@ fn main() -> io::Result<()> {
     // safe on Iskra's /scheme/sys/vmm), and handed to the window thread.
     let (frame_tx, frames) = mpsc::sync_channel::<Vec<u8>>(1);
     let (ui_tx, ui) = mpsc::channel::<Ui>();
-    thread::spawn(move || display(frames, ui_tx));
+    let title = if chromium { "Chromium" } else { "Linux VM" };
+    thread::spawn(move || display(frames, ui_tx, title));
     let mut next_frame = Instant::now();
 
     // Terminal input arrives on its own thread so the VM never blocks on it.
@@ -152,6 +172,19 @@ fn main() -> io::Result<()> {
 
     let mut m = Machine::new();
     m.device = device;
+    // Virtio devices: 00:02.0 network (IRQ 11), 00:03.0 entropy (IRQ 10), 00:04.0 disk (IRQ 9).
+    if !no_net {
+        m.virtio.push(VirtioPci::new(Box::new(VirtioNet::new()), 0xC000, 11));
+    } else {
+        m.virtio.push(VirtioPci::new(Box::new(Entropy::new()), 0xC000, 11)); // keeps slot numbering
+    }
+    m.virtio.push(VirtioPci::new(Box::new(Entropy::new()), 0xC040, 10));
+    if let Some(path) = &disk {
+        match Block::open(path) {
+            Ok(b) => m.virtio.push(VirtioPci::new(Box::new(b), 0xC080, 9)),
+            Err(e) => eprintln!("[iskra-vmm-linux] --disk {path}: {e}"),
+        }
+    }
     let start = Instant::now();
     let mut exits: u64 = 0;
     loop {
@@ -160,9 +193,10 @@ fn main() -> io::Result<()> {
             m.ps2.ui(event);
         }
         m.poll_device()?;
+        m.poll_virtio(&vm);
         m.deliver(&vm)?;
         if Instant::now() >= next_frame {
-            next_frame = Instant::now() + Duration::from_millis(100);
+            next_frame = Instant::now() + Duration::from_millis(40); // 25 frames a second
             let mut frame = vec![0u8; FB_W * FB_H * 4];
             if vm.read_mem(FB_AT, &mut frame).is_ok() {
                 let _ = frame_tx.try_send(frame); // drop the frame if the window is still drawing
@@ -174,7 +208,7 @@ fn main() -> io::Result<()> {
             EXIT_IO => m.io(&vm, &exit)?,
             EXIT_CPUID => {
                 let mut r = vm.regs()?;
-                let (a, b, c, d) = cpuid(r.gpr[0] as u32, r.gpr[1] as u32);
+                let (a, b, c, d) = cpuid(r.gpr[0] as u32, r.gpr[1] as u32, r.cr4);
                 r.gpr[0] = a as u64;
                 r.gpr[3] = b as u64;
                 r.gpr[1] = c as u64;
@@ -385,8 +419,12 @@ fn measure_tsc_khz() -> u64 {
     ((t1 - t0) as f64 / (i1 - i0).as_secs_f64() / 1000.0) as u64
 }
 
-/// CPUID as the guest sees it: the host's answers minus what this VMM cannot provide.
-fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
+/// XCR0 components the kernel lets a guest enable (x87, SSE, AVX): see the kernel's xstate.rs.
+const GUEST_XCR0: u32 = 0b111;
+
+/// CPUID as the guest sees it: the host's answers minus what this VMM cannot provide. `cr4` is
+/// the guest's, for OSXSAVE.
+fn cpuid(leaf: u32, sub: u32, cr4: u64) -> (u32, u32, u32, u32) {
     let host = |l: u32, s: u32| {
         let r = __cpuid_count(l, s);
         (r.eax, r.ebx, r.ecx, r.edx)
@@ -400,9 +438,13 @@ fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
         }
         1 => {
             let (a, _, mut c, mut d) = host(1, 0);
-            // ECX: drop MONITOR(3), VMX(5), x2APIC(21), TSC-deadline(24), XSAVE(26), OSXSAVE(27),
-            // AVX(28), F16C(29); set "running under a hypervisor" (31).
-            c &= !((1 << 3) | (1 << 5) | (1 << 21) | (1 << 24) | (1 << 26) | (1 << 27) | (1 << 28) | (1 << 29));
+            // ECX: drop MONITOR(3), VMX(5), x2APIC(21), TSC-deadline(24); keep XSAVE(26), AVX(28),
+            // F16C(29), FMA(12) (the kernel switches XCR0 and the AVX state, xstate.rs); OSXSAVE(27)
+            // mirrors the guest's CR4.OSXSAVE; set "running under a hypervisor" (31).
+            c &= !((1 << 3) | (1 << 5) | (1 << 21) | (1 << 24) | (1 << 27));
+            if cr4 & (1 << 18) != 0 && c & (1 << 26) != 0 {
+                c |= 1 << 27;
+            }
             c |= 1 << 31;
             // EDX: no local APIC (9); this VMM emulates none.
             d &= !(1 << 9);
@@ -412,12 +454,24 @@ fn cpuid(leaf: u32, sub: u32) -> (u32, u32, u32, u32) {
         }
         2..=0xD if leaf <= max_basic => match leaf {
             7 if sub == 0 => {
-                // Keep FSGSBASE(0), BMI1(3), ERMS(9), SMEP(7)/SMAP(20) off for simplicity: only
-                // features that need no VMM support and no XSAVE.
+                // BMI1(3), AVX2(5), BMI2(8), ERMS(9), ADX(19): no VMM support needed. FSGSBASE,
+                // SMEP/SMAP, AVX-512 stay off.
                 let (_, b, _, _) = host(7, 0);
-                (0, b & ((1 << 3) | (1 << 8) | (1 << 9) | (1 << 19)), 0, 0)
+                (0, b & ((1 << 3) | (1 << 5) | (1 << 8) | (1 << 9) | (1 << 19)), 0, 0)
             }
-            4 | 0xB | 0xD | 6 | 7 => (0, 0, 0, 0),
+            0xD => {
+                // XSAVE layout for x87+SSE+AVX only; no XSAVEOPT/XSAVEC/XSAVES (sub-leaf 1).
+                let (a0, _, _, _) = host(0xD, 0);
+                let mask = a0 & GUEST_XCR0;
+                let (avx_size, avx_off, _, _) = host(0xD, 2);
+                let size = if mask & 4 != 0 { avx_off + avx_size } else { 576 };
+                match sub {
+                    0 => (mask, size, size, 0),
+                    2 if mask & 4 != 0 => (avx_size, avx_off, 0, 0),
+                    _ => (0, 0, 0, 0),
+                }
+            }
+            4 | 0xB | 6 | 7 => (0, 0, 0, 0),
             _ => host(leaf, sub),
         },
         0x4000_0000 => {
@@ -486,6 +540,9 @@ struct Machine {
     /// PCI config address latch (port 0xCF8).
     pci_addr: u32,
     device: Option<Passthrough>,
+    /// Virtio functions, at PCI slots 2, 3, ...
+    virtio: Vec<VirtioPci>,
+    last_virtio_poll: Instant,
 }
 
 /// Guest IRQ line of the passed-through device (free on the master PIC).
@@ -616,6 +673,8 @@ impl Machine {
             absent_pages: 0,
             pci_addr: 0,
             device: None,
+            virtio: Vec::new(),
+            last_virtio_poll: Instant::now(),
         }
     }
 
@@ -684,7 +743,27 @@ impl Machine {
         } else if self.device.as_ref().is_some_and(|d| d.pending) && self.pic_mask & (1 << DEVICE_IRQ) == 0 {
             Some(DEVICE_IRQ)
         } else {
-            None
+            self.virtio.iter().find(|v| v.pending && self.irq_unmasked(v.irq)).map(|v| v.irq)
+        }
+    }
+
+    /// Is `irq` (0-15) open on the PIC pair (the slave's lines also need the cascade, IRQ 2)?
+    fn irq_unmasked(&self, irq: u8) -> bool {
+        if irq < 8 {
+            self.pic_mask & (1 << irq) == 0
+        } else {
+            self.pic_mask & 0x04 == 0 && self.pic2_mask & (1 << (irq - 8)) == 0
+        }
+    }
+
+    /// Received packets and other device work, at most every millisecond.
+    fn poll_virtio(&mut self, vm: &Vm) {
+        if self.virtio.is_empty() || self.last_virtio_poll.elapsed() < Duration::from_millis(1) {
+            return;
+        }
+        self.last_virtio_poll = Instant::now();
+        for v in &mut self.virtio {
+            v.poll(vm);
         }
     }
 
@@ -740,6 +819,8 @@ impl Machine {
             }
         } else if passed {
             self.device.as_ref().unwrap().config(vm, reg)?
+        } else if let Some(v) = self.virtio_at(enabled, bus, devfn) {
+            self.virtio[v].config_read(reg)
         } else {
             !0
         };
@@ -749,10 +830,19 @@ impl Machine {
                 if passed && reg != 0x3C {
                     let raw = vm.dev_cfg(reg)?;
                     vm.set_dev_cfg(reg, (raw & !mask) | ((v << shift) & mask))?;
+                } else if let Some(i) = self.virtio_at(enabled, bus, devfn) {
+                    let merged = (current & !mask) | ((v << shift) & mask);
+                    self.virtio[i].config_write(reg, merged);
                 }
                 Ok(0)
             }
         }
+    }
+
+    /// Index of the virtio function at bus 0, `devfn` (function 0 of slots 2, 3, ...).
+    fn virtio_at(&self, enabled: bool, bus: u32, devfn: u32) -> Option<usize> {
+        let slot = (devfn >> 3) as usize;
+        (enabled && bus == 0 && devfn & 7 == 0 && slot >= 2 && slot - 2 < self.virtio.len()).then(|| slot - 2)
     }
 
     fn deliver(&mut self, vm: &Vm) -> io::Result<()> {
@@ -764,7 +854,11 @@ impl Machine {
             }
             1 => self.ps2.irq1 = false,
             12 => self.ps2.irq12 = false,
-            _ => {}
+            n => {
+                if let Some(v) = self.virtio.iter_mut().find(|v| v.irq == n && v.pending) {
+                    v.pending = false;
+                }
+            }
         }
         if irq >= 8 {
             self.pic_isr |= 1 << 2; // the cascade line
@@ -783,6 +877,21 @@ impl Machine {
         if exit.info1 & (1 << 2) != 0 {
             eprintln!("\n[iskra-vmm-linux] string I/O on port {port:#x} is not supported (rip {:#x})", r.rip);
             std::process::exit(1);
+        }
+        if let Some(d) = self.virtio.iter_mut().find(|d| d.owns_port(port)) {
+            let mask: u64 = match size {
+                1 => 0xFF,
+                2 => 0xFFFF,
+                _ => 0xFFFF_FFFF,
+            };
+            if is_in {
+                let v = d.io_read(port, size) as u64;
+                r.gpr[0] = (r.gpr[0] & !mask) | (v & mask);
+                r.rip = exit.info2;
+                return vm.set_regs(&r);
+            }
+            d.io_write(vm, port, (r.gpr[0] & mask) as u32);
+            return vm.set_rip(exit.info2);
         }
         if port == VMWARE_PORT && is_in && size == 4 {
             self.ps2.backdoor(&mut r);
@@ -1251,12 +1360,12 @@ impl Ps2 {
 /// Returns without a desktop (no Orbital), so the serial console keeps working on its own.
 // ponytail: full-frame copy every 100 ms; track dirty pages or let the guest signal flushes
 // (virtio-gpu) when the copy cost matters.
-fn display(frames: Receiver<Vec<u8>>, ui: mpsc::Sender<Ui>) {
+fn display(frames: Receiver<Vec<u8>>, ui: mpsc::Sender<Ui>, title: &str) {
     use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
-    // Started at boot (config/iskra-hv-demo.toml) the desktop may not be up yet: wait up to a minute.
+    // Started early (e.g. by a boot script) the desktop may not be up yet: wait up to a minute.
     let mut tries = 0;
     let mut win = loop {
-        match Window::new_flags(80, 60, FB_W as u32, FB_H as u32, "Linux VM", &[WindowFlag::Async]) {
+        match Window::new_flags(80, 60, FB_W as u32, FB_H as u32, title, &[WindowFlag::Async]) {
             Some(w) => break w,
             None if tries < 120 && std::path::Path::new("/scheme/orbital").exists() || tries < 20 => {
                 tries += 1;
@@ -1268,7 +1377,7 @@ fn display(frames: Receiver<Vec<u8>>, ui: mpsc::Sender<Ui>) {
             }
         }
     };
-    eprintln!("[iskra-vmm-linux] display: window \"Linux VM\" {FB_W}x{FB_H}");
+    eprintln!("[iskra-vmm-linux] display: window \"{title}\" {FB_W}x{FB_H}");
     win.sync();
     loop {
         match frames.recv_timeout(Duration::from_millis(15)) {

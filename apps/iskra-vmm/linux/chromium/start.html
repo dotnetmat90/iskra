@@ -6,7 +6,7 @@
 <style>
   html, body { margin: 0; height: 100%; font-family: "DejaVu Sans", sans-serif; color: #eef0f6;
     background: radial-gradient(circle at 20% 15%, #4b3fa8 0, #1b1d2b 55%, #10111a 100%); }
-  main { max-width: 880px; margin: 0 auto; padding: 48px 32px; }
+  main { max-width: 880px; margin: 0 auto; padding: 28px 32px; }
   h1 { font-size: 30px; margin: 0 0 6px; }
   .sub { color: #b9bdd3; margin: 0 0 28px; font-size: 16px; }
   .stack { display: flex; gap: 10px; align-items: center; margin-bottom: 26px; flex-wrap: wrap; }
@@ -22,7 +22,9 @@
   input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; border: 1px solid #555a78;
     background: #14151f; color: #fff; font-size: 15px; }
   canvas { width: 100%; height: 90px; display: block; }
-  #fps { color: #2fbf71; font-weight: bold; }
+  #fps, .ok { color: #2fbf71; font-weight: bold; }
+  .bad { color: #e5484d; font-weight: bold; }
+  a { color: #b9a6ff; }
 </style>
 </head>
 <body>
@@ -38,6 +40,13 @@
   <div class="grid">
     <div class="card"><h2>Browser</h2><code id="ua"></code></div>
     <div class="card"><h2>Guest</h2><div id="guest"></div></div>
+    <div class="card"><h2>Network <span id="net"></span></h2>
+      virtio-net &rarr; NAT in iskra-vmm-linux &rarr; Iskra's TCP/IP. Try:
+      <a href="https://en.wikipedia.org/wiki/Redox_(operating_system)">Wikipedia</a> &middot;
+      <a href="https://example.com">example.com</a> &middot;
+      <a href="https://github.com/dotnetmat90/iskra">github.com/dotnetmat90/iskra</a></div>
+    <div class="card"><h2>Address bar</h2>Type a URL above (Ctrl+L) like in any browser; the
+      profile is kept on the VM's disk.</div>
     <div class="card"><h2>Type here</h2><input id="t" placeholder="keyboard: Iskra window &rarr; PS/2 &rarr; Linux" autofocus>
       <div id="echo" style="margin-top:8px;color:#b9bdd3"></div></div>
     <div class="card"><h2>Pointer and rendering <span id="fps"></span></h2><canvas id="c" width="400" height="90"></canvas>
@@ -53,6 +62,10 @@
   t.addEventListener('input', () => echo.textContent = t.value.length + ' characters');
   addEventListener('mousemove', e => document.getElementById('pos').textContent = 'pointer at ' + e.clientX + ', ' + e.clientY);
   addEventListener('mousedown', e => document.getElementById('pos').textContent = 'click at ' + e.clientX + ', ' + e.clientY);
+  const net = document.getElementById('net');
+  fetch('https://example.com/', { mode: 'no-cors', cache: 'no-store' })
+    .then(() => { net.textContent = 'online'; net.className = 'ok'; })
+    .catch(() => { net.textContent = 'offline'; net.className = 'bad'; });
   const c = document.getElementById('c'), g = c.getContext('2d');
   let frames = 0, last = performance.now();
   function draw(now) {

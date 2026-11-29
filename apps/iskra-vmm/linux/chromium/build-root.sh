@@ -25,7 +25,7 @@ user=--usermode; [ "$(id -u)" = 0 ] && user=
 "$WORK/apk/sbin/apk.static" --root "$R" --initdb $user --arch x86_64 \
     -X "$REPO/main" -X "$REPO/community" --allow-untrusted --no-scripts --no-cache --quiet \
     add alpine-baselayout busybox busybox-binsh musl kmod eudev xorg-server xf86-input-libinput \
-        chromium font-dejavu
+        chromium font-dejavu e2fsprogs
 # Software rendering only: drop the GPU drivers' LLVM, Chromium's other locales.
 rm -rf "$R"/usr/lib/libLLVM* "$R"/usr/lib/libgallium* "$R"/usr/lib/dri "$R"/usr/lib/gstreamer-1.0 \
     "$R"/usr/share/doc "$R"/usr/share/man "$R"/var/cache/apk/*

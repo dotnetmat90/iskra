@@ -436,7 +436,7 @@ pub fn glyph_for(name: &str, exec: &str) -> (Glyph, Color) {
         (Glyph::Files, ACCENT)
     } else if k.contains("term") {
         (Glyph::Terminal, Color::rgb(0x2c, 0x2f, 0x39))
-    } else if k.contains("netsurf") || k.contains("firefox") || k.contains("browser") || k.contains("webkit") {
+    } else if k.contains("netsurf") || k.contains("firefox") || k.contains("browser") || k.contains("webkit") || k.contains("chromium") {
         (Glyph::Browser, Color::rgb(0xf2, 0x65, 0x2f))
     } else if k.contains("edit") || k.contains("text") {
         (Glyph::Editor, Color::rgb(0x2f, 0xbf, 0x71))

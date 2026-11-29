@@ -3,6 +3,9 @@
 //! The kernel file is driven by offsets: below 1 TiB is guest memory, [`REGS`] the vCPU registers,
 //! [`RUN`] runs the guest until its next exit, [`INJECT`] queues an external interrupt.
 
+pub mod net;
+pub mod virtio;
+
 use std::{
     fs::{File, OpenOptions},
     io,
