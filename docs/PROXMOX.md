@@ -5,8 +5,10 @@ the web console is the screen, and nested virtualization lets Iskra's own hyperv
 inside it: Chromium in a Linux VM on the Iskra desktop (docs/LINUX-VM.md).
 
 **Status (2026-11-29):** verified on a Hetzner server with Proxmox VE (kernel 7.0.14-pve) and an
-**Intel** i5-13500: sections 1 and 2 as written, including Chromium in a Linux VM on Iskra's
-hypervisor (Intel VT-x back end) in the web console. Screenshots and a video:
+**Intel** i5-13500: sections 1 and 2, including Chromium in a Linux VM on Iskra's hypervisor
+(Intel VT-x back end) in the web console. The build was done in steps while its problems were being
+fixed (the Rust route, the rootfs step); the single command in section 1 is the result, not yet
+run again from a fresh clone. Screenshots and a video:
 [docs/media/](media/). The AMD SVM back end was only run under QEMU's emulated EPYC here, not on
 AMD hardware; the AMD sections (H0-H3) are as before, untested on Proxmox.
 
@@ -68,7 +70,7 @@ everything from source instead, with a smaller image (no COSMIC apps, NetSurf, b
 
 ```bash
 ISKRA_FROM_SOURCE=1 ISKRA_CONFIG=iskra-hv-demo ./iskra build
-# -> .redox/build/x86_64/iskra-hv-demo/harddrive.img, about 1.5 h on 14 cores the first time
+# -> .redox/build/x86_64/iskra-hv-demo/harddrive.img; roughly 1.5 h on 14 cores the first time
 #    (binutils, GCC, LLVM/clang, relibc, then the packages; Rust comes from static.rust-lang.org)
 ```
 
@@ -105,8 +107,11 @@ qm start $ID
 1. Redox's bootloader shows a resolution menu and waits: press **Enter** (or `qm sendkey 9100 ret`).
 2. Iskra boots to its login screen; the kernel log on the serial port has
    `iskra-vmx: io exits: PASS` (the VT-x self-test; `iskra-svm: ... PASS` on AMD).
-3. About 20 s later a **Linux VM** window opens with Chromium in it. Click into the page and type;
-   the pointer and keys go to Linux. Login on the desktop: `user`, empty password.
+3. About 20 s later a **Linux VM** window opens with Chromium in it. Type: keys go to Linux (the
+   page's text field has focus, no click needed); the pointer works too.
+4. The window covers the login card. To log in, drag the window down by its title bar, click
+   **Password** and press Enter (user `user`, empty password). The VM keeps running; its window
+   stays, and the panel shows it.
 
 Notes:
 

@@ -40,8 +40,10 @@ ISKRA_CONFIG=iskra-hv-demo ./iskra live
 2. Power on while pressing **Esc** for the boot menu and pick the USB stick (the UEFI entry).
 3. Redox's bootloader shows a resolution list: pick one with the arrow keys (the panel's native
    1920x1080 works; a smaller one is faster), **Enter**. Copying the image into RAM takes a moment.
-4. Iskra's login screen comes up; about 20 s later the **Linux VM** window with Chromium. Click
-   into it to type. Login on the desktop: `user`, empty password.
+4. Iskra's login screen comes up; about 20 s later the **Linux VM** window with Chromium. Type:
+   keys go straight to the page's text field, no mouse needed. The window covers the login card;
+   to log in, drag it down by its title bar (USB mouse), click **Password**, Enter (user `user`,
+   empty password). The VM keeps running.
 
 What to expect on this laptop (from what Redox supports; check each on the first boot):
 

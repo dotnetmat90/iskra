@@ -11,9 +11,11 @@ WORK=$1 KTREE=$2 OUT=$3
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=https://dl-cdn.alpinelinux.org/alpine/v3.24
 APK_TOOLS=apk-tools-static-3.0.9-r0.apk
+APK_TOOLS_SHA256=0a1a0682375f66a83b7b903f6e4638ccfe312547d50d336b5f2be9fc391281be
 mkdir -p "$WORK"
 if [ ! -x "$WORK/apk/sbin/apk.static" ]; then
     curl -fsSL -o "$WORK/$APK_TOOLS" "$REPO/main/x86_64/$APK_TOOLS"
+    echo "$APK_TOOLS_SHA256  $WORK/$APK_TOOLS" | sha256sum -c -  # it runs as root in the cookbook
     mkdir -p "$WORK/apk" && tar xzf "$WORK/$APK_TOOLS" -C "$WORK/apk" 2>/dev/null || true
 fi
 R=$WORK/root

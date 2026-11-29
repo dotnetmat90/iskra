@@ -136,6 +136,7 @@ def steps():
 try:
     for s in steps():
         k, _, v = s.partition(":")
+        if s == "quit": break  # also as an argument, not only in steps.txt
         if k == "wait": wait_serial(v)
         elif k == "sleep": time.sleep(float(v))
         elif k == "shot": shot(v)
