@@ -493,10 +493,18 @@ fn vcpu_loop(sh: &Shared, i: usize) -> io::Result<()> {
                 // vCPUs wake it), or its APIC timer is due.
                 r.rip += 1;
                 vm.set_regs(&r)?;
-                let pic_pending = i == 0 && sh.machine.lock().unwrap().next_irq().is_some();
+                // An interrupt injected but not yet delivered (Linux idles with `sti; hlt`, and the
+                // HLT exits inside STI's one-instruction shadow) is still queued in the kernel: run
+                // again at once so it is delivered, instead of sleeping on it.
+                let (pic_pending, pic_injected) = if i == 0 {
+                    let m = sh.machine.lock().unwrap();
+                    (m.next_irq().is_some(), m.pic_isr != 0 || m.pic2_isr != 0)
+                } else {
+                    (false, false)
+                };
                 sh.stats[i][2].store(1, Ordering::Relaxed);
                 let mut a = sh.apics[i].lock().unwrap();
-                while !pic_pending && !a.kicked && !a.has_pending() {
+                while !pic_pending && !pic_injected && !a.in_service() && !a.kicked && !a.has_pending() {
                     let now = unsafe { _rdtsc() };
                     if a.check_timer(now) {
                         break;

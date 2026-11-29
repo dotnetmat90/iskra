@@ -57,9 +57,11 @@ disk, and uses AVX2. Tested under nested KVM on Intel and under emulated AMD SVM
 
 ## Next, in order
 
-1. **SMP hardening:** one run in four stalled once (all vCPUs idle, guest waiting) and did not
-   reproduce; find it. The APIC in the kernel instead of MSR exits to the VMM; an IOAPIC and MSI
-   to spread device interrupts.
+1. **SMP hardening:** fixed: a vCPU went to sleep on HLT while an injected interrupt was still
+   queued (Linux's `sti; hlt` exits inside STI's shadow), which stalled IPIs. Open: on Proxmox,
+   opening Chromium a second time after closing it shows a blank window, and the guest's network
+   can then be offline; a fresh boot works. Then: the APIC in the kernel instead of MSR exits to the
+   VMM; an IOAPIC and MSI to spread device interrupts.
 2. **VT-x fast path:** keep the VMCS loaded per CPU and VMRESUME, VPID; measure exits first.
 3. **Instruction decoding for MMIO** (an IOAPIC, virtio-mmio, a real framebuffer device).
 4. **Networking:** UDP and ICMP through the NAT; a bridged back end once Iskra's network stack
