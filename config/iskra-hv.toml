@@ -13,7 +13,12 @@
 # `echo hi > /dev/hvc0` -> the text lands in /tmp/hvc.out on the QEMU host, via DMA through the IOMMU.
 # See ROADMAP.md, Phase 3.
 
-include = ["iskra.toml"]
+# Without the browsers of iskra.toml: upstream webkitgtk3 needs libunistring, which the package
+# server does not have for x86_64 (2026-11-29), so that image cannot be built right now.
+include = ["iskra-base.toml"]
+
+[general]
+filesystem_size = 1536
 
 [packages]
 kernel = "local"
