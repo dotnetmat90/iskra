@@ -1,0 +1,19 @@
+--- a/drivers/input/usbhidd/src/device/report_reader.rs	2026-11-29 13:39:16.716359686 +0100
++++ b/drivers/input/usbhidd/src/device/report_reader.rs	2026-11-29 13:39:16.718077406 +0100
+@@ -26,10 +26,12 @@
+     interface_num: u8,
+     report_buffer: &mut [u8],
+ ) -> Result<()> {
+-    //TODO: get frequency from device
+-    //TODO: use sleeps when accuracy is better: thread::sleep(time::Duration::from_millis(10));
+-    while timer.elapsed() < time::Duration::from_millis(1) {
+-        thread::yield_now();
++    // Iskra: sleep instead of spinning on yield_now(). UTM's USB tablet answers every read at
++    // once, so the spin kept a whole core busy (plus its xhcid) and the desktop crawled.
++    // ponytail: fixed 125 Hz (8 ms), the usual USB mouse rate; read bInterval when it matters.
++    let period = time::Duration::from_millis(8);
++    if let Some(left) = period.checked_sub(timer.elapsed()) {
++        thread::sleep(left);
+     }
+ 
+     if let Some(endpoint) = endpoint_opt {

@@ -37,7 +37,7 @@ the desktop with the floating panel opens. The USB keyboard attaches about 20 s 
 Known problems (2026-11-29):
 - One `xhcid` serving several USB devices can stall: a control transfer that never completes
   blocks its only request thread (hence one controller per device above).
-- Each `usbhidd` uses a lot of CPU (about 20% each while idle); not looked into yet.
+- Files (cosmic-files) does not open a window when started from the panel.
 - About 1 pipeline in 10 a program in it aborts right after start (`ls | head`): a fresh process
   sometimes sees wrong memory contents (missing aux vector entry, zero static data), also with one
   vCPU. Likely in the kernel around fork/exec; not found yet.
