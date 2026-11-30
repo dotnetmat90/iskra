@@ -5,6 +5,7 @@
 //!   list            "super <n>" (n grows with each tap of Super), then one line per window:
 //!                   id, active (0/1), minimised (0/1), app id, title, separated by tabs
 //!   activate <id>   focus and show      minimize <id>      close <id>
+//!   quit            ends the compositor, and with it the session; iskra-keep starts a new one
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -87,6 +88,10 @@ impl Comp {
                 );
             }
             return out;
+        }
+        if cmd == "quit" {
+            eprintln!("iskra-comp: the session ended");
+            std::process::exit(0);
         }
         let window = arg.parse().ok().and_then(|id: u64| self.all_windows().find(|w| win(w).id == id).cloned());
         if let Some(window) = window {

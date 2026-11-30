@@ -161,6 +161,7 @@ impl Painter {
             if let Some(glass) = glass.as_deref_mut() {
                 // The radii iskra-desktop gives its surfaces.
                 let radius = match layer.namespace() {
+                    "iskra-topbar" => 0.0,
                     "iskra-panel" => 14.0,
                     n if n.starts_with("iskra-") => 16.0,
                     _ => continue,

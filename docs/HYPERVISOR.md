@@ -69,12 +69,12 @@ disk, and uses AVX2. Tested under nested KVM on Intel and under emulated AMD SVM
 5. **VT-d** for Intel passthrough; MSI/MSI-X for passthrough on AMD.
 6. virtio-gpu, virtio-input, virtio-fs, UEFI guests, snapshots.
 
-## Chromium starts in the background (2026-11-30, built but not tested)
+## Chromium in the background (2026-11-30, off by default)
 
-`iskra-vmmd` starts the Chromium VM, hidden, when the desktop is up. Opening Chromium shows its
+With `/etc/iskra/prewarm`, `iskra-vmmd` starts the Chromium VM, hidden, when the desktop is up. Opening Chromium shows its
 window (`iskra-vmm-linux --show-socket`), and closing it hides it, so reopening does not restart
-the VM (restarting is what gave a blank window before). It keeps about 2.5 GB in use, needs 5 GB of
-RAM, and `/etc/iskra/no-prewarm` turns it off. The start page stops animating after 10 s without
+the VM (restarting is what gave a blank window before). It keeps about 2.5 GB in use and needs
+5 GB of RAM. It is off by default until PLAN.md R-07 is closed. The start page stops animating after 10 s without
 input, so a hidden VM has less to do; its idle CPU use is not measured.
 
 The blank page is worked around, not fixed: with `--watch-blank` the VM exits if no page with more

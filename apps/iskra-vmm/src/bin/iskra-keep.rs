@@ -6,7 +6,7 @@
 //! When PROGRAM stops, for whatever reason, everything it left running in its process group is
 //! killed (two compositors, or two VMs on one disk image, would break each other), and it starts
 //! again: after 1 s, then 2, 4, ... up to 30 s, and after 1 s again once it has run for 5
-//! minutes. It never gives up.
+//! minutes or ended normally (a logout). It never gives up.
 //!
 //! Output goes to /var/log/iskra/NAME.log (a file, not a pipe, so nothing blocks or breaks if
 //! iskra-keep itself dies); the log before the last restart is kept as NAME.log.old.
@@ -24,7 +24,8 @@ const LOGS: &str = "/var/log/iskra";
 const MAX_DELAY: Duration = Duration::from_secs(30);
 const HEALTHY: Duration = Duration::from_secs(300);
 
-fn run(name: &str, program: &str, args: &[String], note: &str) -> io::Result<String> {
+/// Runs PROGRAM once; returns how it ended and whether that was a normal exit (status 0).
+fn run(name: &str, program: &str, args: &[String], note: &str) -> io::Result<(String, bool)> {
     fs::create_dir_all(LOGS)?;
     let path = format!("{LOGS}/{name}.log");
     let _ = fs::rename(&path, format!("{path}.old"));
@@ -42,7 +43,7 @@ fn run(name: &str, program: &str, args: &[String], note: &str) -> io::Result<Str
     // The rest of the group; failing means there was nothing left.
     let _ = libredox::call::kill((group as isize).wrapping_neg() as usize, libredox::flag::SIGKILL as u32);
     let _ = writeln!(log, "iskra-keep: {program} stopped: {status}");
-    Ok(status.to_string())
+    Ok((status.to_string(), status.success()))
 }
 
 fn main() -> ExitCode {
@@ -55,8 +56,9 @@ fn main() -> ExitCode {
     let mut note = "first start".to_string();
     for start in 1u64.. {
         let began = Instant::now();
-        let result = run(name, program, rest, &note).unwrap_or_else(|e| format!("could not run: {e}"));
-        if began.elapsed() >= HEALTHY {
+        let (result, ok) =
+            run(name, program, rest, &note).unwrap_or_else(|e| (format!("could not run: {e}"), false));
+        if ok || began.elapsed() >= HEALTHY {
             delay = Duration::from_secs(1);
         }
         note = format!("start {}, after {result} ({} s)", start + 1, began.elapsed().as_secs());

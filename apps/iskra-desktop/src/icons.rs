@@ -53,6 +53,10 @@ pub fn power() -> Vec<u8> {
     symbol(r#"<path d="M12 3.500V11M7.500 6.500a7.500 7.500 0 109 0"/>"#)
 }
 
+pub fn logout() -> Vec<u8> {
+    symbol(r#"<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>"#)
+}
+
 pub fn restart() -> Vec<u8> {
     symbol(r#"<path d="M19.500 12a7.500 7.500 0 11-2.200-5.300L19.500 9M19.500 4v5h-5"/>"#)
 }

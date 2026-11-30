@@ -21,7 +21,7 @@
 //!
 //! Display: a 1024x768 32-bit linear framebuffer above RAM, described to Linux in the boot
 //! parameters (screen_info), so Linux's simpledrm and framebuffer console draw into it; a thread
-//! copies it into an Iskra window 25 times a second. Keys, pointer, buttons and wheel in that
+//! copies it into an Iskra window, up to 60 times a second. Keys, pointer, buttons and wheel in that
 //! window go to the guest's PS/2 keyboard and (absolute) mouse. Without a desktop it stays headless.
 //!
 //! `--chromium` boots the Chromium guest instead (Alpine, Xorg, Chromium full screen on the VM
@@ -1710,8 +1710,8 @@ fn painted(frame: &[u8]) -> bool {
 /// no window until a request arrives, and closing the window goes back to waiting (the guest keeps
 /// running); without it, the window opens at once and closing it ends the VM.
 /// Returns without a desktop (no Orbital), so the serial console keeps working on its own.
-// ponytail: full-frame copy every 40 ms while shown; track dirty pages or let the guest signal
-// flushes (virtio-gpu) when the copy cost matters.
+// ponytail: reads the whole frame, 60 times a second while something happens and 10 times when
+// idle, and only shows it if it changed; virtio-gpu (the guest says what changed) is the real fix.
 fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str, show: Option<Receiver<()>>, watch_blank: bool) {
     use mpsc::RecvTimeoutError::{Disconnected, Timeout};
     use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
@@ -1762,21 +1762,35 @@ fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str, show: Option<Receive
         };
         eprintln!("[iskra-vmm-linux] display: window \"{title}\" {}x{}", fb_w(), fb_h());
         // The guest's framebuffer, read through a handle that never runs (so vCPUs may be in the
-        // guest meanwhile), 25 times a second.
+        // guest meanwhile).
         let mut next = Instant::now();
+        let mut shown: Vec<u8> = Vec::new();
+        let mut busy_until = Instant::now();
         'shown: loop {
             if Instant::now() >= next {
-                next = Instant::now() + Duration::from_millis(40);
-                if mem.read_mem(FB_AT, &mut frame).is_ok() {
+                let read = mem.read_mem(FB_AT, &mut frame).is_ok();
+                let changed = read && shown != frame;
+                if changed {
+                    busy_until = Instant::now() + Duration::from_secs(1);
+                }
+                let busy = Instant::now() < busy_until;
+                next = Instant::now() + Duration::from_millis(if busy { 16 } else { 100 });
+                if read {
+                    check(&frame, EXIT_BLANK_SHOWN);
+                }
+                if changed {
+                    shown.clone_from(&frame);
                     for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
                         *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
                     }
                     win.sync();
-                    check(&frame, EXIT_BLANK_SHOWN);
                 }
             }
-            sleep(Duration::from_millis(5));
+            sleep(Duration::from_millis(2));
             for event in win.events() {
+                // The answer to this input should be seen at once.
+                busy_until = Instant::now() + Duration::from_secs(1);
+                next = next.min(Instant::now() + Duration::from_millis(16));
                 let sent = match event.to_option() {
                     EventOption::Quit(_) if show.is_none() => std::process::exit(0),
                     EventOption::Quit(_) => break 'shown,

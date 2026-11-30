@@ -1,5 +1,5 @@
 //! iskra-desktop: the Wayland desktop shell. One iced daemon with a layer surface per part: the
-//! floating panel, and the launcher and quick settings while they are open. iskra-comp frosts
+//! top bar, the floating panel, and the launcher, calendar and quick settings while they are open. iskra-comp frosts
 //! what is behind them (by their "iskra-" namespace), so here the glass is only a translucent
 //! tint. Windows are listed and controlled through iskra-comp's control socket (its control.rs).
 
@@ -23,6 +23,7 @@ use iced::window::Id;
 use iced::{alignment, border, keyboard, Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
 
 const PANEL_H: u32 = 52;
+const TOP_H: u32 = 32;
 const GAP: i32 = 8;
 const ACCENT: Color = Color::from_rgb(0.239, 0.682, 0.914); // #3daee9
 const VOLUME: &str = "/scheme/audio/volume";
@@ -47,17 +48,21 @@ struct AppEntry {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Popup {
     Launcher,
+    Calendar,
     Settings,
 }
 
 struct App {
     panel: Id,
+    top: Id,
     popup: Option<(Popup, Id)>,
     search: text_input::Id,
     query: String,
     time: String,
     date: String,
     volume: Option<u8>,
+    /// What iskra-vmmd says about the driver VM; None without iskra-vmmd.
+    drivers: Option<String>,
     apps: Vec<AppEntry>,
     windows: Vec<Window>,
     control: Control,
@@ -73,6 +78,7 @@ struct Icons {
     network: svg::Handle,
     power: svg::Handle,
     restart: svg::Handle,
+    logout: svg::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +95,8 @@ enum Message {
     Task(u64),
     CloseWindow(u64),
     Volume(u8),
+    Drivers(Option<String>),
+    LogOut,
 }
 
 fn white(a: f32) -> Color {
@@ -161,8 +169,27 @@ fn apps() -> Vec<AppEntry> {
     out
 }
 
-/// Local time and date from the fixed UTC offset the Orbital shell uses ("+01:00").
-fn clock() -> (String, String) {
+/// Year, month (1-12) and day of a day counted from 1970-01-01 (Howard Hinnant's algorithm).
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + (month <= 2) as i64, month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// The month that the day `today` is in: its first day, its weekday (0 = Monday) and its length.
+fn month_of(today: i64) -> (i64, i64, i64) {
+    let first = today - (civil(today).2 - 1);
+    let next = (28..=31).find(|n| civil(first + n).2 == 1).unwrap_or(31);
+    (first, (first + 3).rem_euclid(7), next)
+}
+
+/// Local seconds since 1970 from the fixed UTC offset the Orbital shell uses ("+01:00").
+fn local_now() -> i64 {
     let home = std::env::var("HOME").unwrap_or_default();
     let offset = std::fs::read_to_string(format!("{home}/.config/iskra/utc-offset"))
         .or_else(|_| std::fs::read_to_string("/etc/iskra/utc-offset"))
@@ -173,24 +200,23 @@ fn clock() -> (String, String) {
     });
     let sign = if offset.starts_with('-') { -1 } else { 1 };
     let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let t = utc + sign * minutes.unwrap_or(0) * 60;
+    utc + sign * minutes.unwrap_or(0) * 60
+}
+
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+    "November", "December",
+];
+
+/// The time and date shown in the top bar.
+fn clock() -> (String, String) {
+    let t = local_now();
     let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let _year = yoe + era * 400;
+    let (_, month, day) = civil(days);
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] =
-        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     (
         format!("{:02}:{:02}", secs / 3600, secs / 60 % 60),
-        format!("{} {day} {}", DAYS[days.rem_euclid(7) as usize], MONTHS[month as usize - 1]),
+        format!("{} {day} {}", DAYS[days.rem_euclid(7) as usize], &MONTHS[month as usize - 1][..3]),
     )
 }
 
@@ -274,19 +300,49 @@ fn watch() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
+/// Asks iskra-vmmd about the driver VM now and then, on its own thread (it may answer late).
+fn watch_drivers() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(1, |mut out| async move {
+        std::thread::spawn(move || {
+            let ask = || -> Option<String> {
+                let mut conn = UnixStream::connect("/tmp/iskra-vmmd.sock").ok()?;
+                conn.write_all(b"status\n").ok()?;
+                let mut line = String::new();
+                BufReader::new(conn).read_line(&mut line).ok()?;
+                Some(line.trim().strip_prefix("driver VM: ")?.to_string())
+            };
+            let mut last = None;
+            loop {
+                let now = ask();
+                if last.as_ref() != Some(&now) {
+                    match out.try_send(Message::Drivers(now.clone())) {
+                        Ok(()) => last = Some(now),
+                        Err(err) if err.is_disconnected() => return,
+                        Err(_) => {} // full: sent again next time
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        std::future::pending::<()>().await;
+    })
+}
+
 impl App {
     fn new(launcher_in: ChildStdin) -> (Self, Task<Message>) {
-        let panel = Id::unique();
+        let (panel, top) = (Id::unique(), Id::unique());
         let (time, date) = clock();
         let load = |bytes: Vec<u8>| svg::Handle::from_memory(bytes);
         let app = App {
             panel,
+            top,
             popup: None,
             search: text_input::Id::unique(),
             query: String::new(),
             time,
             date,
             volume: volume(),
+            drivers: None,
             apps: apps(),
             windows: Vec::new(),
             control: Control::default(),
@@ -298,6 +354,7 @@ impl App {
                 network: load(icons::network()),
                 power: load(icons::power()),
                 restart: load(icons::restart()),
+                logout: load(icons::logout()),
             },
         };
         let open = get_layer_surface(SctkLayerSurfaceSettings {
@@ -310,7 +367,16 @@ impl App {
             exclusive_zone: PANEL_H as i32,
             ..Default::default()
         });
-        (app, open)
+        let open_top = get_layer_surface(SctkLayerSurfaceSettings {
+            id: top,
+            layer: Layer::Top,
+            namespace: "iskra-topbar".into(),
+            anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            size: Some((None, Some(TOP_H))),
+            exclusive_zone: TOP_H as i32,
+            ..Default::default()
+        });
+        (app, Task::batch([open_top, open]))
     }
 
     /// The compositor's state changed (sent by `watch`).
@@ -337,11 +403,13 @@ impl App {
         let (namespace, side, size) = match popup {
             Popup::Launcher => {
                 self.apps = apps();
-                ("iskra-launcher", Anchor::LEFT, (600, 560))
+                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (600, 560))
             }
+            // Only the top edge: centred, under the clock.
+            Popup::Calendar => ("iskra-calendar", Anchor::TOP, (320, 330)),
             Popup::Settings => {
                 self.volume = volume();
-                ("iskra-settings", Anchor::RIGHT, (360, 250))
+                ("iskra-settings", Anchor::TOP | Anchor::RIGHT, (400, 250))
             }
         };
         close.chain(get_layer_surface(SctkLayerSurfaceSettings {
@@ -349,8 +417,8 @@ impl App {
             layer: Layer::Top,
             namespace: namespace.into(),
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
-            anchor: Anchor::BOTTOM | side,
-            margin: IcedMargin { top: 0, right: GAP, bottom: GAP, left: GAP },
+            anchor: side,
+            margin: IcedMargin { top: GAP, right: GAP, bottom: GAP, left: GAP },
             size: Some((Some(size.0), Some(size.1))),
             ..Default::default()
         }))
@@ -392,6 +460,9 @@ impl App {
             Message::CloseWindow(id) => {
                 self.control.request(&format!("close {id}"));
             }
+            Message::Drivers(status) => self.drivers = status,
+            // The greeter sees the session end and has the compositor end it for every app.
+            Message::LogOut => return iced::exit(),
             Message::Volume(v) => {
                 self.volume = Some(v);
                 let _ = std::fs::write(VOLUME, v.to_string());
@@ -409,7 +480,9 @@ impl App {
         match self.popup {
             Some((Popup::Launcher, p)) if p == id => self.launcher(),
             Some((Popup::Settings, p)) if p == id => self.settings(),
+            Some((Popup::Calendar, p)) if p == id => self.calendar(),
             _ if id == self.panel => self.panel(),
+            _ if id == self.top => self.top_bar(),
             _ => horizontal_space().into(),
         }
     }
@@ -451,14 +524,7 @@ impl App {
         }))
         .spacing(4);
 
-        let tray = button(row![icon(&self.icons.network, 19.0), icon(&self.icons.volume, 19.0)].spacing(12))
-            .padding([9, 12])
-            .style(flat(open(Popup::Settings)))
-            .on_press(Message::Toggle(Popup::Settings));
-        let time = column![text(&self.time).size(15), text(&self.date).size(11).color(white(0.75))]
-            .align_x(alignment::Horizontal::Center);
-
-        let bar = row![start, tasks, horizontal_space(), tray, time]
+        let bar = row![start, tasks, horizontal_space()]
             .spacing(8)
             .align_y(alignment::Vertical::Center)
             .padding([0, 12]);
@@ -470,16 +536,92 @@ impl App {
             .into()
     }
 
+    fn top_bar(&self) -> Element<'_, Message> {
+        let open = |p| self.popup.is_some_and(|(q, _)| q == p);
+        let active = self.windows.iter().find(|w| w.active);
+        let title: String = active.map_or("Iskra", |w| &w.title).chars().take(40).collect();
+        let time = button(text(format!("{}   {}", self.date, self.time)).size(13))
+            .padding([4, 12])
+            .style(flat(open(Popup::Calendar)))
+            .on_press(Message::Toggle(Popup::Calendar));
+        // Green: the driver VM answers. Amber: it is starting, or starting again.
+        let mut tray = row![].spacing(12).align_y(alignment::Vertical::Center);
+        if let Some(status) = &self.drivers {
+            let up = status.starts_with("up");
+            let color = if up { Color::from_rgb(0.3, 0.8, 0.45) } else { Color::from_rgb(0.95, 0.7, 0.25) };
+            let dot = container(horizontal_space()).width(8).height(8).style(move |_: &Theme| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border { radius: border::radius(4.0), ..Default::default() },
+                ..Default::default()
+            });
+            tray = tray.push(
+                row![dot, text("Drivers").size(12).color(white(0.85))].spacing(6).align_y(alignment::Vertical::Center),
+            );
+        }
+        let tray = tray.push(icon(&self.icons.network, 17.0)).push(icon(&self.icons.volume, 17.0));
+        let tray = button(tray)
+            .padding([4, 10])
+            .style(flat(open(Popup::Settings)))
+            .on_press(Message::Toggle(Popup::Settings));
+        // Equal outer parts keep the clock in the middle.
+        let side = |e: Element<'static, Message>, x| container(e).width(Length::FillPortion(1)).align_x(x);
+        let bar = row![
+            side(text(title).size(13).into(), alignment::Horizontal::Left),
+            time,
+            container(tray).width(Length::FillPortion(1)).align_x(alignment::Horizontal::Right),
+        ]
+        .align_y(alignment::Vertical::Center)
+        .padding([0, 10]);
+        container(bar)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center)
+            .style(glass(0.0))
+            .into()
+    }
+
+    fn calendar(&self) -> Element<'_, Message> {
+        let today = local_now().div_euclid(86_400);
+        let (year, month, _) = civil(today);
+        let (first, weekday, length) = month_of(today);
+        let cell = |label: String, color: Color, lit: bool| {
+            container(text(label).size(13).color(color)).center_x(Length::FillPortion(1)).padding([7, 0]).style(
+                move |_: &Theme| container::Style {
+                    background: lit.then_some(Background::Color(ACCENT)),
+                    border: Border { radius: border::radius(8.0), ..Default::default() },
+                    ..Default::default()
+                },
+            )
+        };
+        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let mut body = column![
+            text(format!("{} {year}", MONTHS[month as usize - 1])).size(17),
+            Row::with_children(names.map(|n| cell(n.into(), white(0.6), false).into())),
+        ]
+        .spacing(4);
+        let mut day = first - weekday;
+        while day < first + length {
+            body = body.push(Row::with_children((day..day + 7).map(|d| {
+                let inside = d >= first && d < first + length;
+                let label = if inside { (d - first + 1).to_string() } else { String::new() };
+                cell(label, white(0.95), d == today).into()
+            })));
+            day += 7;
+        }
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+    }
+
     fn power(&self) -> Row<'_, Message> {
-        let item = |handle, label, cmd: &str| {
+        let item = |handle, label, message| {
             button(row![icon(handle, 17.0), text(label).size(13)].spacing(8).align_y(alignment::Vertical::Center))
                 .padding([8, 12])
                 .style(flat(false))
-                .on_press(Message::Launch(cmd.to_string()))
+                .on_press(message)
         };
         row![
-            item(&self.icons.restart, "Restart", "shutdown -r"),
-            item(&self.icons.power, "Shut down", "shutdown")
+            item(&self.icons.logout, "Log out", Message::LogOut),
+            item(&self.icons.restart, "Restart", Message::Launch("shutdown -r".into())),
+            item(&self.icons.power, "Shut down", Message::Launch("shutdown".into()))
         ]
         .spacing(4)
     }
@@ -560,10 +702,17 @@ impl App {
                 .into(),
         };
         let body = column![
-            text(&self.time).size(34),
-            text(&self.date).size(14).color(white(0.75)),
+            text("Quick settings").size(17),
             vertical_space().height(8),
             sound,
+            row![
+                icon(&self.icons.network, 20.0),
+                text(format!("Driver VM: {}", self.drivers.as_deref().unwrap_or("not running")))
+                    .size(13)
+                    .color(white(0.8))
+            ]
+            .spacing(12)
+            .align_y(alignment::Vertical::Center),
             vertical_space(),
             self.power()
         ]
@@ -632,8 +781,26 @@ pub fn main() -> iced::Result {
             Subscription::batch([
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
                 Subscription::run(watch),
+                Subscription::run(watch_drivers),
                 event::listen_with(listen),
             ])
         })
         .run_with(move || App::new(launcher_in))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_months() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(month_of(0), (0, 3, 31)); // Thursday
+        let nov_30 = 20_787; // 2026-11-30, a Monday; the 1st was a Sunday
+        assert_eq!(civil(nov_30), (2026, 11, 30));
+        assert_eq!(month_of(nov_30), (nov_30 - 29, 6, 30));
+        let leap_day = 11_016;
+        assert_eq!(civil(leap_day), (2000, 2, 29));
+        assert_eq!(month_of(leap_day).2, 29);
+    }
 }

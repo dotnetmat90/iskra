@@ -421,6 +421,25 @@ fn main() {
         }
         let _ = libredox::call::fcntl(before_ns.raw(), syscall::F_SETFD, 0);
         let _ = libredox::call::close(libredox::call::setns(before_ns.into_raw()).expect("failed to restore namespace"));
+        // On iskra-comp: logged out, or the shell crashed. Windows of that session may still be
+        // open, so end all of it: iskra-keep then starts the compositor and a new greeter.
+        if let Ok(path) = std::env::var("ISKRA_COMP_SOCKET") {
+            use std::io::Write;
+            // Never show a login screen over the old session: ask until the compositor is gone,
+            // which ends this process too. The connection must stay open until the request has
+            // been read: Redox drops what a closed peer had sent.
+            loop {
+                let asked = std::os::unix::net::UnixStream::connect(&path).and_then(|mut s| {
+                    s.write_all(b"quit\n")?;
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    Ok(())
+                });
+                if let Err(e) = asked {
+                    eprintln!("iskra-greeter: cannot end the session: {e}");
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        }
     }
 }
 
