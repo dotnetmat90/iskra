@@ -60,6 +60,17 @@ qemu() {
     ${ISKRA_QEMU_CPU:+QEMU_CPU=$ISKRA_QEMU_CPU} "$@"
 }
 
+# Does this config (in config/), or one it includes, build the kernel from local source?
+local_kernel() {
+  [ -f "config/$1" ] || return 1
+  grep -q '^kernel = "local"' "config/$1" && return 0
+  local inc
+  for inc in $(sed -n 's/^include = \[\(.*\)\].*/\1/p' "config/$1" | tr -d '",'); do
+    local_kernel "$inc" && return 0
+  done
+  return 1
+}
+
 case "${1:-}" in
 check)
   # Read-only: is this host suitable, and can it expose VT-x/SVM to Iskra (needed for the hv work)?
@@ -101,8 +112,8 @@ build)
   # re-runs packaging (it otherwise only does that when the config file changes).
   # The kernel too: iskra and iskra-hv share its target dir but build it differently.
   rm -rf recipes/gui/orbdata/target recipes/core/kernel/target "$BUILD/repo.tag"
-  # Patched kernel source for configs with kernel = "local" (iskra-hv, iskra-arm64).
-  if grep -q "^kernel = \"local\"" "config/$CONFIG.toml"; then recipes/iskra/kernel/prepare.sh; fi
+  # Patched kernel source for configs that set kernel = "local", themselves or through an include.
+  if local_kernel "$CONFIG.toml"; then recipes/iskra/kernel/prepare.sh; fi
   # Programs link relibc statically from the toolchain sysroot, which ships the prebuilt relibc;
   # put the patched one (system/relibc) there once it is built. Already-linked programs keep the
   # old one until rebuilt.
