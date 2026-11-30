@@ -33,3 +33,7 @@ path = "src/bin/iskra-vmmd.rs"
 [[bin]]
 name = "iskra-chromium"
 path = "src/bin/iskra-chromium.rs"
+
+[[bin]]
+name = "iskra-keep"
+path = "src/bin/iskra-keep.rs"

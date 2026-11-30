@@ -5,11 +5,14 @@
 //! may open, so "Chromium" in the panel works like any other app:
 //!
 //!     chromium [URL]      show the Chromium VM (one at a time); answers "started" or "running"
+//!     status              how the driver VM is doing
 //!
-//! **Chromium opens at once** because its VM is started, hidden, as soon as the desktop is up; a
-//! request only shows its window, and closing the window hides it. This keeps about 2.5 GB in use,
-//! so it needs `PREWARM_MIN_RAM`, and /etc/iskra/no-prewarm turns it off (the VM then starts with
-//! the first request). A VM whose page stays blank ends itself (iskra-vmm-linux --watch-blank) and
+//! **The driver VM** (driver_vm.rs) starts at once, before the desktop, and is kept running.
+//!
+//! **Chromium's VM** starts with the first request. With /etc/iskra/prewarm it starts hidden, as
+//! soon as the desktop is up, so that it opens at once; this keeps about 2.5 GB in use and needs
+//! `PREWARM_MIN_RAM`. Off by default until it has passed a long idle test (PLAN.md R-07).
+//! Either way a request only shows its window, and closing the window hides it. A VM whose page stays blank ends itself (iskra-vmm-linux --watch-blank) and
 //! is started again, at most `MAX_RESTARTS` times.
 //!
 //! The VM gets a 256 MiB disk image for its browser profile (/var/lib/iskra-vmm/chromium.img,
@@ -17,6 +20,7 @@
 //! /tmp could be a symlink planted by a user, and root would truncate its target). Requests carry
 //! no other arguments, so a user cannot pass anything else to the root VMM.
 
+use iskra_vmm::driver_vm;
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io::{self, BufRead, BufReader, Write},
@@ -37,7 +41,7 @@ const PROFILE_SIZE: u64 = 256 << 20;
 const LOG: &str = "/var/lib/iskra-vmm/chromium.log";
 /// Where iskra-vmm-linux takes requests to show its window.
 const SHOW: &str = "/var/lib/iskra-vmm/chromium-show.sock";
-const NO_PREWARM: &str = "/etc/iskra/no-prewarm";
+const PREWARM: &str = "/etc/iskra/prewarm";
 const PREWARM_MIN_RAM: u64 = 5 << 30;
 const MAX_RESTARTS: u32 = 3;
 /// iskra-vmm-linux's exit codes for a blank page, with its window hidden or shown.
@@ -144,8 +148,8 @@ fn total_ram() -> Option<u64> {
 
 /// Starts the VM in the background once the desktop is up (the VM's screen is sized to it).
 fn prewarm(chromium: &Mutex<Chromium>) {
-    if fs::metadata(NO_PREWARM).is_ok() || total_ram().is_none_or(|ram| ram < PREWARM_MIN_RAM) {
-        eprintln!("iskra-vmmd: Chromium starts with its first use (too little memory, or {NO_PREWARM})");
+    if fs::metadata(PREWARM).is_err() || total_ram().is_none_or(|ram| ram < PREWARM_MIN_RAM) {
+        eprintln!("iskra-vmmd: Chromium starts with its first use (no {PREWARM}, or too little memory)");
         return;
     }
     for _ in 0..240 {
@@ -168,15 +172,18 @@ fn main() -> io::Result<()> {
     let listener = UnixListener::bind(SOCKET)?;
     fs::set_permissions(SOCKET, Permissions::from_mode(0o666))?;
     eprintln!("iskra-vmmd: listening on {SOCKET}");
+    let drivers = driver_vm::Status::default();
+    let d = drivers.clone();
+    thread::Builder::new().name("driver-vm".into()).spawn(move || driver_vm::supervise(d))?;
     let chromium = Arc::new(Mutex::new(Chromium::default()));
     let c = chromium.clone();
-    thread::spawn(move || {
+    thread::Builder::new().name("chromium-vm".into()).spawn(move || {
         prewarm(&c);
         loop {
             sleep(Duration::from_secs(1));
             c.lock().unwrap().supervise();
         }
-    });
+    })?;
     for conn in listener.incoming() {
         let Ok(mut conn) = conn else { continue };
         let mut line = String::new();
@@ -192,6 +199,7 @@ fn main() -> io::Result<()> {
                     Err(e) => format!("error {e}"),
                 }
             }
+            Some("status") => format!("driver VM: {}", drivers.get()),
             _ => "error unknown request".to_string(),
         };
         let _ = writeln!(conn, "{reply}");

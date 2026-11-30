@@ -266,13 +266,23 @@ fn first_user() -> (String, Option<String>) {
     ("user".into(), None)
 }
 
+/// Logs why the greeter cannot be shown.
+fn failed<T>(what: &str, err: &dyn std::fmt::Display) -> Option<T> {
+    eprintln!("iskra-greeter: {what}: {err}");
+    None
+}
+
 /// Shows the greeter until a login succeeds; returns the session command.
 fn greet(cmd: &[String], boot: bool) -> Option<Command> {
-    let (w, h) = orbclient::get_display_size().ok()?;
+    let (w, h) = match orbclient::get_display_size() {
+        Ok(size) => size,
+        Err(e) => return failed("no display size (is the display server running?)", &e),
+    };
     let (user, home) = first_user();
     let mode = spark_mode();
     let t0 = Instant::now();
-    let mut win = Window::new_flags(0, 0, w, h, "Iskra", &[WindowFlag::Borderless, WindowFlag::Async])?;
+    let win = Window::new_flags(0, 0, w, h, "Iskra", &[WindowFlag::Borderless, WindowFlag::Async]);
+    let Some(mut win) = win else { return failed("cannot open its window", &std::io::Error::last_os_error()) };
     // Boot splash (DESIGN.md): black with the breathing spark centred while the wallpaper is
     // loaded and frosted and the fonts are read, in the background.
     let prep = std::thread::spawn(move || {
@@ -386,14 +396,17 @@ fn main() {
         std::process::exit(2);
     }
     let mut boot = true;
+    let mut delay = 1;
     loop {
         let shown = greet(&cmd, boot);
         boot = false;
         let Some(mut command) = shown else {
-            eprintln!("iskra-greeter: greeter failed; retrying");
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            eprintln!("iskra-greeter: greeter failed; again in {delay} s");
+            std::thread::sleep(std::time::Duration::from_secs(delay));
+            delay = (delay * 2).min(30);
             continue;
         };
+        delay = 1;
         // The greeter window is gone now, so its animation has stopped for the session.
         let user = first_user().0;
         let Ok(before_ns) = ns::apply_login_schemes(&user) else { continue };

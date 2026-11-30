@@ -51,6 +51,25 @@ overlay() {
   done
 }
 
+# The driver VM's kernel and image (docs/DRIVER-VM.md), for the iskra-vmm recipe. Kept in
+# .drivers/ and only built again when their inputs change (overlay deletes the recipe folders).
+drivers() {
+  local src=$ROOT/apps/iskra-vmm/linux work=$ROOT/.drivers k i
+  [ "$ARCH" = x86_64 ] || return 0
+  k=$(cat "$src"/drivers/{build-kernel.sh,core.config,drivers.config} | sha256sum | cut -c1-16)
+  i=$(cat "$src"/drivers/{build-image.sh,init,firmware.list,pick-firmware.py} "$src/mkroot.py" | sha256sum | cut -c1-16)
+  if [ ! -f "$work/kernel-$k/ok" ]; then
+    rm -rf "$work/kernel-$k"
+    "$src/drivers/build-kernel.sh" "$work" "$work/kernel-$k" && touch "$work/kernel-$k/ok"
+  fi
+  if [ ! -f "$work/image-$k-$i/ok" ]; then
+    rm -rf "$work/image-$k-$i"
+    "$src/drivers/build-image.sh" "$work" "$work/kernel-$k" "$work/image-$k-$i" && touch "$work/image-$k-$i/ok"
+  fi
+  mkdir -p "$REDOX/recipes/iskra/iskra-vmm/drivers"
+  cp "$work/image-$k-$i"/{vmlinuz,initramfs.img,net.img} "$REDOX/recipes/iskra/iskra-vmm/drivers/"
+}
+
 # ponytail: run/test reuse upstream `make qemu` (UEFI firmware, KVM auto-detect, devices).
 # Extra flags ride in through the QEMU variable because upstream builds QEMUFLAGS itself.
 qemu() {
@@ -73,7 +92,8 @@ check)
   ;;
 setup)
   sudo apt-get update
-  sudo apt-get install -y git make curl podman fuse3 uidmap qemu-system-x86 qemu-utils ovmf
+  sudo apt-get install -y git make curl podman fuse3 uidmap qemu-system-x86 qemu-utils ovmf \
+    build-essential flex bison bc libelf-dev libssl-dev kmod zstd python3 xz-utils  # the driver VM's kernel
   # Rootless podman needs sub-ID ranges; some images and VMs ship without them.
   if ! grep -q "^$USER:" /etc/subuid; then
     sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
@@ -86,6 +106,7 @@ fetch)
   ;;
 build)
   overlay
+  drivers
   cd "$REDOX"
   # ISKRA_FROM_SOURCE=1 builds the toolchain and every package from source, for hosts that cannot
   # download Redox's prebuilt ones from static.redox-os.org (it answers some datacenter IPs, e.g.

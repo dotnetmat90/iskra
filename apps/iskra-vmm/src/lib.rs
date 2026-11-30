@@ -3,6 +3,7 @@
 //! The kernel file is driven by offsets: below 1 TiB is guest memory, [`REGS`] the vCPU registers,
 //! [`RUN`] runs the guest until its next exit, [`INJECT`] queues an external interrupt.
 
+pub mod driver_vm;
 pub mod apic;
 pub mod net;
 pub mod virtio;

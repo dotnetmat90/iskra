@@ -35,7 +35,10 @@
 //! one thread per vCPU, each with an x2APIC (apic.rs), the others started by Linux with INIT/SIPI
 //! from the MP table. Devices and their interrupts stay with vCPU 0 (8259s, no IOAPIC).
 //!
-//! Usage: iskra-vmm-linux [--ram MIB] [--cpus N] [--chromium] [--disk FILE] [--no-net]
+//! `--headless` has no screen (no window, no framebuffer) and puts the initramfs right after the
+//! kernel, so a small guest needs little RAM: the driver VM (docs/DRIVER-VM.md).
+//!
+//! Usage: iskra-vmm-linux [--ram MIB] [--cpus N] [--chromium] [--headless] [--disk FILE] [--no-net]
 //!        [--pass BB:DD.F] [bzImage] [initramfs] [extra kernel arguments...]
 
 use std::{
@@ -147,6 +150,13 @@ fn main() -> io::Result<()> {
         }
         None => false,
     };
+    let headless = match args.iter().position(|a| a == "--headless") {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    };
     // --show-socket PATH: run hidden; each connection to PATH shows the window, and closing the
     // window hides it again. --watch-blank: exit if the guest has painted no page in time
     // (iskra-vmmd uses both, and starts the VM again).
@@ -183,9 +193,13 @@ fn main() -> io::Result<()> {
     // Linux's own quick TSC calibration fails under emulation; measure the rate and pass it on.
     let tsc_khz = measure_tsc_khz();
     TSC_KHZ.store(tsc_khz, Ordering::Relaxed);
-    let (fw, fh) = pick_fb_size();
-    let _ = FB_SIZE.set((fw, fh));
-    let extra = format!("tsc_early_khz={tsc_khz} iskra.screen={fw}x{fh} {extra}");
+    let extra = if headless {
+        format!("tsc_early_khz={tsc_khz} {extra}")
+    } else {
+        let (fw, fh) = pick_fb_size();
+        let _ = FB_SIZE.set((fw, fh));
+        format!("tsc_early_khz={tsc_khz} iskra.screen={fw}x{fh} {extra}")
+    };
 
     let kernel = fs::read(kernel_path)?;
     let initrd = fs::read(initrd_path)?;
@@ -198,7 +212,7 @@ fn main() -> io::Result<()> {
         // IOAPIC (noapic): device interrupts stay on the 8259s and vCPU 0.
         cmdline = cmdline.replace("nolapic ", "").replace("nosmp ", "");
     }
-    let entry = load_linux(&vm, ram, &kernel, &initrd, &format!("{cmdline} {extra}"))?;
+    let entry = load_linux(&vm, ram, &kernel, &initrd, &format!("{cmdline} {extra}"), headless)?;
     if smp {
         let (sig, _, _, features) = cpuid(1, 0, 0, 0, ncpus, true);
         vm.write_mem(MP_TABLE_AT as u64, &apic::mp_table(MP_TABLE_AT, ncpus, sig, features))?;
@@ -237,7 +251,10 @@ fn main() -> io::Result<()> {
     let (ui_tx, ui) = mpsc::channel::<Ui>();
     let title = if chromium { "Chromium" } else { "Linux VM" };
     let fb_mem = mem.clone();
-    thread::spawn(move || display(fb_mem, ui_tx, title, show, watch_blank));
+    if !headless {
+        let t = thread::Builder::new().name("display".into());
+        t.spawn(move || display(fb_mem, ui_tx, title, show, watch_blank))?;
+    }
 
     // Terminal input arrives on its own thread so no vCPU ever blocks on it.
     let (input_tx, input) = mpsc::channel::<u8>();
@@ -282,16 +299,16 @@ fn main() -> io::Result<()> {
     // Device and timer work every millisecond, off the vCPU threads: input, network, PIT, APIC
     // timers; a vCPU with something new to take is woken (or kicked out of the guest).
     let sh = shared.clone();
-    thread::spawn(move || ticker(sh, mem, input, ui));
+    thread::Builder::new().name("ticker".into()).spawn(move || ticker(sh, mem, input, ui))?;
 
     for i in 1..ncpus as usize {
         let sh = shared.clone();
-        thread::spawn(move || {
+        thread::Builder::new().name(format!("vcpu{i}")).spawn(move || {
             if let Err(e) = vcpu_loop(&sh, i) {
                 eprintln!("\n[iskra-vmm-linux] vCPU {i}: {e}");
                 std::process::exit(1);
             }
-        });
+        })?;
     }
     vcpu_loop(&shared, 0)
 }
@@ -572,7 +589,7 @@ fn vcpu_loop(sh: &Shared, i: usize) -> io::Result<()> {
 }
 
 /// Load a bzImage per the Linux x86 boot protocol (64-bit entry). Returns the entry address.
-fn load_linux(vm: &Vm, ram: u64, kernel: &[u8], initrd: &[u8], cmdline: &str) -> io::Result<u64> {
+fn load_linux(vm: &Vm, ram: u64, kernel: &[u8], initrd: &[u8], cmdline: &str, headless: bool) -> io::Result<u64> {
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
     if kernel.len() < 0x1000 || &kernel[0x202..0x206] != b"HdrS" {
         return Err(bad("not a bzImage"));
@@ -591,7 +608,8 @@ fn load_linux(vm: &Vm, ram: u64, kernel: &[u8], initrd: &[u8], cmdline: &str) ->
     // The kernel decompresses itself into load_at .. load_at + init_size; the initramfs goes
     // after that (2 MiB aligned), and must fit in RAM.
     let init_size = u32::from_le_bytes(kernel[0x260..0x264].try_into().unwrap()) as u64;
-    let initrd_at = INITRD_MIN.max((load_at + init_size).next_multiple_of(2 << 20));
+    let initrd_min = if headless { 0 } else { INITRD_MIN };
+    let initrd_at = initrd_min.max((load_at + init_size).next_multiple_of(2 << 20));
     if initrd_at + initrd.len() as u64 > ram {
         return Err(bad("initramfs does not fit in guest RAM (use --ram)"));
     }
@@ -633,17 +651,19 @@ fn load_linux(vm: &Vm, ram: u64, kernel: &[u8], initrd: &[u8], cmdline: &str) ->
         bp[o + 8..o + 16].copy_from_slice(&size.to_le_bytes());
         bp[o + 16..o + 20].copy_from_slice(&kind.to_le_bytes());
     }
-    // Framebuffer (screen_info at the start of the zero page): VIDEO_TYPE_VLFB, XRGB8888.
-    vm.write_mem(FB_AT, &vec![0u8; fb_w() * fb_h() * 4])?;
-    bp[0x0F] = 0x23; // orig_video_isVGA = VIDEO_TYPE_VLFB
-    bp[0x12..0x14].copy_from_slice(&(fb_w() as u16).to_le_bytes()); // lfb_width
-    bp[0x14..0x16].copy_from_slice(&(fb_h() as u16).to_le_bytes()); // lfb_height
-    bp[0x16..0x18].copy_from_slice(&32u16.to_le_bytes()); // lfb_depth
-    bp[0x18..0x1C].copy_from_slice(&(FB_AT as u32).to_le_bytes()); // lfb_base
-    let size_64k = (fb_w() * fb_h() * 4).div_ceil(1 << 16) as u32; // VLFB: lfb_size in 64 KiB units
-    bp[0x1C..0x20].copy_from_slice(&size_64k.to_le_bytes());
-    bp[0x24..0x26].copy_from_slice(&((fb_w() * 4) as u16).to_le_bytes()); // lfb_linelength
-    bp[0x26..0x2E].copy_from_slice(&[8, 16, 8, 8, 8, 0, 8, 24]); // red, green, blue, rsvd size/pos
+    if !headless {
+        // Framebuffer (screen_info at the start of the zero page): VIDEO_TYPE_VLFB, XRGB8888.
+        vm.write_mem(FB_AT, &vec![0u8; fb_w() * fb_h() * 4])?;
+        bp[0x0F] = 0x23; // orig_video_isVGA = VIDEO_TYPE_VLFB
+        bp[0x12..0x14].copy_from_slice(&(fb_w() as u16).to_le_bytes()); // lfb_width
+        bp[0x14..0x16].copy_from_slice(&(fb_h() as u16).to_le_bytes()); // lfb_height
+        bp[0x16..0x18].copy_from_slice(&32u16.to_le_bytes()); // lfb_depth
+        bp[0x18..0x1C].copy_from_slice(&(FB_AT as u32).to_le_bytes()); // lfb_base
+        let size_64k = (fb_w() * fb_h() * 4).div_ceil(1 << 16) as u32; // VLFB: lfb_size in 64 KiB units
+        bp[0x1C..0x20].copy_from_slice(&size_64k.to_le_bytes());
+        bp[0x24..0x26].copy_from_slice(&((fb_w() * 4) as u16).to_le_bytes()); // lfb_linelength
+        bp[0x26..0x2E].copy_from_slice(&[8, 16, 8, 8, 8, 0, 8, 24]); // red, green, blue, rsvd size/pos
+    }
     vm.write_mem(BOOT_PARAMS_AT, &bp)?;
     Ok(load_at + 0x200) // startup_64
 }

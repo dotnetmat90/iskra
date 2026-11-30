@@ -14,10 +14,11 @@ iskra-comp = "source"
 iskra-desktop = "source"
 
 # Root: the compositor (display, input) and iskra-orbital (/scheme/orbital). The greeter starts
-# the shell, and so every app, as the user who logs in.
+# the shell, and so every app, as the user who logs in. iskra-keep starts all of it again if the
+# compositor stops (the apps in the session are lost), and keeps its log in /var/log/iskra.
 [[files]]
 path = "/usr/lib/init.d/20_orbital"
 data = """
 requires_weak 10_net.target 20_audiod.service
-nowait VT=3 XDG_RUNTIME_DIR=/tmp/iskra-run iskra-comp --kms --uid 1000 iskra-orbital -- iskra-greeter iskra-desktop
+nowait VT=3 XDG_RUNTIME_DIR=/tmp/iskra-run iskra-keep desktop iskra-comp --kms --uid 1000 iskra-orbital -- iskra-greeter iskra-desktop
 """

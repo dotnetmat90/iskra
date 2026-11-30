@@ -39,6 +39,12 @@ tar xzf "${COOKBOOK_BUILD}/busybox-static.apk" -C "${COOKBOOK_BUILD}/busybox" 2>
 python3 "${COOKBOOK_RECIPE}/crate/linux/mkcpio.py" "${COOKBOOK_RECIPE}/crate/linux/shell.init" \
     "${COOKBOOK_BUILD}/busybox/bin/busybox.static" ${MODS} > "${SHARE}/initramfs.cpio"
 
+# The driver VM (docs/DRIVER-VM.md), built by ./iskra; iskra-vmmd starts it.
+if [ -f "${COOKBOOK_RECIPE}/drivers/vmlinuz" ]; then
+    mkdir -p "${SHARE}/drivers"
+    cp "${COOKBOOK_RECIPE}"/drivers/* "${SHARE}/drivers/"
+fi
+
 # Chromium as a desktop app: the panel/command bar entry runs iskra-chromium, which asks the
 # root service iskra-vmmd (started by init) to start the VM.
 mkdir -p "${COOKBOOK_STAGE}/usr/share/applications" "${COOKBOOK_STAGE}/usr/lib/init.d"
@@ -49,7 +55,7 @@ Name=Chromium
 Comment=Web browser (Chromium in a Linux VM on Iskra's hypervisor)
 Exec=iskra-chromium
 DESKTOP
-printf 'nowait iskra-vmmd\n' > "${COOKBOOK_STAGE}/usr/lib/init.d/30_iskra_vmmd"
+printf 'nowait iskra-keep iskra-vmmd iskra-vmmd\n' > "${COOKBOOK_STAGE}/usr/lib/init.d/30_iskra_vmmd"
 
 # Chromium guest (iskra-vmm-linux --chromium): Alpine userland, Xorg and Chromium, with the
 # modules of the same linux-virt package; about 270 MiB.
