@@ -564,6 +564,7 @@ dependencies = [
  "fontdue",
  "graphics-ipc",
  "inputd",
+ "libredox",
  "memmap2",
  "orbclient",
  "redox-scheme",

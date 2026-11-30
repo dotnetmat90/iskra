@@ -21,9 +21,10 @@ use redox_scheme::{
     CallerCtx, OpenResult, RequestKind, Response, SignalBehavior, Socket,
 };
 use syscall::{
-    flag::{EventFlags, MapFlags, MunmapFlags},
+    data::StdFsCallMeta,
+    flag::{CallFlags, EventFlags, MapFlags, MunmapFlags, StdFsCallKind},
     schemev2::NewFdFlags,
-    Error, Result, EACCES, EAGAIN, EBADF, ECANCELED, EINVAL, EOPNOTSUPP, EVENT_READ, EWOULDBLOCK,
+    Error, Result, EACCES, EAGAIN, EBADF, ECANCELED, EEXIST, EINVAL, ENODEV, EOPNOTSUPP, EVENT_READ, EWOULDBLOCK,
 };
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
@@ -719,6 +720,29 @@ impl Dispatch<wl_surface::WlSurface, usize> for Bridge {
     fn event(_: &mut Self, _: &wl_surface::WlSurface, _: wl_surface::Event, _: &usize, _: &Connection, _: &QueueHandle<Self>) {}
 }
 
+/// Removes `path` ("/scheme/NAME") from our namespace if nothing serves it any more. Redox keeps
+/// the name when the program behind it stops, and refuses to register it again, so without this
+/// neither a crashed iskra-orbital nor the login screen would ever come back.
+fn remove_dead_scheme(path: &str) -> bool {
+    // A program that stopped gives ENODEV; anything else, even an error, came from a live one.
+    match libredox::call::open(path, libredox::flag::O_PATH, 0) {
+        Err(e) if e.errno() == ENODEV => {}
+        Ok(fd) => {
+            let _ = libredox::call::close(fd);
+            return false;
+        }
+        Err(_) => return false,
+    }
+    // Not remove_file(): that opens the (dead) scheme first. This asks the namespace itself.
+    let meta = StdFsCallMeta::new(StdFsCallKind::Unlinkat, 0, 0);
+    let removed = libredox::call::getns()
+        .and_then(|ns| libredox::call::call_wo(ns, path.as_bytes(), CallFlags::STD_FS, &meta));
+    if let Err(e) = &removed {
+        eprintln!("iskra-orbital: cannot remove {path}: {e}");
+    }
+    removed.is_ok()
+}
+
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue::<Bridge>();
@@ -747,7 +771,13 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     let mut socket = Socket::nonblock()?;
     let root = bridge.scheme_root()?;
-    register_scheme_inner(&mut socket, "orbital", root)?;
+    match register_scheme_inner(&mut socket, "orbital", root) {
+        Err(e) if e.errno == EEXIST && remove_dead_scheme("/scheme/orbital") => {
+            eprintln!("iskra-orbital: removed the name a stopped iskra-orbital left behind");
+            register_scheme_inner(&mut socket, "orbital", root)?;
+        }
+        other => other?,
+    }
     eprintln!("iskra-orbital: serving /scheme/orbital, screen {:?}", bridge.screen);
 
     user_data! {

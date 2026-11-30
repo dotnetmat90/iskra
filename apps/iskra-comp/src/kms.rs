@@ -2,7 +2,7 @@
 //! DRM interface (virtio-gpud, vesad, ...), which has no page flips or vblank: one dumb buffer
 //! plus DIRTYFB, set up the way Orbital's compositor/display.rs does it.
 
-use std::{io, process::Command};
+use std::{io, os::fd::AsRawFd, process::Command};
 
 use drm::buffer::{Buffer as _, DrmFourcc};
 use drm::control::{connector::State, framebuffer, ClipRect, Device as _};
@@ -22,8 +22,10 @@ pub struct KmsScreen {
 }
 
 impl KmsScreen {
-    /// `vt` is the virtual terminal to switch to (Orbital's is 3).
-    pub fn open(vt: &str) -> io::Result<Self> {
+    /// Takes a new virtual terminal and switches to it. `fallback_vt` is only used if inputd does
+    /// not say which one it is: numbers are given out in order and never used again, so after a
+    /// restart (or if services start in another order) it is not the same one.
+    pub fn open(fallback_vt: &str) -> io::Result<Self> {
         let input = ConsumerHandle::new_vt()?;
         let drm = DrmHandle::from_file(input.open_display()?)?;
         let resources = drm.resource_handles()?;
@@ -50,13 +52,25 @@ impl KmsScreen {
         let fb = drm.add_framebuffer(buffer.buffer(), 32, 32)?;
         drm.set_crtc(crtc, Some(fb), (0, 0), &[connector], Some(mode))?;
 
-        let status = Command::new("inputd").arg("-A").arg(vt).status()?;
+        let vt = own_vt(&input).unwrap_or_else(|| {
+            eprintln!("iskra-comp: inputd did not give this VT's number, using {fallback_vt}");
+            fallback_vt.to_string()
+        });
+        let status = Command::new("inputd").arg("-A").arg(&vt).status()?;
         if !status.success() {
             eprintln!("iskra-comp: inputd -A {vt}: {status}");
         }
-        eprintln!("iskra-comp: display ready, shadow buffer: {}", buffer.has_shadow_buf());
+        eprintln!("iskra-comp: display ready on VT {vt}, shadow buffer: {}", buffer.has_shadow_buf());
         Ok(Self { input, drm, fb, buffer, size: (w.into(), h.into()), pointer: None })
     }
+}
+
+/// The number of the virtual terminal behind `input`: its path is "<display>/<number>".
+fn own_vt(input: &ConsumerHandle) -> Option<String> {
+    let mut buf = [0u8; 256];
+    let len = libredox::call::fpath(input.event_handle().as_raw_fd() as usize, &mut buf).ok()?;
+    let vt = std::str::from_utf8(buf.get(..len)?).ok()?.rsplit('/').next()?;
+    vt.parse::<u32>().ok().map(|n| n.to_string())
 }
 
 impl Screen for KmsScreen {

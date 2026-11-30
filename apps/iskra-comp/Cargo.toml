@@ -21,6 +21,7 @@ path = "src/orbital_bridge.rs"
 
 [dependencies]
 bitflags = "2.2.1"
+libredox = "0.1.25"
 memmap2 = "0.9"
 redox-scheme = "0.11.4"
 redox_event = "0.4.8"
