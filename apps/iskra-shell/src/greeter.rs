@@ -330,6 +330,11 @@ fn greet(cmd: &[String], boot: bool) -> Option<Command> {
     for ev in queue {
         match ev.ok()?.user_data {
             Ev::Tick => {
+                // If the display server was restarted, this window is gone but nothing says so
+                // (no event comes): notice it here and open a new one.
+                if let Err(e) = libredox::call::fpath(g.win.as_raw_fd() as usize, &mut [0; 256]) {
+                    return failed("its window is gone", &e);
+                }
                 let shaking = g.shake.map_or(false, |t| t.elapsed().as_secs_f32() < 0.5);
                 if now().min != last_min || shaking {
                     last_min = now().min;
