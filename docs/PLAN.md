@@ -44,7 +44,7 @@ VT-x with several vCPUs, virtio-net (NAT), virtio-blk, virtio-rng; Chromium in a
 
 | Area | Today | Needed |
 |---|---|---|
-| Driver VM | A kernel build (`apps/iskra-vmm/linux/drivers/`). No image, firmware, service or Iskra-side link yet | P5 |
+| Driver VM | Starts at boot on Iskra's hypervisor and repairs itself (DRIVER-VM.md). **No real device, and no link to Iskra, yet** | P5 |
 | Network | Drivers: e1000, ixgbe, rtl8139, rtl8168, virtio. No Wi-Fi, no USB Ethernet | 6.1 |
 | Touchpad | Only PS/2 and USB HID drivers; no I2C HID | 6.2 |
 | iGPU | Firmware framebuffer through `vesad`: no vblank, acceleration or brightness | 6.3 |
@@ -435,11 +435,11 @@ compared with the same tests on its Linux baseline:
 | R-02 | Lost events: relibc's epoll is edge-only. `system/polling` rechecks every 50 ms | Reproduce in a small test; add level triggering in relibc or the kernel | Test passes 10 million wake-ups and the recheck is removed |
 | R-03 | `write()` to `/scheme/shm` appears to shrink the object | Unit test for `ipcd`, then fix `grow_to` | Test passes |
 | R-04 | Ctrl+C does not stop a running command | Trace the byte from orbterm through `ptyd` to the process group | `sleep`, `cargo` and a pipeline all stop |
-| R-05 | Chromium's page stays blank (about 2 of 4 starts on the new desktop and 3 of 4 on the old one, network on; some judged by screenshot size); now only restarted | Read the guest's logs from a blank run; try network off, one vCPU, and a traced NAT | 200 starts without one, with the watchdog off |
+| R-05 | Chromium's page stays blank (about 2 of 4 starts on the new desktop and 3 of 4 on the old one, network on; some judged by screenshot size); now only restarted | After the R-13 fix, 1 of 1 starts with the network on painted (22 s): too few to say more. On a blank run, sample the VMM's threads for the R-13 deadlock, and check the NAT writer, which drops the rest of its data if a write returns 0. Read the guest's logs; try network off, one vCPU, and a traced NAT | 200 starts without one, with the watchdog off |
 | R-06 | 12 s before Linux's first line | Trace exits by reason and page faults during that time | Explained, and under 1 s |
-| R-07 | Background Chromium was deployed untested (VM 9100) | Not safe as it is (see R-12 and R-13): off by default until both are closed. Then automate: prewarm, open, close, reopen, blank, restart, login before ready | In the nightly tests; idle CPU and RAM recorded |
-| R-12 | **VM 9100's desktop was replaced by the text login**; the greeter fails again and again | Check whether `iskra-comp` and `iskra-orbital` are alive and which screen is active; add a reason to the greeter's message; save service logs; reproduce on a scratch VM, with and without background Chromium | Cause known; PD's recovery and 8 h idle tests pass |
-| R-13 | About four cores busy with Chromium hidden; `iskra-vmm-linux` has dozens of threads, many of them running for minutes | Name the threads; count NAT connections and threads; sample where they run. **First suspect, not confirmed:** the NAT's threads for each connection not ending or not blocking (`net.rs`). Replace them with one event loop and a fixed limit | Under 25% of one core when hidden; threads stay within a fixed limit over 8 h |
+| R-07 | Background Chromium was deployed untested (VM 9100) | Not safe as it is (see R-12 and R-13): off by default since 2026-11-30 (`/etc/iskra/prewarm` turns it on) until both are closed. Then automate: prewarm, open, close, reopen, blank, restart, login before ready | In the nightly tests; idle CPU and RAM recorded |
+| R-12 | **VM 9100's desktop was replaced by the text login**; the greeter failed again and again | Why the compositor stopped there is **not proven**: its logs are gone. 1a07c61 fixes a crash seen elsewhere that ends in the same screen (a clock stepping back). Killing the compositor gives that screen too, and three bugs then kept the desktop away. Fixed: nothing restarted it; it always switched to VT 3, but a restart gets a new number; and Redox kept the dead `/scheme/orbital` name. The greeter also opens a new window now. If it happens again, read `/var/log/iskra/desktop.log` | Recovery passed once each for the compositor and `iskra-orbital`, in a scratch VM. PD's 50 runs and 8 h idle test pass |
+| R-13 | About four cores busy with Chromium hidden | **Cause found on the live VM:** a deadlock in relibc, not the NAT. `fdcntl` took the file table's two locks in the opposite order to `dup` and others, and every later `close()` in the process spun without yielding (23 threads). Fixed by `system/relibc/filetable-lock-order.patch`; the order was checked in the built `iskra-vmm-linux`. The locks still spin without yielding | Stress test of `fdcntl` against `dup`, and the 8 h idle test with Chromium hidden, pass |
 | R-08 | Passthrough data does not arrive (QEMU 8.2); hang on QEMU 11 | Run `dma-remap=on`; check the guest console target; log IOMMU events, which are never read today | Text arrives 100 of 100 times on both versions |
 | R-09 | After the shell stops, Alt+Tab may reach the old session behind the login screen | Tie windows to a session; a trusted lock layer takes all input; end the session with the shell | Security test cannot reach them |
 | R-10 | Privilege: the NAT and device emulation run as root; `iskra-vmmd`'s socket is open to every user; Chromium runs as root in its VM with `--no-sandbox` | Split the VMM (D6), per-user VM ownership, Chromium as a normal user with its sandbox on | Reviewed, and parsers fuzzed |
@@ -524,16 +524,12 @@ touch different components.
 more Rust apps, gaming, ARM64.
 
 ### PD: desktop ready (first)
-**The desktop is not ready [fact].** On 2026-11-30, about 20 minutes after it started, VM 9100
-showed the text login and used about four CPU cores, with nobody on the console. It had shown the
-login screen after it started. `iskra-greeter` kept logging "greeter failed; retrying", and
-`iskra-vmm-linux` had dozens of threads, many of them busy (R-12, R-13). Checking stopped there, so
-**neither cause is known**.
+**The desktop is not ready [fact].** On 2026-11-30 VM 9100 lost its desktop and kept four cores busy.
+The CPU load (R-13) was a relibc deadlock, now fixed. Why the desktop stopped is not proven, but
+what kept it from coming back is fixed (R-12). Neither has passed a long test yet.
 
 **"Ready" means all of this, on the same image:**
-- [ ] R-12 and R-13 are fixed with a known cause. Until then, the demo image does not start
-      Chromium in the background (`/etc/iskra/no-prewarm`). That avoids the suspected load but is
-      not a fix, and nobody has shown yet that it brings the desktop back.
+- [ ] R-12 and R-13 are closed (7.2). Until then, Chromium does not start in the background.
 - [ ] **It recovers by itself.** If the compositor, `iskra-orbital`, the greeter or the shell stops, it
       comes back within 5 s, with back-off and a saved log. After repeated failures it shows a
       recovery screen, not an endless retry. A failed session cannot be reached from the login screen
@@ -741,19 +737,24 @@ cards, so the report is still needed.
 
 ## 11. First ten tasks, in order
 
-1. R-12 and R-13: save per-service logs, name the threads, find both causes and fix them. Keep
-   background Chromium off until then. **At the same time**, when the laptop is available: backup with
-   a restore test, section 10's report, and the Linux passthrough tests (P0 items 1-3).
-2. The automatic desktop test, and the deploy rule with automatic rollback (PD, 7.4 item 1).
-3. Keep build files between builds (7.4 item 2).
-4. Desktop recovery, CPU limits for VMs, log out and lock (R-09).
-5. The top bar (4.4). Then the rest of PD, and make this desktop the default build.
-6. R-05: the cause of Chromium's blank page. Then R-10: its sandbox on, and no root VM devices.
-7. App isolation basics (4.3 items 5, 1 and 2) and R-01.
-8. The dev VM with standard Podman or Docker (P4).
-9. AI version 1 (4.5): the developer preview is then complete.
-10. Passthrough: compare 6426c3f with main (R-08), then boot the driver kernel in Iskra's VM with
-    one emulated device, then MSI/MSI-X.
+**Order set by the owner on 2026-11-30: the driver VM, then a usable desktop, then Linux apps.**
+
+1. **Driver VM.** Done: it is small, starts at boot and repairs itself; so do the desktop and `iskra-vmmd`
+   (DRIVER-VM.md); R-13 fixed, and what kept the desktop from coming back (R-12). Next: R-08 and DMA
+   blocking on emulated AMD hardware, MSI/MSI-X, and one emulated network card with a link to Iskra. **At
+   the same time, with the laptop:** backup with a restore test, section 10's report and the Linux
+   passthrough tests (P0 items 1-3). They decide which real devices can work.
+2. **Usable desktop (PD).** First the automatic desktop test and deploy rollback (7.4 item 1), with
+   today's kill and freeze tests in it, and keeping build files (7.4 item 2). Then R-05, CPU limits
+   for VMs, log out and lock (R-09), the top bar (4.4) and the rest of PD. Then make this desktop the
+   default build.
+3. App isolation basics (4.3 items 5, 1 and 2), R-01, and R-10 (no root VM devices; Chromium's
+   sandbox on).
+4. **Linux apps without lag (VS Code and other Electron apps).** Measure first. The known limit is
+   5.3's: every frame is copied whole, 25 times a second, and drawn in software. Try virtio-gpu 2D with
+   damage and shared buffers, then one window per app. Set a latency target before starting.
+   The dev VM (P4) uses the same path.
+5. AI version 1 (4.5): the developer preview is then complete.
 
 ## 12. Sources for the [reported] items
 
