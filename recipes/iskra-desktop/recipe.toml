@@ -1,0 +1,25 @@
+# iskra-desktop: Iskra's shell on Wayland (docs/DESKTOP-WAYLAND.md): panel and launcher, in iced.
+# [source] is not the shell but the softbuffer fork iced draws with, at the commit in iced's
+# Cargo.lock, patched to keep transparency (crate/Cargo.toml uses it by path).
+[source]
+git = "https://github.com/jackpot51/softbuffer.git"
+rev = "204aaffafc63cdc71232dcff3b30bd4891391595"
+patches = ["../softbuffer/argb.patch"]
+
+[package]
+description = "Iskra desktop shell (Wayland)"
+# libwayland is loaded at run time (dlopen), so the cookbook cannot find it by itself.
+dependencies = ["font-inter", "libwayland"]
+
+[build]
+template = "custom"
+dependencies = ["libwayland", "libxkbcommon"]
+script = """
+DYNAMIC_INIT
+# cargo build, not install: install ignores Cargo.lock, and iced only compiles with the
+# cosmic-text commit locked there.
+"${COOKBOOK_CARGO}" build --release --manifest-path "${COOKBOOK_RECIPE}/crate/Cargo.toml" \
+    --target-dir "${COOKBOOK_BUILD}/target"
+mkdir -p "${COOKBOOK_STAGE}/usr/bin"
+cp "${COOKBOOK_BUILD}/target/${TARGET}/release/iskra-desktop" "${COOKBOOK_STAGE}/usr/bin/"
+"""

@@ -1,0 +1,36 @@
+[package]
+name = "iskra-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra's desktop shell on Wayland: panel and launcher (iced, layer-shell)"
+license = "MIT"
+
+[[bin]]
+name = "iskra-desktop"
+path = "src/main.rs"
+
+[dependencies]
+# The revision of Redox's iced-wayland recipe.
+iced = { git = "https://github.com/jackpot51/iced.git", rev = "0de29bb83b4c853460ed7cdb724a130810365097", default-features = false, features = ["wayland", "winit", "tokio", "tiny-skia", "advanced", "svg"] }
+
+# iced's own patches (they only apply from the top crate).
+[patch.crates-io]
+# Recovers lost events on Redox (system/polling: 3.11.0 with a change in src/epoll.rs).
+polling = { path = "../../polling" }
+rustix = { git = "https://github.com/bytecodealliance/rustix" }
+wayland-backend = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-client = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-cursor = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-egl = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-protocols = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-protocols-misc = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-protocols-wlr = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-server = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+wayland-sys = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
+
+# softbuffer with transparency (system/softbuffer/argb.patch): the recipe's [source].
+[patch."https://github.com/jackpot51/softbuffer.git"]
+softbuffer = { path = "../source" }
+
+[profile.release]
+opt-level = 3

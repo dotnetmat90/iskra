@@ -1,0 +1,23 @@
+# The Wayland desktop (docs/DESKTOP-WAYLAND.md) on top of iskra-hv-lite: Iskra's compositor and
+# iced shell instead of Orbital, with the hypervisor and Chromium. Orbital apps run through
+# iskra-orbital. Orbital itself stays installed, as the way back: init's 20_orbital chooses.
+#   ISKRA_FROM_SOURCE=1 ISKRA_CONFIG=iskra-desktop ./iskra build
+# Iskra is an independent fork and is not affiliated with or endorsed by the Redox OS nonprofit.
+
+include = ["iskra-hv-lite.toml"]
+
+[general]
+filesystem_size = 1536
+
+[packages]
+iskra-comp = "source"
+iskra-desktop = "source"
+
+# Root: the compositor (display, input) and iskra-orbital (/scheme/orbital). The greeter starts
+# the shell, and so every app, as the user who logs in.
+[[files]]
+path = "/usr/lib/init.d/20_orbital"
+data = """
+requires_weak 10_net.target 20_audiod.service
+nowait VT=3 XDG_RUNTIME_DIR=/tmp/iskra-run iskra-comp --kms --uid 1000 iskra-orbital -- iskra-greeter iskra-desktop
+"""

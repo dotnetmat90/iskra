@@ -1,0 +1,639 @@
+//! iskra-desktop: the Wayland desktop shell. One iced daemon with a layer surface per part: the
+//! floating panel, and the launcher and quick settings while they are open. iskra-comp frosts
+//! what is behind them (by their "iskra-" namespace), so here the glass is only a translucent
+//! tint. Windows are listed and controlled through iskra-comp's control socket (its control.rs).
+
+mod icons;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::Duration;
+
+use iced::event::{self, wayland::LayerEvent, PlatformSpecific};
+use iced::platform_specific::runtime::wayland::layer_surface::{IcedMargin, SctkLayerSurfaceSettings};
+use iced::platform_specific::shell::commands::layer_surface::{
+    destroy_layer_surface, get_layer_surface, Anchor, KeyboardInteractivity, Layer,
+};
+use iced::widget::{
+    button, column, container, horizontal_space, mouse_area, row, scrollable, slider, svg, text, text_input,
+    vertical_space, Column, Row,
+};
+use iced::window::Id;
+use iced::{alignment, border, keyboard, Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
+
+const PANEL_H: u32 = 52;
+const GAP: i32 = 8;
+const ACCENT: Color = Color::from_rgb(0.239, 0.682, 0.914); // #3daee9
+const VOLUME: &str = "/scheme/audio/volume";
+const COLUMNS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Window {
+    id: u64,
+    active: bool,
+    minimized: bool,
+    app: String,
+    title: String,
+}
+
+#[derive(Debug, Clone)]
+struct AppEntry {
+    name: String,
+    exec: String,
+    icon: svg::Handle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Popup {
+    Launcher,
+    Settings,
+}
+
+struct App {
+    panel: Id,
+    popup: Option<(Popup, Id)>,
+    search: text_input::Id,
+    query: String,
+    time: String,
+    date: String,
+    volume: Option<u8>,
+    apps: Vec<AppEntry>,
+    windows: Vec<Window>,
+    control: Control,
+    super_taps: Option<u32>,
+    /// Commands for the process that starts apps (see `start_apps`).
+    launcher_in: ChildStdin,
+    icons: Icons,
+}
+
+struct Icons {
+    spark: svg::Handle,
+    volume: svg::Handle,
+    network: svg::Handle,
+    power: svg::Handle,
+    restart: svg::Handle,
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Tick,
+    Changed(Option<u32>, Vec<Window>),
+    Toggle(Popup),
+    Focused(Id),
+    Unfocused(Id),
+    ClosePopup,
+    Query(String),
+    Launch(String),
+    LaunchFirst,
+    Task(u64),
+    CloseWindow(u64),
+    Volume(u8),
+}
+
+fn white(a: f32) -> Color {
+    Color::from_rgba(1.0, 1.0, 1.0, a)
+}
+
+/// The tint and hairline border of a glass surface. The radii match iskra-comp's output.rs.
+fn glass(radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.12, 0.55))),
+        border: Border { color: white(0.16), width: 1.0, radius: border::radius(radius) },
+        text_color: Some(white(0.95)),
+        ..Default::default()
+    }
+}
+
+/// A flat button that lights up under the pointer; `lit` keeps a light background.
+fn flat(lit: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let a = match status {
+            button::Status::Hovered => 0.14,
+            button::Status::Pressed => 0.22,
+            _ if lit => 0.1,
+            _ => 0.0,
+        };
+        button::Style {
+            background: Some(Background::Color(white(a))),
+            text_color: white(0.95),
+            border: Border { radius: border::radius(9.0), ..Default::default() },
+            ..Default::default()
+        }
+    }
+}
+
+fn icon<'a>(handle: &svg::Handle, size: f32) -> Element<'a, Message> {
+    svg(handle.clone()).width(size).height(size).into()
+}
+
+/// Launchable apps: orbutils' /usr/share/ui/apps and .desktop files (as in the Orbital shell).
+fn apps() -> Vec<AppEntry> {
+    let mut out: Vec<AppEntry> = Vec::new();
+    for dir in ["/usr/share/ui/apps", "/usr/share/applications"] {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(s) = std::fs::read_to_string(entry.path()) else { continue };
+            let (mut name, mut exec, mut hidden) = (None, None, false);
+            for line in s.lines() {
+                match line.split_once('=') {
+                    Some(("name" | "Name", v)) if name.is_none() => name = Some(v.to_string()),
+                    Some(("binary", v)) => exec = Some(v.to_string()),
+                    Some(("Exec", v)) if exec.is_none() => {
+                        let words: Vec<_> = v.split_whitespace().filter(|w| !w.starts_with('%')).collect();
+                        exec = Some(words.join(" "));
+                    }
+                    Some(("NoDisplay", "true")) => hidden = true,
+                    _ => {}
+                }
+                if line.starts_with('[') && line != "[Desktop Entry]" {
+                    break; // the actions' own sections
+                }
+            }
+            if let (Some(name), Some(exec), false) = (name, exec, hidden) {
+                if !out.iter().any(|a| a.name == name) {
+                    let icon = svg::Handle::from_memory(icons::for_app(&name));
+                    out.push(AppEntry { name, exec, icon });
+                }
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
+}
+
+/// Local time and date from the fixed UTC offset the Orbital shell uses ("+01:00").
+fn clock() -> (String, String) {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let offset = std::fs::read_to_string(format!("{home}/.config/iskra/utc-offset"))
+        .or_else(|_| std::fs::read_to_string("/etc/iskra/utc-offset"))
+        .unwrap_or_default();
+    let offset = offset.trim();
+    let minutes = offset.get(1..).and_then(|o| o.split_once(':')).and_then(|(h, m)| {
+        Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?)
+    });
+    let sign = if offset.starts_with('-') { -1 } else { 1 };
+    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let t = utc + sign * minutes.unwrap_or(0) * 60;
+    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let _year = yoe + era * 400;
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    (
+        format!("{:02}:{:02}", secs / 3600, secs / 60 % 60),
+        format!("{} {day} {}", DAYS[days.rem_euclid(7) as usize], MONTHS[month as usize - 1]),
+    )
+}
+
+fn volume() -> Option<u8> {
+    std::fs::read_to_string(VOLUME).ok()?.trim().parse().ok()
+}
+
+/// Connection to iskra-comp's control socket, made again when it fails.
+#[derive(Default)]
+struct Control(Option<BufReader<UnixStream>>);
+
+impl Control {
+    /// Sends one request and returns its reply's lines.
+    fn request(&mut self, line: &str) -> Option<Vec<String>> {
+        if self.0.is_none() {
+            let path = std::env::var("ISKRA_COMP_SOCKET").ok()?;
+            self.0 = UnixStream::connect(path).ok().map(BufReader::new);
+        }
+        let conn = self.0.as_mut()?;
+        let mut talk = || -> std::io::Result<Vec<String>> {
+            conn.get_mut().write_all(format!("{line}\n").as_bytes())?;
+            let mut out = Vec::new();
+            loop {
+                let mut l = String::new();
+                if conn.read_line(&mut l)? == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                match l.trim_end_matches('\n') {
+                    "" => return Ok(out),
+                    l => out.push(l.to_string()),
+                }
+            }
+        };
+        match talk() {
+            Ok(reply) => Some(reply),
+            Err(err) => {
+                eprintln!("iskra-desktop: compositor: {err}");
+                self.0 = None;
+                None
+            }
+        }
+    }
+}
+
+/// Watches the compositor's window list on its own thread, and wakes the shell only when it
+/// changes. (Timers in iced are late on Redox while nothing is drawn.)
+fn watch() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(8, |mut out| async move {
+        std::thread::spawn(move || {
+            let mut control = Control::default();
+            let mut last = Vec::new();
+            loop {
+                std::thread::sleep(Duration::from_millis(60));
+                let Some(reply) = control.request("list") else { continue };
+                if reply == last {
+                    continue;
+                }
+                let mut taps = None;
+                let mut windows = Vec::new();
+                for line in &reply {
+                    if let Some(n) = line.strip_prefix("super ") {
+                        taps = n.parse().ok();
+                        continue;
+                    }
+                    let mut f = line.splitn(5, '\t');
+                    let mut next = || f.next().unwrap_or("").to_string();
+                    let (id, active, minimized) = (next(), next(), next());
+                    if let Ok(id) = id.parse() {
+                        let (active, minimized) = (active == "1", minimized == "1");
+                        windows.push(Window { id, active, minimized, app: next(), title: next() });
+                    }
+                }
+                match out.try_send(Message::Changed(taps, windows)) {
+                    Ok(()) => last = reply,
+                    Err(err) if err.is_disconnected() => return,
+                    Err(_) => {} // full: sent again next time
+                }
+            }
+        });
+        std::future::pending::<()>().await;
+    })
+}
+
+impl App {
+    fn new(launcher_in: ChildStdin) -> (Self, Task<Message>) {
+        let panel = Id::unique();
+        let (time, date) = clock();
+        let load = |bytes: Vec<u8>| svg::Handle::from_memory(bytes);
+        let app = App {
+            panel,
+            popup: None,
+            search: text_input::Id::unique(),
+            query: String::new(),
+            time,
+            date,
+            volume: volume(),
+            apps: apps(),
+            windows: Vec::new(),
+            control: Control::default(),
+            super_taps: None,
+            launcher_in,
+            icons: Icons {
+                spark: load(icons::spark()),
+                volume: load(icons::volume()),
+                network: load(icons::network()),
+                power: load(icons::power()),
+                restart: load(icons::restart()),
+            },
+        };
+        let open = get_layer_surface(SctkLayerSurfaceSettings {
+            id: panel,
+            layer: Layer::Top,
+            namespace: "iskra-panel".into(),
+            anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            margin: IcedMargin { top: 0, right: GAP, bottom: GAP, left: GAP },
+            size: Some((None, Some(PANEL_H))),
+            exclusive_zone: PANEL_H as i32,
+            ..Default::default()
+        });
+        (app, open)
+    }
+
+    /// The compositor's state changed (sent by `watch`).
+    fn changed(&mut self, taps: Option<u32>, windows: Vec<Window>) -> Task<Message> {
+        self.windows = windows;
+        let tapped = self.super_taps.is_some() && taps != self.super_taps;
+        self.super_taps = taps;
+        if tapped { self.toggle(Popup::Launcher) } else { Task::none() }
+    }
+
+    fn close_popup(&mut self) -> Task<Message> {
+        self.query.clear();
+        self.popup.take().map_or_else(Task::none, |(_, id)| destroy_layer_surface(id))
+    }
+
+    fn toggle(&mut self, popup: Popup) -> Task<Message> {
+        let was = self.popup.map(|(p, _)| p);
+        let close = self.close_popup();
+        if was == Some(popup) {
+            return close;
+        }
+        let id = Id::unique();
+        self.popup = Some((popup, id));
+        let (namespace, side, size) = match popup {
+            Popup::Launcher => {
+                self.apps = apps();
+                ("iskra-launcher", Anchor::LEFT, (600, 560))
+            }
+            Popup::Settings => {
+                self.volume = volume();
+                ("iskra-settings", Anchor::RIGHT, (360, 250))
+            }
+        };
+        close.chain(get_layer_surface(SctkLayerSurfaceSettings {
+            id,
+            layer: Layer::Top,
+            namespace: namespace.into(),
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            anchor: Anchor::BOTTOM | side,
+            margin: IcedMargin { top: 0, right: GAP, bottom: GAP, left: GAP },
+            size: Some((Some(size.0), Some(size.1))),
+            ..Default::default()
+        }))
+    }
+
+    fn launch(&mut self, exec: &str) -> Task<Message> {
+        if let Err(err) = writeln!(self.launcher_in, "{exec}") {
+            eprintln!("iskra-desktop: cannot start {exec}: {err}");
+        }
+        self.close_popup()
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tick => (self.time, self.date) = clock(),
+            Message::Changed(taps, windows) => return self.changed(taps, windows),
+            Message::Toggle(popup) => return self.toggle(popup),
+            // Only now can the new surface's search field take the focus.
+            Message::Focused(id) if self.popup == Some((Popup::Launcher, id)) => {
+                return text_input::focus(self.search.clone());
+            }
+            // A click elsewhere closes the popup.
+            Message::Unfocused(id) if self.popup.is_some_and(|(_, p)| p == id) => return self.close_popup(),
+            Message::Focused(_) | Message::Unfocused(_) => {}
+            Message::ClosePopup => return self.close_popup(),
+            Message::Query(q) => self.query = q,
+            Message::Launch(exec) => return self.launch(&exec),
+            Message::LaunchFirst => {
+                let first = self.found().next().map(|a| a.exec.clone());
+                if let Some(exec) = first {
+                    return self.launch(&exec);
+                }
+            }
+            Message::Task(id) => {
+                let active = self.windows.iter().any(|w| w.id == id && w.active);
+                let action = if active { "minimize" } else { "activate" };
+                self.control.request(&format!("{action} {id}"));
+            }
+            Message::CloseWindow(id) => {
+                self.control.request(&format!("close {id}"));
+            }
+            Message::Volume(v) => {
+                self.volume = Some(v);
+                let _ = std::fs::write(VOLUME, v.to_string());
+            }
+        }
+        Task::none()
+    }
+
+    fn found(&self) -> impl Iterator<Item = &AppEntry> {
+        let q = self.query.to_lowercase();
+        self.apps.iter().filter(move |a| a.name.to_lowercase().contains(&q))
+    }
+
+    fn view(&self, id: Id) -> Element<'_, Message> {
+        match self.popup {
+            Some((Popup::Launcher, p)) if p == id => self.launcher(),
+            Some((Popup::Settings, p)) if p == id => self.settings(),
+            _ if id == self.panel => self.panel(),
+            _ => horizontal_space().into(),
+        }
+    }
+
+    fn panel(&self) -> Element<'_, Message> {
+        let open = |p| self.popup.is_some_and(|(q, _)| q == p);
+        let start = button(icon(&self.icons.spark, 26.0))
+            .padding(7)
+            .style(flat(open(Popup::Launcher)))
+            .on_press(Message::Toggle(Popup::Launcher));
+
+        let tasks = Row::with_children(self.windows.iter().map(|w| {
+            let name = if w.app.is_empty() { &w.title } else { &w.app };
+            let known = self.apps.iter().find(|a| {
+                let (a, n) = (a.name.to_lowercase(), name.to_lowercase());
+                !n.is_empty() && (n.contains(&a) || a.contains(&n))
+            });
+            let handle = known.map_or_else(|| svg::Handle::from_memory(icons::for_app(&w.title)), |a| a.icon.clone());
+            let dim = if w.minimized { 0.55 } else { 0.95 };
+            let mut title: String = w.title.chars().take(20).collect();
+            if title.len() < w.title.len() {
+                title.push('…');
+            }
+            let label = row![icon(&handle, 26.0), text(title).size(13).color(white(dim))]
+                .spacing(8)
+                .align_y(alignment::Vertical::Center);
+            let task = button(label).padding([5, 10]).style(flat(w.active)).on_press(Message::Task(w.id));
+            // Plasma's line: accent under the active window, grey under the others.
+            let line = if w.active { ACCENT } else { white(0.3) };
+            let line = container(horizontal_space()).width(if w.active { 40 } else { 16 }).height(3).style(
+                move |_: &Theme| container::Style {
+                    background: Some(Background::Color(line)),
+                    border: Border { radius: border::radius(1.5), ..Default::default() },
+                    ..Default::default()
+                },
+            );
+            let item = column![task, line].spacing(2).align_x(alignment::Horizontal::Center);
+            mouse_area(item).on_middle_press(Message::CloseWindow(w.id)).into()
+        }))
+        .spacing(4);
+
+        let tray = button(row![icon(&self.icons.network, 19.0), icon(&self.icons.volume, 19.0)].spacing(12))
+            .padding([9, 12])
+            .style(flat(open(Popup::Settings)))
+            .on_press(Message::Toggle(Popup::Settings));
+        let time = column![text(&self.time).size(15), text(&self.date).size(11).color(white(0.75))]
+            .align_x(alignment::Horizontal::Center);
+
+        let bar = row![start, tasks, horizontal_space(), tray, time]
+            .spacing(8)
+            .align_y(alignment::Vertical::Center)
+            .padding([0, 12]);
+        container(bar)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center)
+            .style(glass(14.0))
+            .into()
+    }
+
+    fn power(&self) -> Row<'_, Message> {
+        let item = |handle, label, cmd: &str| {
+            button(row![icon(handle, 17.0), text(label).size(13)].spacing(8).align_y(alignment::Vertical::Center))
+                .padding([8, 12])
+                .style(flat(false))
+                .on_press(Message::Launch(cmd.to_string()))
+        };
+        row![
+            item(&self.icons.restart, "Restart", "shutdown -r"),
+            item(&self.icons.power, "Shut down", "shutdown")
+        ]
+        .spacing(4)
+    }
+
+    fn launcher(&self) -> Element<'_, Message> {
+        let search = text_input("Search applications", &self.query)
+            .id(self.search.clone())
+            .on_input(Message::Query)
+            .on_submit(Message::LaunchFirst)
+            .size(15)
+            .padding(11)
+            .style(|theme, status| {
+                let focused = matches!(status, text_input::Status::Focused);
+                let mut style = text_input::default(theme, status);
+                style.background = Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.28));
+                style.border = Border {
+                    color: if focused { ACCENT } else { white(0.14) },
+                    width: 1.0,
+                    radius: border::radius(9.0),
+                };
+                style
+            });
+
+        let found: Vec<_> = self.found().collect();
+        let mut grid = Column::new().spacing(6);
+        for (r, apps) in found.chunks(COLUMNS).enumerate() {
+            let mut line = Row::new().spacing(6);
+            for (c, a) in apps.iter().enumerate() {
+                let tile = column![icon(&a.icon, 52.0), text(&a.name).size(13)]
+                    .spacing(8)
+                    .width(Length::Fill)
+                    .align_x(alignment::Horizontal::Center);
+                // Enter starts the first result of a search.
+                let first = r == 0 && c == 0 && !self.query.is_empty();
+                line = line.push(
+                    button(tile)
+                        .width(Length::FillPortion(1))
+                        .padding(12)
+                        .style(flat(first))
+                        .on_press(Message::Launch(a.exec.clone())),
+                );
+            }
+            for _ in apps.len()..COLUMNS {
+                line = line.push(horizontal_space().width(Length::FillPortion(1)));
+            }
+            grid = grid.push(line);
+        }
+        let heading = match (self.query.is_empty(), found.is_empty()) {
+            (true, _) => "All applications",
+            (false, false) => "Results",
+            (false, true) => "No applications found",
+        };
+        let footer = row![text("Iskra").size(13).color(white(0.7)), horizontal_space(), self.power()]
+            .align_y(alignment::Vertical::Center);
+        let body = column![
+            search,
+            text(heading).size(13).color(white(0.7)),
+            scrollable(grid).height(Length::Fill),
+            footer
+        ]
+        .spacing(14);
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+    }
+
+    fn settings(&self) -> Element<'_, Message> {
+        let sound: Element<'_, Message> = match self.volume {
+            Some(v) => row![
+                icon(&self.icons.volume, 20.0),
+                slider(0..=100, v, Message::Volume),
+                text(format!("{v}%")).size(13).width(40)
+            ]
+            .spacing(12)
+            .align_y(alignment::Vertical::Center)
+            .into(),
+            None => row![icon(&self.icons.volume, 20.0), text("No sound device").size(13).color(white(0.7))]
+                .spacing(12)
+                .align_y(alignment::Vertical::Center)
+                .into(),
+        };
+        let body = column![
+            text(&self.time).size(34),
+            text(&self.date).size(14).color(white(0.75)),
+            vertical_space().height(8),
+            sound,
+            vertical_space(),
+            self.power()
+        ]
+        .spacing(6);
+        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+    }
+}
+
+fn listen(event: Event, _: event::Status, id: Id) -> Option<Message> {
+    match event {
+        Event::PlatformSpecific(PlatformSpecific::Wayland(event::wayland::Event::Layer(e, _, id))) => match e {
+            LayerEvent::Focused => Some(Message::Focused(id)),
+            LayerEvent::Unfocused => Some(Message::Unfocused(id)),
+            LayerEvent::Done => None,
+        },
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) => {
+            let _ = id;
+            Some(Message::ClosePopup)
+        }
+        _ => None,
+    }
+}
+
+/// The process that starts apps: one command per line on stdin, until the shell exits. It has a
+/// single thread and never blocks on a child, so the shell never forks while iced's threads run.
+fn start_apps() {
+    let mut running: Vec<Child> = Vec::new();
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        // Reap the ones that have exited.
+        running.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        let mut words = line.split_whitespace();
+        let Some(cmd) = words.next() else { continue };
+        match Command::new(cmd).args(words).stdin(Stdio::null()).spawn() {
+            Ok(child) => running.push(child),
+            Err(err) => eprintln!("iskra-desktop: cannot start {cmd}: {err}"),
+        }
+    }
+}
+
+pub fn main() -> iced::Result {
+    if std::env::args().nth(1).as_deref() == Some("--start-apps") {
+        start_apps();
+        return Ok(());
+    }
+    // Before iced starts its threads.
+    let launcher_in = Command::new("iskra-desktop")
+        .arg("--start-apps")
+        .stdin(Stdio::piped())
+        .spawn()
+        .ok()
+        .and_then(|mut child| child.stdin.take())
+        .expect("cannot start iskra-desktop --start-apps");
+
+    iced::daemon(|_: &App, _: Id| String::from("Iskra"), App::update, App::view)
+        .style(|_, _| iced::daemon::Appearance {
+            background_color: Color::TRANSPARENT,
+            text_color: white(0.95),
+            icon_color: white(0.95),
+        })
+        .theme(|_, _| Theme::Dark)
+        .default_font(Font::with_name("Inter"))
+        .subscription(|_| {
+            Subscription::batch([
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+                Subscription::run(watch),
+                event::listen_with(listen),
+            ])
+        })
+        .run_with(move || App::new(launcher_in))
+}
