@@ -233,8 +233,9 @@ DESIGN.md has the look. Each bar has one job, with nothing shown twice:
   click for calendar and notifications. Right: AI, VM status, then network, volume and battery,
   which open quick settings. Hidden in full screen. No global app menu in v1.
 - **Bottom panel (floating):** launcher, pinned and running apps. The clock and tray move up.
-- [ ] Both are layer-shell surfaces of `iskra-desktop`. First test exclusive zones on both edges
-      and popups: neither has been tested [fact].
+- [x] Both are layer-shell surfaces of `iskra-desktop`. Exclusive zones on both edges (normal and
+      maximised windows) and popups work at 1280x800 (2026-11-30).
+- [ ] Workspaces, overview, notifications, AI; the battery; hidden in full screen.
 
 ### 4.5 AI built in
 Details: AI-AND-EXTENSIONS.md. Today there is only the `ai` script; the new desktop has no AI [fact].
@@ -330,7 +331,7 @@ of them with extra register reads and writes; devices are polled by a 1 ms threa
       mode that ignores them.
 - [ ] Network: UDP (DNS, QUIC, WebRTC), ICMP and IPv6 in the NAT; offloads; later a bridged port.
       Move the NAT and all parsing into an unprivileged, namespaced process, and fuzz it.
-- [ ] Screen: virtio-gpu 2D with damage instead of copying every frame at 25 Hz, shared buffers
+- [ ] Screen: virtio-gpu 2D with damage instead of copying every frame (up to 60 a second), shared buffers
       imported by `iskra-comp`, and frame pacing.
 - [ ] virtio-snd, virtio-input, virtio-fs or 9p, vsock, balloon with free page reporting.
 
@@ -435,13 +436,13 @@ compared with the same tests on its Linux baseline:
 | R-02 | Lost events: relibc's epoll is edge-only. `system/polling` rechecks every 50 ms | Reproduce in a small test; add level triggering in relibc or the kernel | Test passes 10 million wake-ups and the recheck is removed |
 | R-03 | `write()` to `/scheme/shm` appears to shrink the object | Unit test for `ipcd`, then fix `grow_to` | Test passes |
 | R-04 | Ctrl+C does not stop a running command | Trace the byte from orbterm through `ptyd` to the process group | `sleep`, `cargo` and a pipeline all stop |
-| R-05 | Chromium's page stays blank (about 2 of 4 starts on the new desktop and 3 of 4 on the old one, network on; some judged by screenshot size); now only restarted | After the R-13 fix, 1 of 1 starts with the network on painted (22 s): too few to say more. On a blank run, sample the VMM's threads for the R-13 deadlock, and check the NAT writer, which drops the rest of its data if a write returns 0. Read the guest's logs; try network off, one vCPU, and a traced NAT | 200 starts without one, with the watchdog off |
+| R-05 | Chromium's page stays blank (about 2 of 4 starts on the new desktop and 3 of 4 on the old one, network on; some judged by screenshot size); now only restarted | Also found: Redox loses a connection that is closed before it is accepted, so requests to show Chromium's window could be lost (seen once; now kept open). After both fixes, the starts checked painted, and closing and reopening worked once: too few to say more. On a blank run, sample the VMM's threads for the R-13 deadlock, and check the NAT writer, which drops the rest of its data if a write returns 0. Read the guest's logs; try network off, one vCPU, and a traced NAT | 200 starts without one, with the watchdog off |
 | R-06 | 12 s before Linux's first line | Trace exits by reason and page faults during that time | Explained, and under 1 s |
 | R-07 | Background Chromium was deployed untested (VM 9100) | Not safe as it is (see R-12 and R-13): off by default since 2026-11-30 (`/etc/iskra/prewarm` turns it on) until both are closed. Then automate: prewarm, open, close, reopen, blank, restart, login before ready | In the nightly tests; idle CPU and RAM recorded |
 | R-12 | **VM 9100's desktop was replaced by the text login**; the greeter failed again and again | Why the compositor stopped there is **not proven**: its logs are gone. 1a07c61 fixes a crash seen elsewhere that ends in the same screen (a clock stepping back). Killing the compositor gives that screen too, and three bugs then kept the desktop away. Fixed: nothing restarted it; it always switched to VT 3, but a restart gets a new number; and Redox kept the dead `/scheme/orbital` name. The greeter also opens a new window now. If it happens again, read `/var/log/iskra/desktop.log` | Recovery passed once each for the compositor and `iskra-orbital`, in a scratch VM. PD's 50 runs and 8 h idle test pass |
 | R-13 | About four cores busy with Chromium hidden | **Cause found on the live VM:** a deadlock in relibc, not the NAT. `fdcntl` took the file table's two locks in the opposite order to `dup` and others, and every later `close()` in the process spun without yielding (23 threads). Fixed by `system/relibc/filetable-lock-order.patch`; the order was checked in the built `iskra-vmm-linux`. The locks still spin without yielding | Stress test of `fdcntl` against `dup`, and the 8 h idle test with Chromium hidden, pass |
 | R-08 | Passthrough data does not arrive (QEMU 8.2); hang on QEMU 11 | Run `dma-remap=on`; check the guest console target; log IOMMU events, which are never read today | Text arrives 100 of 100 times on both versions |
-| R-09 | After the shell stops, Alt+Tab may reach the old session behind the login screen | Tie windows to a session; a trusted lock layer takes all input; end the session with the shell | Security test cannot reach them |
+| R-09 | After the shell stopped, Alt+Tab could reach the old session behind the login screen | Fixed for logout and a shell crash: the greeter makes the compositor quit and `iskra-keep` starts a new session (one run each; Alt+Tab reached nothing). Processes that left the process group (a terminal's shell) are not killed; seen once: `ion` crashed on a guard page when its terminal closed. There is still no screen lock: it needs a trusted lock layer that takes all input | The lock exists, leftover processes end with the session, and the security test cannot reach them |
 | R-10 | Privilege: the NAT and device emulation run as root; `iskra-vmmd`'s socket is open to every user; Chromium runs as root in its VM with `--no-sandbox` | Split the VMM (D6), per-user VM ownership, Chromium as a normal user with its sandbox on | Reviewed, and parsers fuzzed |
 | R-11 | Chromium's Alpine packages are not pinned or updated | Pin a snapshot with hashes; monthly rebuild; urgent rebuild for serious Chromium fixes | Reproducible image and a release rule |
 
@@ -746,12 +747,15 @@ cards, so the report is still needed.
    passthrough tests (P0 items 1-3). They decide which real devices can work.
 2. **Usable desktop (PD).** First the automatic desktop test and deploy rollback (7.4 item 1), with
    today's kill and freeze tests in it, and keeping build files (7.4 item 2). Then R-05, CPU limits
-   for VMs, log out and lock (R-09), the top bar (4.4) and the rest of PD. Then make this desktop the
+   for VMs, the screen lock, workspaces and an overview for the top bar (4.4), and the rest of PD. **Done:**
+   the top bar (window title, clock and calendar, driver VM, network and sound), log out, and R-09's crash case. Then make this desktop the
    default build.
 3. App isolation basics (4.3 items 5, 1 and 2), R-01, and R-10 (no root VM devices; Chromium's
    sandbox on).
 4. **Linux apps without lag (VS Code and other Electron apps).** Measure first. The known limit is
-   5.3's: every frame is copied whole, 25 times a second, and drawn in software. Try virtio-gpu 2D with
+   5.3's: every frame is copied whole and drawn in software. The copy now runs up to 60 times a
+   second instead of 25: 50-51 fps while Chromium was being scrolled (one run, 1280x800), against 14-25 before. Input
+   latency is not measured, and no Electron app has been tried. Next, try virtio-gpu 2D with
    damage and shared buffers, then one window per app. Set a latency target before starting.
    The dev VM (P4) uses the same path.
 5. AI version 1 (4.5): the developer preview is then complete.

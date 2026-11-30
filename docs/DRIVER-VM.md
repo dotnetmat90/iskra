@@ -28,7 +28,7 @@ for them.
 - `iskra-keep` does the same for `iskra-vmmd` and for the desktop, and first kills what the old process
   left in its process group. Nothing restarts `iskra-keep` itself.
 - Logs: `/var/log/iskra/{driver-vm,iskra-vmmd,desktop}.log`, with the previous one in `.old`. Sending `status` to
-  `/tmp/iskra-vmmd.sock` answers with its state and restart count (not tried yet).
+  `/tmp/iskra-vmmd.sock` answers with its state and restart count, which the desktop's top bar shows.
 - **Before any device is passed through:** show that the kernel blocks its DMA when its VM goes
   away. Otherwise a restart could let it write into memory that now belongs to something else.
   Until then this service never passes one.
@@ -42,8 +42,8 @@ for them.
 | **Iskra's hypervisor** (nested VT-x, scratch VM) | Starts at boot, up after 12 s (PLAN.md R-06: most of it is before Linux's first line). Back after `kill -9`, after being frozen with `SIGSTOP`, and after `iskra-vmmd` was killed |
 | Idle CPU, all of Iskra with this VM | 8.3% of one core in the scratch VM, 11% on VM 9100 at the login screen (one sample each) |
 
-Not tested: AMD, real hardware, passthrough, or a long run. The unit tests in `driver_vm.rs` have
-not been run. VM 9100 (Intel, no VT-d) can run and repair the VM, but cannot give it devices.
+Not tested: AMD, real hardware, passthrough, or a long run. The unit tests in `driver_vm.rs` pass
+(on Linux). VM 9100 (Intel, no VT-d) can run and repair the VM, but cannot give it devices.
 
 ## ASUS Vivobook Pro 15 OLED M3500QC
 

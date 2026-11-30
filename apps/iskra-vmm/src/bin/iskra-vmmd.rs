@@ -53,6 +53,9 @@ struct Chromium {
     vm: Option<(Child, Instant)>,
     /// Its window has been asked for since it started.
     shown: bool,
+    /// The last request to show the window, kept open: on Redox the VMM cannot accept a
+    /// connection that has already been closed, and the request would be lost.
+    show_request: Option<UnixStream>,
     restarts: u32,
 }
 
@@ -90,7 +93,10 @@ impl Chromium {
         let mut tries = 0;
         loop {
             match UnixStream::connect(SHOW) {
-                Ok(_) => return Ok(()),
+                Ok(conn) => {
+                    self.show_request = Some(conn);
+                    return Ok(());
+                }
                 // Just started: it makes its socket first, before it loads Linux.
                 Err(_) if tries < 50 && self.running() => tries += 1,
                 Err(e) => return Err(e),

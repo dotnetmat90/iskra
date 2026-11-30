@@ -37,7 +37,7 @@ Status as of 2026-11-29. "Tested" means run end to end; the hardware it ran on i
 | Serial console (8250/16550) | yes | **yes** | in and out, with interrupts |
 | 8259 PIC pair, 8254 PIT, CMOS RTC | yes | **yes** | RTC returns the host's UTC time |
 | PS/2 keyboard and mouse (i8042) | yes | **yes** | from the VM window; plus VMware's absolute pointer (vmmouse) |
-| Framebuffer | yes (VNC, `fbuf`) | **yes** | simple linear framebuffer shown in an Iskra window, 25 fps |
+| Framebuffer | yes (VNC, `fbuf`) | **yes** | simple linear framebuffer shown in an Iskra window, up to 60 fps |
 | virtio-net | yes | **yes** | legacy virtio-PCI; user-mode NAT (TCP + DNS) through Iskra's sockets |
 | Network back ends: tap, netmap, slirp | yes | NAT only | no bridging to Iskra's NIC yet; no UDP besides DNS, no ICMP |
 | virtio-blk | yes | **yes** | file-backed (`--disk`) |

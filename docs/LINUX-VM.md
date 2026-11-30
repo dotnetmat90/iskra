@@ -42,7 +42,7 @@ connection of the NAT.
 └──────────────────────┘                                        │
 ┌───────────────────────────────────────────────────────────────▼────────────────────────┐
 │ iskra-vmm-linux                                         Linux guest (Alpine, 2 GiB)    │
-│  window "Chromium" ◀── framebuffer, 25 fps ───────────  simpledrm → Xorg → Chromium    │
+│  window "Chromium" ◀── framebuffer, ≤60 fps ──────────  simpledrm → Xorg → Chromium    │
 │  keys, pointer ──────▶ i8042 + VMware abs. pointer ──▶  atkbd, vmmouse → libinput      │
 │  NAT (smoltcp) ◀─────▶ virtio-net ◀───────────────────▶ eth0 10.0.2.15                 │
 │    TCP + DNS ⇄ Iskra sockets                                                           │
@@ -74,7 +74,7 @@ connection of the NAT.
 
 - **SMP is new:** device interrupts all go to vCPU 0 (no IOAPIC); one test run in four stalled
   once (see docs/HYPERVISOR.md).
-- **Software rendering** (`--disable-gpu`), full-frame copies 25 times a second. The guest's
+- **Software rendering** (`--disable-gpu`), full-frame copies, up to 60 times a second and 10 when idle. The guest's
   screen is sized to the desktop when the VM starts ([screenshot](media/chromium-fits-desktop.png));
   it does not follow window resizes.
 - **Boots per launch** (~20 s); no suspend/resume of the VM yet.
