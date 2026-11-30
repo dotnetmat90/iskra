@@ -67,6 +67,12 @@ Plasma 6 style: a **floating frosted panel at the bottom**, ~48 px tall, ~84% of
   single quick-settings panel.
 - Can auto-hide; optional top placement.
 
+## Top bar (planned)
+
+GNOME style, frosted, full width, about 32 px: workspaces and overview on the left; the clock in the
+centre (click for calendar and notifications); AI, VM status and the tray on the right. The clock,
+tray and agent dot move here from the panel. Hidden in full screen. PLAN.md 4.4.
+
 ## Desktop widgets (optional)
 
 Glass widgets on the wallpaper; the default is a clock in the top right: thin 34 px time, date and
@@ -100,7 +106,9 @@ Rounded squares (9–10 px radius) in distinct colours with a white glyph: Files
 graphite `#2c2f39`, Browser `#f2652f`, Editor `#2fbf71`, AI assistant `#8b5cf6`, Store `#e5484d`,
 Settings grey.
 
-## Implementation status (2026-11-28)
+## Implementation status of the Orbital desktop (2026-11-28)
+
+The new Wayland desktop replaces it: DESKTOP-WAYLAND.md.
 
 Built natively on Orbital in `apps/iskra-shell/` (`iskra-greeter`, `iskra-panel`, `iskra-settings`) with
 orbclient + orbfont, the libraries orblogin and launcher use, instead of iced: it builds in about a

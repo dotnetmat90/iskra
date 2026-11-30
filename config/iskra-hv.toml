@@ -13,7 +13,7 @@
 # (QEMU's virtio only honors the IOMMU with iommu_platform=on; its pvscsi reads descriptors past
 # the IOMMU), then in Iskra: `iskra-vmm-linux --pass 00:10.0` and in Linux:
 # `echo hi > /dev/hvc0` -> the text lands in /tmp/hvc.out on the QEMU host, via DMA through the IOMMU.
-# See ROADMAP.md, Phase 3.
+# See docs/HYPERVISOR.md.
 
 # Without the browsers of iskra.toml: upstream webkitgtk3 needs libunistring, which the package
 # server does not have for x86_64 (2026-11-29), so that image cannot be built right now.

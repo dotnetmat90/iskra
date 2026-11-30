@@ -20,7 +20,7 @@ On a Linux host (x86_64, or an arm64 VM such as OrbStack on Apple silicon):
 ./iskra shots out/   # boots headless and saves screenshots (see tools/shots.py)
 ```
 
-`ISKRA_CONFIG=iskra-hv` builds the hypervisor development image (docs/ROADMAP.md, Phase 3).
+`ISKRA_CONFIG=iskra-hv` builds the hypervisor development image (docs/HYPERVISOR.md).
 `ISKRA_CONFIG=iskra-hv-lite` has **Chromium** as a desktop app: a Linux VM on Iskra's own
 hypervisor (Intel VT-x or AMD SVM) with network, shown in a window (docs/LINUX-VM.md,
 docs/HYPERVISOR.md). Where static.redox-os.org's prebuilt packages cannot be
@@ -40,7 +40,7 @@ downloaded (it blocks some datacenter IPs), `ISKRA_FROM_SOURCE=1` builds everyth
 | `config/` | Image configurations: `iskra.toml`, `iskra-hv.toml`, `iskra-hv-lite.toml` |
 | `branding/` | Wallpaper, Orbital theme; copied into `/usr/share` by the orbdata recipe |
 | `design/` | The desktop design, as HTML pages (`design/desktop.html` …) and their generator in `design/src/` |
-| `docs/` | ISKRA.md (overview), DESIGN.md, ROADMAP.md, PATCHES.md, EXPERIMENTS.md, PROXMOX.md, LINUX-VM.md, HYPERVISOR.md, USB.md |
+| `docs/` | ISKRA.md (overview), PLAN.md (the plan and roadmap), DESIGN.md, PATCHES.md, EXPERIMENTS.md, PROXMOX.md, LINUX-VM.md, HYPERVISOR.md, USB.md |
 | `tools/` | `shots.py` (headless screenshots), `desk.py` (drive a VM over QMP and serial; screenshots, recordings) |
 
 ## Licence

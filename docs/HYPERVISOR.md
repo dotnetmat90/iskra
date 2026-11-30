@@ -96,6 +96,8 @@ Intel (no VT-d), and not for GPUs (no MSI).
 
 ## Findings worth keeping
 
+- **QEMU's AMD IOMMU:** it rejects device table entries whose domain ID has bit 8 set. Its pvscsi and
+  legacy virtio devices bypass the IOMMU, so they cannot test passthrough.
 - **Redox TCP:** netstack's `read` returns 0 bytes (end of stream) whenever smoltcp's `may_recv()`
   is false, which includes SYN-SENT, and `connect` can return before the handshake completes.
   The NAT treats 0-byte reads before the first data as "still connecting" (net.rs).

@@ -1,6 +1,7 @@
 # Plan: extensions, the Iskra agent, AI usage, local speech
 
-Draft, 2026-11-28. Everything here is Rust, like the rest of Iskra (see design/apps.html).
+Draft, 2026-11-28. **[PLAN.md](PLAN.md) decides order and scope** (version 1: section 4.5);
+this file has the details, most of them for later. Everything here is Rust, like the rest of Iskra (see design/apps.html).
 
 ## 1. Extensions (in the spirit of Omarchy)
 
@@ -113,7 +114,7 @@ Audio never leaves the computer for speech recognition. If the computer is too s
 
 Iskra's own apps are Rust-only, but developers need Linux tools (Docker, Node, Python, databases).
 The wizard sets up a **Linux VM inside Iskra**, running on Iskra's own hypervisor (`iskra-vmm`,
-ROADMAP Phase 3, which already boots a Linux guest), so Linux software never has to be ported.
+HYPERVISOR.md, which already boots Linux guests), so Linux software never has to be ported.
 
 **Wizard steps** (Settings → Developer, or “set up development” in the command bar):
 

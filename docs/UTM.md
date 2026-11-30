@@ -1,5 +1,7 @@
 # Iskra on Apple silicon with UTM (ARM64)
 
+**ARM64 is paused: x86_64 only for now (PLAN.md).** These steps are kept for later.
+
 An ARM64 guest runs under Apple's hypervisor at near-native speed (an x86_64 guest is emulated).
 
 ## Build
