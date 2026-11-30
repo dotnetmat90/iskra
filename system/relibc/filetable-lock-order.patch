@@ -1,0 +1,29 @@
+--- a/redox-rt/src/sys.rs
++++ b/redox-rt/src/sys.rs
+@@ -724,12 +724,16 @@
+     }
+     let _siglock = tmp_disable_signals();
+ 
+-    let fd_guard = current_filetable().fd.lock();
+     let mut old_flags = None;
+     let out;
++    let fd_guard;
+ 
+     {
++        // Iskra: lock order is `inner`, then `fd`, as everywhere else. Taking `fd` first
++        // deadlocks with dup(), openat() and others in another thread, and every later close()
++        // then spins forever.
+         let mut fdtbl_guard = current_filetable().inner.lock();
++        fd_guard = current_filetable().fd.lock();
+ 
+         let _ = fdtbl_guard.get_fd_flags(fd)?;
+ 
+@@ -777,6 +781,8 @@
+         )
+     };
+ 
++    // Iskra: never wait for `inner` while holding `fd` (see above).
++    drop(fd_guard);
+     let mut fdtbl_guard = current_filetable().inner.lock();
+ 
+     if res.is_err() {
