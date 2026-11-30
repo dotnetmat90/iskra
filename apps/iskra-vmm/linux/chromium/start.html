@@ -67,7 +67,13 @@
     .then(() => { net.textContent = 'online'; net.className = 'ok'; })
     .catch(() => { net.textContent = 'offline'; net.className = 'bad'; });
   const c = document.getElementById('c'), g = c.getContext('2d');
-  let frames = 0, last = performance.now();
+  // Only while the page is in use: the VM also runs while its window is hidden.
+  let frames = 0, last = performance.now(), until = last + 10000, drawing = true;
+  function wake() {
+    until = performance.now() + 10000;
+    if (!drawing) { drawing = true; frames = 0; last = performance.now(); requestAnimationFrame(draw); }
+  }
+  for (const e of ['mousemove', 'mousedown', 'keydown', 'wheel']) addEventListener(e, wake);
   function draw(now) {
     g.fillStyle = '#14151f'; g.fillRect(0, 0, 400, 90);
     for (let i = 0; i < 40; i++) {
@@ -76,7 +82,8 @@
     }
     frames++;
     if (now - last > 1000) { document.getElementById('fps').textContent = frames + ' fps'; frames = 0; last = now; }
-    requestAnimationFrame(draw);
+    if (now < until) requestAnimationFrame(draw);
+    else { drawing = false; document.getElementById('fps').textContent = 'paused'; }
   }
   requestAnimationFrame(draw);
 </script>

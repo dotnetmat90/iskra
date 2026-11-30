@@ -1,5 +1,5 @@
 //! iskra-chromium: open Chromium (a Linux VM on Iskra's hypervisor) from the desktop.
-//! Asks iskra-vmmd to start it; the "Chromium" window appears when Linux has booted (~20 s).
+//! Asks iskra-vmmd to show it. Its VM normally runs in the background already.
 //!
 //!     iskra-chromium [URL]
 
@@ -30,8 +30,8 @@ fn main() {
     let _ = BufReader::new(&s).read_line(&mut reply);
     let reply = reply.trim();
     println!("{}", match reply {
-        "started" => "Chromium is starting (the window opens in about 20 seconds)",
-        "running" => "Chromium is already running",
+        "started" => "Chromium's VM is starting (Linux needs about 25 seconds)",
+        "running" => "Chromium is open",
         other => other,
     });
     if reply.starts_with("error") {

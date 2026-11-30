@@ -147,6 +147,25 @@ fn main() -> io::Result<()> {
         }
         None => false,
     };
+    // --show-socket PATH: run hidden; each connection to PATH shows the window, and closing the
+    // window hides it again. --watch-blank: exit if the guest has painted no page in time
+    // (iskra-vmmd uses both, and starts the VM again).
+    let watch_blank = match args.iter().position(|a| a == "--watch-blank") {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    };
+    let mut show = None;
+    if let Some(i) = args.iter().position(|a| a == "--show-socket") {
+        let path = args
+            .get(i + 1)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--show-socket wants a path"))?;
+        args.drain(i..i + 2);
+        show = Some(show_requests(&path)?);
+    }
     let ram = ram_mib.unwrap_or(if chromium { 2048 } else { RAM_DEFAULT_MIB }) << 20;
     // vCPUs: --cpus, else (Chromium) up to 4 but leave the host one CPU; plain Linux gets 1.
     let host_cpus = host_cpu_count();
@@ -193,6 +212,8 @@ fn main() -> io::Result<()> {
         ram >> 20,
         if smp { "s" } else { "" }
     );
+    // Both are in guest memory now (the Chromium one is about 270 MiB).
+    drop((kernel, initrd));
 
     let mut regs = Regs::long64(PAGE_TABLES_AT);
     regs.seg[1].selector = 0x10; // __BOOT_CS
@@ -216,7 +237,7 @@ fn main() -> io::Result<()> {
     let (ui_tx, ui) = mpsc::channel::<Ui>();
     let title = if chromium { "Chromium" } else { "Linux VM" };
     let fb_mem = mem.clone();
-    thread::spawn(move || display(fb_mem, ui_tx, title));
+    thread::spawn(move || display(fb_mem, ui_tx, title, show, watch_blank));
 
     // Terminal input arrives on its own thread so no vCPU ever blocks on it.
     let (input_tx, input) = mpsc::channel::<u8>();
@@ -1628,58 +1649,133 @@ impl Ps2 {
     }
 }
 
-/// Show guest frames (from the VM loop) in an Iskra window, and send the window's input back.
-/// Returns without a desktop (no Orbital), so the serial console keeps working on its own.
-// ponytail: full-frame copy every 100 ms; track dirty pages or let the guest signal flushes
-// (virtio-gpu) when the copy cost matters.
-fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str) {
-    use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
-    // Started early (e.g. by a boot script) the desktop may not be up yet: wait up to a minute.
-    let mut tries = 0;
-    let mut win = loop {
-        // Centred, below the top edge (the header is drawn above the window).
-        let x = orbclient::get_display_size().map_or(80, |(w, _)| (w as i32 - fb_w() as i32) / 2).max(0);
-        match Window::new_flags(x, 44, fb_w() as u32, fb_h() as u32, title, &[WindowFlag::Async]) {
-            Some(w) => break w,
-            None if tries < 120 && std::path::Path::new("/scheme/orbital").exists() || tries < 20 => {
-                tries += 1;
-                sleep(Duration::from_millis(500));
-            }
-            None => {
-                eprintln!("[iskra-vmm-linux] no desktop window (Orbital unavailable); display not shown");
+/// Exit codes of --watch-blank: no page painted in time, with the window hidden or shown.
+const EXIT_BLANK_HIDDEN: i32 = 75;
+const EXIT_BLANK_SHOWN: i32 = 76;
+/// How long the guest may take to paint its page (a normal start takes about 25 s).
+const PAINT_LIMIT: Duration = Duration::from_secs(90);
+
+/// Listens on `path` (root only); every connection is a request to show the window.
+fn show_requests(path: &str) -> io::Result<Receiver<()>> {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let _ = fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            if conn.is_ok() && tx.send(()).is_err() {
                 return;
             }
+        }
+    });
+    Ok(rx)
+}
+
+/// Whether the lower three quarters of the screen (below Chromium's toolbar) show a page: a blank
+/// page is one colour and the boot console a few, the start page's gradient has many.
+fn painted(frame: &[u8]) -> bool {
+    let (w, h) = (fb_w(), fb_h());
+    let mut colours = std::collections::HashSet::new();
+    for y in (h / 4..h).step_by((h / 48).max(1)) {
+        for x in (0..w).step_by((w / 48).max(1)) {
+            let i = (y * w + x) * 4;
+            colours.insert([frame[i], frame[i + 1], frame[i + 2]]);
+        }
+    }
+    colours.len() > 16
+}
+
+/// Show guest frames in an Iskra window, and send the window's input back. With `show`, there is
+/// no window until a request arrives, and closing the window goes back to waiting (the guest keeps
+/// running); without it, the window opens at once and closing it ends the VM.
+/// Returns without a desktop (no Orbital), so the serial console keeps working on its own.
+// ponytail: full-frame copy every 40 ms while shown; track dirty pages or let the guest signal
+// flushes (virtio-gpu) when the copy cost matters.
+fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str, show: Option<Receiver<()>>, watch_blank: bool) {
+    use mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    use orbclient::{Color, EventOption, Renderer, Window, WindowFlag};
+    let mut frame = vec![0u8; fb_w() * fb_h() * 4];
+    let started = Instant::now();
+    let mut waiting_for_page = watch_blank;
+    // Call with a fresh frame; ends the VM if the page is overdue.
+    let mut check = |frame: &[u8], code: i32| {
+        if waiting_for_page && painted(frame) {
+            waiting_for_page = false;
+            eprintln!("[iskra-vmm-linux] page painted after {:.0} s", started.elapsed().as_secs_f32());
+        } else if waiting_for_page && started.elapsed() > PAINT_LIMIT {
+            eprintln!("[iskra-vmm-linux] no page after {} s; giving up", PAINT_LIMIT.as_secs());
+            std::process::exit(code);
         }
     };
-    eprintln!("[iskra-vmm-linux] display: window \"{title}\" {}x{}", fb_w(), fb_h());
-    win.sync();
-    // The guest's framebuffer, read through a handle that never runs (so vCPUs may be in the
-    // guest meanwhile), 25 times a second.
-    let mut frame = vec![0u8; fb_w() * fb_h() * 4];
-    let mut next = Instant::now();
     loop {
-        if Instant::now() >= next {
-            next = Instant::now() + Duration::from_millis(40);
-            if mem.read_mem(FB_AT, &mut frame).is_ok() {
-                for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
-                    *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
+        if let Some(show) = &show {
+            loop {
+                match show.recv_timeout(Duration::from_secs(2)) {
+                    Ok(()) => break,
+                    Err(Disconnected) => return,
+                    Err(Timeout) => {
+                        // The frame is only needed until the page has been seen.
+                        if watch_blank && mem.read_mem(FB_AT, &mut frame).is_ok() {
+                            check(&frame, EXIT_BLANK_HIDDEN);
+                        }
+                    }
                 }
-                win.sync();
             }
         }
-        sleep(Duration::from_millis(5));
-        for event in win.events() {
-            let sent = match event.to_option() {
-                EventOption::Quit(_) => std::process::exit(0),
-                EventOption::Key(k) => ui.send(Ui::Key(k.scancode, k.pressed)),
-                EventOption::Mouse(m) => ui.send(Ui::Pointer(m.x, m.y)),
-                EventOption::Button(b) => ui.send(Ui::Buttons(b.left, b.middle, b.right)),
-                EventOption::Scroll(s) => ui.send(Ui::Wheel(s.y)),
-                _ => Ok(()),
-            };
-            if sent.is_err() {
-                return;
+        // Started early (e.g. by a boot script) the desktop may not be up yet: wait up to a minute.
+        let mut tries = 0;
+        let mut win = loop {
+            // Centred, below the top edge (the header is drawn above the window).
+            let x = orbclient::get_display_size().map_or(80, |(w, _)| (w as i32 - fb_w() as i32) / 2).max(0);
+            match Window::new_flags(x, 44, fb_w() as u32, fb_h() as u32, title, &[WindowFlag::Async]) {
+                Some(w) => break w,
+                None if tries < 120 && std::path::Path::new("/scheme/orbital").exists() || tries < 20 => {
+                    tries += 1;
+                    sleep(Duration::from_millis(500));
+                }
+                None => {
+                    eprintln!("[iskra-vmm-linux] no desktop window (Orbital unavailable); display not shown");
+                    return;
+                }
             }
+        };
+        eprintln!("[iskra-vmm-linux] display: window \"{title}\" {}x{}", fb_w(), fb_h());
+        // The guest's framebuffer, read through a handle that never runs (so vCPUs may be in the
+        // guest meanwhile), 25 times a second.
+        let mut next = Instant::now();
+        'shown: loop {
+            if Instant::now() >= next {
+                next = Instant::now() + Duration::from_millis(40);
+                if mem.read_mem(FB_AT, &mut frame).is_ok() {
+                    for (px, c) in win.data_mut().iter_mut().zip(frame.chunks_exact(4)) {
+                        *px = Color { data: u32::from_le_bytes([c[0], c[1], c[2], 0xFF]) };
+                    }
+                    win.sync();
+                    check(&frame, EXIT_BLANK_SHOWN);
+                }
+            }
+            sleep(Duration::from_millis(5));
+            for event in win.events() {
+                let sent = match event.to_option() {
+                    EventOption::Quit(_) if show.is_none() => std::process::exit(0),
+                    EventOption::Quit(_) => break 'shown,
+                    EventOption::Key(k) => ui.send(Ui::Key(k.scancode, k.pressed)),
+                    EventOption::Mouse(m) => ui.send(Ui::Pointer(m.x, m.y)),
+                    EventOption::Button(b) => ui.send(Ui::Buttons(b.left, b.middle, b.right)),
+                    EventOption::Scroll(s) => ui.send(Ui::Wheel(s.y)),
+                    _ => Ok(()),
+                };
+                if sent.is_err() {
+                    return;
+                }
+            }
+        }
+        // Hidden: nothing stays pressed, and requests made while it was open are done.
+        drop(win);
+        let _ = ui.send(Ui::Buttons(false, false, false));
+        if let Some(show) = &show {
+            while show.try_recv().is_ok() {}
         }
     }
 }
