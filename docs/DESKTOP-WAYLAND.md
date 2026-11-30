@@ -113,8 +113,10 @@ on the Proxmox demo VM. `iskra-wayland` is the smaller image with toolkit test c
   uses the default wallpaper).
 - iskra-orbital has no drag and drop, pointer grab or relative pointer; its clipboard is not
   shared with Wayland apps.
-- The compositor showed about 20 fps while Chromium ran (its own frames take about 1 ms; the rest
-  is not profiled). It still polls at 60 Hz. One display, no vblank.
+- The compositor's log showed 14–25 fps while Chromium ran. It counts only frames in which
+  something changed, and iskra-vmm-linux copies the guest's screen 25 times a second, so this is
+  mostly that window's rate, not the compositor's limit. The compositor still polls at 60 Hz. One
+  display, no vblank.
 - Not tested: real hardware, ARM64, sound, dragging windows or double-clicking title bars (only
   built), 1920x1080.
 

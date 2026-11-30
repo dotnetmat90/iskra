@@ -6,7 +6,9 @@
 # Inside: `grep iskra-svm /scheme/sys/log` (self-tests), `iskra-vmm-hello`, `iskra-vmm-timer`, `iskra-vmm-long`, `iskra-vmm-linux` as root (userspace VMs; the
 # last boots Linux).
 # PCI passthrough (hypervisor step 8) under QEMU's emulated AMD IOMMU: give QEMU, in front of
-# its own flags, `-device amd-iommu -device virtio-serial-pci,disable-legacy=on,iommu_platform=on,
+# its own flags, `-device amd-iommu` (**QEMU 11: `-device amd-iommu,dma-remap=on`**; its default
+# leaves device DMA untranslated, so Linux hangs in virtio_console and the device could write to
+# Iskra's own memory) and `-device virtio-serial-pci,disable-legacy=on,iommu_platform=on,
 # id=vs,addr=0x10 -chardev file,id=hvc,path=/tmp/hvc.out -device virtconsole,chardev=hvc,bus=vs.0`
 # (QEMU's virtio only honors the IOMMU with iommu_platform=on; its pvscsi reads descriptors past
 # the IOMMU), then in Iskra: `iskra-vmm-linux --pass 00:10.0` and in Linux:
