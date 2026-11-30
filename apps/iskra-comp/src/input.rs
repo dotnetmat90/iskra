@@ -15,8 +15,8 @@ use smithay::{
 
 use crate::{
     decor::Button,
-    grabs::MoveSurfaceGrab,
-    shell::{win, Hit},
+    grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
+    shell::{win, Hit, LRect},
     Comp,
 };
 
@@ -171,7 +171,7 @@ impl Comp {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
         let at = pointer.current_location();
-        let mut drag = None;
+        let (mut drag, mut resize) = (None, None);
         self.super_alone = false;
         if pressed && !pointer.is_grabbed() {
             let hit = match self.layer_under(at, &TOP_LAYERS) {
@@ -203,7 +203,11 @@ impl Comp {
                         }
                     }
                 }
-                Ok(Hit::Title(window, _)) => self.focus_window(Some(&window)),
+                Ok(Hit::Edge(window, edges)) if button == BUTTONS[0] => {
+                    self.focus_window(Some(&window));
+                    resize = Some((window, edges));
+                }
+                Ok(Hit::Title(window, _) | Hit::Edge(window, _)) => self.focus_window(Some(&window)),
                 Err(Some(layer)) if layer.can_receive_keyboard_focus() => {
                     let focus = Some(layer.wl_surface().clone());
                     self.seat.get_keyboard().unwrap().set_focus(self, focus, serial);
@@ -221,6 +225,14 @@ impl Comp {
             if let Some(initial_window_location) = self.space.element_location(&window) {
                 let start_data = GrabStartData { focus: None, button, location: at };
                 let grab = MoveSurfaceGrab { start_data, window, initial_window_location };
+                pointer.set_grab(self, grab, serial, Focus::Clear);
+            }
+        }
+        if let Some((window, edges)) = resize {
+            if let Some(loc) = self.space.element_location(&window) {
+                let start_data = GrabStartData { focus: None, button, location: at };
+                let rect = LRect::new(loc, window.geometry().size);
+                let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect);
                 pointer.set_grab(self, grab, serial, Focus::Clear);
             }
         }

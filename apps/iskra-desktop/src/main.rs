@@ -1,5 +1,5 @@
 //! iskra-desktop: the Wayland desktop shell. One iced daemon with a layer surface per part: the
-//! top bar, the floating panel, and the launcher, calendar and quick settings while they are open. iskra-comp frosts
+//! top bar, the dock, and the launcher, calendar and quick settings while they are open. iskra-comp frosts
 //! what is behind them (by their "iskra-" namespace), so here the glass is only a translucent
 //! tint. Windows are listed and controlled through iskra-comp's control socket (its control.rs).
 
@@ -8,12 +8,12 @@ mod icons;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::event::{self, wayland::LayerEvent, PlatformSpecific};
 use iced::platform_specific::runtime::wayland::layer_surface::{IcedMargin, SctkLayerSurfaceSettings};
 use iced::platform_specific::shell::commands::layer_surface::{
-    destroy_layer_surface, get_layer_surface, Anchor, KeyboardInteractivity, Layer,
+    destroy_layer_surface, get_layer_surface, set_size, Anchor, KeyboardInteractivity, Layer,
 };
 use iced::widget::{
     button, column, container, horizontal_space, mouse_area, row, scrollable, slider, svg, text, text_input,
@@ -22,12 +22,21 @@ use iced::widget::{
 use iced::window::Id;
 use iced::{alignment, border, keyboard, Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
 
-const PANEL_H: u32 = 52;
+/// The dock: its height, and the width of each app and of everything else in it.
+const PANEL_H: u32 = 64;
+const TILE_W: u32 = 54;
+const DOCK_REST: u32 = TILE_W + 13 + 16;
+/// Pinned to the dock, in this order, if they are installed.
+const PINNED: [Kind; 5] = [Kind::Files, Kind::Web, Kind::Terminal, Kind::Editor, Kind::Settings];
+/// How long an app may take to open its window before the dock stops waiting for it.
+const STARTING: Duration = Duration::from_secs(45);
 const TOP_H: u32 = 32;
 const GAP: i32 = 8;
 const ACCENT: Color = Color::from_rgb(0.239, 0.682, 0.914); // #3daee9
 const VOLUME: &str = "/scheme/audio/volume";
-const COLUMNS: usize = 4;
+const COLUMNS: usize = 6;
+
+use icons::Kind;
 
 #[derive(Debug, Clone, PartialEq)]
 struct Window {
@@ -43,6 +52,13 @@ struct AppEntry {
     name: String,
     exec: String,
     icon: svg::Handle,
+    kind: Kind,
+}
+
+/// One icon in the dock: an app (pinned or not), its windows, or both.
+struct Tile {
+    app: Option<usize>,
+    windows: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +81,9 @@ struct App {
     drivers: Option<String>,
     apps: Vec<AppEntry>,
     windows: Vec<Window>,
+    /// Commands started from here whose window has not opened yet.
+    starting: Vec<(String, Instant)>,
+    dock_w: u32,
     control: Control,
     super_taps: Option<u32>,
     /// Commands for the process that starts apps (see `start_apps`).
@@ -84,6 +103,7 @@ struct Icons {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    Tile(usize),
     Changed(Option<u32>, Vec<Window>),
     Toggle(Popup),
     Focused(Id),
@@ -92,8 +112,7 @@ enum Message {
     Query(String),
     Launch(String),
     LaunchFirst,
-    Task(u64),
-    CloseWindow(u64),
+    CloseWindows(Vec<u64>),
     Volume(u8),
     Drivers(Option<String>),
     LogOut,
@@ -106,8 +125,8 @@ fn white(a: f32) -> Color {
 /// The tint and hairline border of a glass surface. The radii match iskra-comp's output.rs.
 fn glass(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.08, 0.09, 0.12, 0.55))),
-        border: Border { color: white(0.16), width: 1.0, radius: border::radius(radius) },
+        background: Some(Background::Color(Color::from_rgba(0.075, 0.085, 0.12, 0.62))),
+        border: Border { color: white(if radius > 0.0 { 0.12 } else { 0.0 }), width: 1.0, radius: border::radius(radius) },
         text_color: Some(white(0.95)),
         ..Default::default()
     }
@@ -125,7 +144,7 @@ fn flat(lit: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         button::Style {
             background: Some(Background::Color(white(a))),
             text_color: white(0.95),
-            border: Border { radius: border::radius(9.0), ..Default::default() },
+            border: Border { radius: border::radius(12.0), ..Default::default() },
             ..Default::default()
         }
     }
@@ -160,10 +179,23 @@ fn apps() -> Vec<AppEntry> {
             if let (Some(name), Some(exec), false) = (name, exec, hidden) {
                 if !out.iter().any(|a| a.name == name) {
                     let icon = svg::Handle::from_memory(icons::for_app(&name));
-                    out.push(AppEntry { name, exec, icon });
+                    let kind = icons::kind(&name);
+                    out.push(AppEntry { name, exec, icon, kind });
                 }
             }
         }
+    }
+    // One app of each main kind, under a plain name; COSMIC's rather than a simpler one.
+    out.sort_by_key(|a| !a.exec.contains("cosmic"));
+    for (kind, name) in [(Kind::Files, "Files"), (Kind::Terminal, "Terminal"), (Kind::Editor, "Text Editor")] {
+        let mut first = true;
+        out.retain_mut(|a| {
+            if a.kind != kind {
+                return true;
+            }
+            a.name = name.to_string();
+            std::mem::take(&mut first)
+        });
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
@@ -328,12 +360,19 @@ fn watch_drivers() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
+fn kind_of(w: &Window) -> Kind {
+    match icons::kind(&w.app) {
+        Kind::Other => icons::kind(&w.title),
+        kind => kind,
+    }
+}
+
 impl App {
     fn new(launcher_in: ChildStdin) -> (Self, Task<Message>) {
         let (panel, top) = (Id::unique(), Id::unique());
         let (time, date) = clock();
         let load = |bytes: Vec<u8>| svg::Handle::from_memory(bytes);
-        let app = App {
+        let mut app = App {
             panel,
             top,
             popup: None,
@@ -345,6 +384,8 @@ impl App {
             drivers: None,
             apps: apps(),
             windows: Vec::new(),
+            starting: Vec::new(),
+            dock_w: 0,
             control: Control::default(),
             super_taps: None,
             launcher_in,
@@ -357,13 +398,15 @@ impl App {
                 logout: load(icons::logout()),
             },
         };
+        app.dock_w = app.dock_width();
         let open = get_layer_surface(SctkLayerSurfaceSettings {
             id: panel,
             layer: Layer::Top,
             namespace: "iskra-panel".into(),
-            anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            margin: IcedMargin { top: 0, right: GAP, bottom: GAP, left: GAP },
-            size: Some((None, Some(PANEL_H))),
+            // Only the bottom edge: centred, as wide as its icons.
+            anchor: Anchor::BOTTOM,
+            margin: IcedMargin { top: 0, right: 0, bottom: GAP, left: 0 },
+            size: Some((Some(app.dock_w), Some(PANEL_H))),
             exclusive_zone: PANEL_H as i32,
             ..Default::default()
         });
@@ -381,10 +424,78 @@ impl App {
 
     /// The compositor's state changed (sent by `watch`).
     fn changed(&mut self, taps: Option<u32>, windows: Vec<Window>) -> Task<Message> {
+        // A new window ends the wait for its app; one of unknown kind, the longest wait.
+        for w in windows.iter().filter(|w| !self.windows.iter().any(|old| old.id == w.id)) {
+            let kind = kind_of(w);
+            let apps = &self.apps;
+            let same = |exec: &str| apps.iter().any(|a| a.exec == exec && a.kind == kind);
+            let found = self.starting.iter().position(|(exec, _)| same(exec));
+            if let Some(i) = found.or((kind == Kind::Other && !self.starting.is_empty()).then_some(0)) {
+                self.starting.remove(i);
+            }
+        }
         self.windows = windows;
+        let resize = self.resize_dock();
         let tapped = self.super_taps.is_some() && taps != self.super_taps;
         self.super_taps = taps;
-        if tapped { self.toggle(Popup::Launcher) } else { Task::none() }
+        if tapped { Task::batch([resize, self.toggle(Popup::Launcher)]) } else { resize }
+    }
+
+    /// The dock's icons: the pinned apps, then whatever else is open.
+    fn tiles(&self) -> Vec<Tile> {
+        let pinned = PINNED.iter().filter_map(|k| self.apps.iter().position(|a| a.kind == *k));
+        let mut tiles: Vec<Tile> = pinned.map(|i| Tile { app: Some(i), windows: Vec::new() }).collect();
+        for (n, w) in self.windows.iter().enumerate() {
+            let app = self.app_of(w);
+            match tiles.iter_mut().find(|t| t.app.is_some() && t.app == app) {
+                Some(t) => t.windows.push(n),
+                None => tiles.push(Tile { app, windows: vec![n] }),
+            }
+        }
+        tiles
+    }
+
+    fn app_of(&self, w: &Window) -> Option<usize> {
+        match kind_of(w) {
+            Kind::Other => {
+                let name = if w.app.is_empty() { &w.title } else { &w.app }.to_lowercase();
+                self.apps.iter().position(|a| !name.is_empty() && name.contains(&a.name.to_lowercase()))
+            }
+            kind => self.apps.iter().position(|a| a.kind == kind),
+        }
+    }
+
+    fn dock_width(&self) -> u32 {
+        DOCK_REST + self.tiles().len() as u32 * TILE_W
+    }
+
+    fn resize_dock(&mut self) -> Task<Message> {
+        let w = self.dock_width();
+        if w == self.dock_w {
+            return Task::none();
+        }
+        self.dock_w = w;
+        set_size(self.panel, Some(w), Some(PANEL_H))
+    }
+
+    /// An icon in the dock was clicked: start the app, or show or hide its windows.
+    fn tile_clicked(&mut self, n: usize) -> Task<Message> {
+        let tiles = self.tiles();
+        let Some(tile) = tiles.get(n) else { return Task::none() };
+        let windows: Vec<(u64, bool)> =
+            tile.windows.iter().map(|i| (self.windows[*i].id, self.windows[*i].active)).collect();
+        if windows.is_empty() {
+            let exec = tile.app.map(|a| self.apps[a].exec.clone());
+            return exec.map_or_else(Task::none, |exec| self.launch(&exec));
+        }
+        // One window: show or hide it. Several: each click goes to the next one.
+        let request = match windows.iter().position(|(_, active)| *active) {
+            Some(0) if windows.len() == 1 => format!("minimize {}", windows[0].0),
+            Some(i) => format!("activate {}", windows[(i + 1) % windows.len()].0),
+            None => format!("activate {}", windows[0].0),
+        };
+        self.control.request(&request);
+        Task::none()
     }
 
     fn close_popup(&mut self) -> Task<Message> {
@@ -403,7 +514,8 @@ impl App {
         let (namespace, side, size) = match popup {
             Popup::Launcher => {
                 self.apps = apps();
-                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (600, 560))
+                // No edge: in the middle of the screen.
+                ("iskra-launcher", Anchor::empty(), (760, 500))
             }
             // Only the top edge: centred, under the clock.
             Popup::Calendar => ("iskra-calendar", Anchor::TOP, (320, 330)),
@@ -425,15 +537,24 @@ impl App {
     }
 
     fn launch(&mut self, exec: &str) -> Task<Message> {
-        if let Err(err) = writeln!(self.launcher_in, "{exec}") {
-            eprintln!("iskra-desktop: cannot start {exec}: {err}");
+        match writeln!(self.launcher_in, "{exec}") {
+            Ok(()) if self.apps.iter().any(|a| a.exec == exec) => {
+                self.starting.retain(|(e, _)| e != exec);
+                self.starting.push((exec.to_string(), Instant::now()));
+            }
+            Ok(()) => {}
+            Err(err) => eprintln!("iskra-desktop: cannot start {exec}: {err}"),
         }
         self.close_popup()
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => (self.time, self.date) = clock(),
+            Message::Tick => {
+                (self.time, self.date) = clock();
+                self.starting.retain(|(_, since)| since.elapsed() < STARTING);
+            }
+            Message::Tile(n) => return self.tile_clicked(n),
             Message::Changed(taps, windows) => return self.changed(taps, windows),
             Message::Toggle(popup) => return self.toggle(popup),
             // Only now can the new surface's search field take the focus.
@@ -452,13 +573,10 @@ impl App {
                     return self.launch(&exec);
                 }
             }
-            Message::Task(id) => {
-                let active = self.windows.iter().any(|w| w.id == id && w.active);
-                let action = if active { "minimize" } else { "activate" };
-                self.control.request(&format!("{action} {id}"));
-            }
-            Message::CloseWindow(id) => {
-                self.control.request(&format!("close {id}"));
+            Message::CloseWindows(ids) => {
+                for id in ids {
+                    self.control.request(&format!("close {id}"));
+                }
             }
             Message::Drivers(status) => self.drivers = status,
             // The greeter sees the session end and has the compositor end it for every app.
@@ -488,52 +606,51 @@ impl App {
     }
 
     fn panel(&self) -> Element<'_, Message> {
-        let open = |p| self.popup.is_some_and(|(q, _)| q == p);
-        let start = button(icon(&self.icons.spark, 26.0))
-            .padding(7)
-            .style(flat(open(Popup::Launcher)))
+        let open = self.popup.is_some_and(|(p, _)| p == Popup::Launcher);
+        let start = button(container(icon(&self.icons.spark, 30.0)).center(44))
+            .padding(1)
+            .style(flat(open))
             .on_press(Message::Toggle(Popup::Launcher));
+        let divider = container(horizontal_space()).width(1).height(32).style(|_: &Theme| container::Style {
+            background: Some(Background::Color(white(0.14))),
+            ..Default::default()
+        });
 
-        let tasks = Row::with_children(self.windows.iter().map(|w| {
-            let name = if w.app.is_empty() { &w.title } else { &w.app };
-            let known = self.apps.iter().find(|a| {
-                let (a, n) = (a.name.to_lowercase(), name.to_lowercase());
-                !n.is_empty() && (n.contains(&a) || a.contains(&n))
+        let tiles = Row::with_children(self.tiles().into_iter().enumerate().map(|(n, tile)| {
+            let windows: Vec<&Window> = tile.windows.iter().map(|i| &self.windows[*i]).collect();
+            let app = tile.app.map(|a| &self.apps[a]);
+            let handle = match app {
+                Some(app) => app.icon.clone(),
+                None => svg::Handle::from_memory(icons::for_app(windows.first().map_or("", |w| w.title.as_str()))),
+            };
+            let active = windows.iter().any(|w| w.active);
+            let starting = app.is_some_and(|a| self.starting.iter().any(|(exec, _)| *exec == a.exec));
+            // Under the icon: nothing, a dot (open), a bar (active), or amber while it starts.
+            let (width, color) = match (starting, active, windows.is_empty()) {
+                (true, ..) => (18.0, Color::from_rgb(0.95, 0.7, 0.25)),
+                (_, true, _) => (18.0, ACCENT),
+                (_, _, false) => (5.0, white(0.6)),
+                _ => (5.0, Color::TRANSPARENT),
+            };
+            let mark = container(horizontal_space()).width(width).height(4).style(move |_: &Theme| container::Style {
+                background: Some(Background::Color(color)),
+                border: Border { radius: border::radius(2.0), ..Default::default() },
+                ..Default::default()
             });
-            let handle = known.map_or_else(|| svg::Handle::from_memory(icons::for_app(&w.title)), |a| a.icon.clone());
-            let dim = if w.minimized { 0.55 } else { 0.95 };
-            let mut title: String = w.title.chars().take(20).collect();
-            if title.len() < w.title.len() {
-                title.push('…');
-            }
-            let label = row![icon(&handle, 26.0), text(title).size(13).color(white(dim))]
-                .spacing(8)
-                .align_y(alignment::Vertical::Center);
-            let task = button(label).padding([5, 10]).style(flat(w.active)).on_press(Message::Task(w.id));
-            // Plasma's line: accent under the active window, grey under the others.
-            let line = if w.active { ACCENT } else { white(0.3) };
-            let line = container(horizontal_space()).width(if w.active { 40 } else { 16 }).height(3).style(
-                move |_: &Theme| container::Style {
-                    background: Some(Background::Color(line)),
-                    border: Border { radius: border::radius(1.5), ..Default::default() },
-                    ..Default::default()
-                },
-            );
-            let item = column![task, line].spacing(2).align_x(alignment::Horizontal::Center);
-            mouse_area(item).on_middle_press(Message::CloseWindow(w.id)).into()
-        }))
-        .spacing(4);
+            let face = column![icon(&handle, 42.0), mark].spacing(3).align_x(alignment::Horizontal::Center);
+            let press = button(container(face).center_x(Length::Fill))
+                .width(TILE_W as f32 - 4.0)
+                .padding([2, 0])
+                .style(flat(active))
+                .on_press(Message::Tile(n));
+            let ids = windows.iter().map(|w| w.id).collect();
+            mouse_area(container(press).center_x(TILE_W as f32)).on_middle_press(Message::CloseWindows(ids)).into()
+        }));
 
-        let bar = row![start, tasks, horizontal_space()]
-            .spacing(8)
-            .align_y(alignment::Vertical::Center)
-            .padding([0, 12]);
-        container(bar)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(alignment::Vertical::Center)
-            .style(glass(14.0))
-            .into()
+        let bar = row![container(start).center_x(TILE_W as f32), divider, tiles]
+            .spacing(6)
+            .align_y(alignment::Vertical::Center);
+        container(bar).center(Length::Fill).style(glass(20.0)).into()
     }
 
     fn top_bar(&self) -> Element<'_, Message> {
@@ -608,7 +725,7 @@ impl App {
             })));
             day += 7;
         }
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
     }
 
     fn power(&self) -> Row<'_, Message> {
@@ -631,8 +748,8 @@ impl App {
             .id(self.search.clone())
             .on_input(Message::Query)
             .on_submit(Message::LaunchFirst)
-            .size(15)
-            .padding(11)
+            .size(18)
+            .padding(14)
             .style(|theme, status| {
                 let focused = matches!(status, text_input::Status::Focused);
                 let mut style = text_input::default(theme, status);
@@ -640,7 +757,7 @@ impl App {
                 style.border = Border {
                     color: if focused { ACCENT } else { white(0.14) },
                     width: 1.0,
-                    radius: border::radius(9.0),
+                    radius: border::radius(14.0),
                 };
                 style
             });
@@ -650,7 +767,7 @@ impl App {
         for (r, apps) in found.chunks(COLUMNS).enumerate() {
             let mut line = Row::new().spacing(6);
             for (c, a) in apps.iter().enumerate() {
-                let tile = column![icon(&a.icon, 52.0), text(&a.name).size(13)]
+                let tile = column![icon(&a.icon, 56.0), text(&a.name).size(13)]
                     .spacing(8)
                     .width(Length::Fill)
                     .align_x(alignment::Horizontal::Center);
@@ -683,7 +800,7 @@ impl App {
             footer
         ]
         .spacing(14);
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
@@ -717,7 +834,7 @@ impl App {
             self.power()
         ]
         .spacing(6);
-        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
     }
 }
 

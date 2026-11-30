@@ -131,6 +131,9 @@ struct Bridge {
     keyboard_focus: Option<usize>,
     pointer_focus: Option<usize>,
     buttons: [bool; 3],
+    seat: Option<wl_seat::WlSeat>,
+    /// The serial of the last button press.
+    press: u32,
     xkb: xkb::Context,
     keys: Option<xkb::State>,
 }
@@ -293,8 +296,32 @@ impl Bridge {
                     _ => {}
                 }
             }
-            // Positions, dragging, pointer modes: accepted, not supported (see the top).
-            "P" | "D" | "M" | "N" => {
+            // Move ("D") or resize ("D,T,L" and so on) with the button that is being held.
+            "D" => {
+                let mut edges = 0;
+                for side in data.split(',') {
+                    edges |= match side {
+                        "T" => 1,
+                        "B" => 2,
+                        "L" => 4,
+                        "R" => 8,
+                        _ => 0,
+                    };
+                }
+                let press = self.press;
+                let Some(seat) = self.seat.clone() else { return Ok(()) };
+                let win = self.window(id)?;
+                match xdg_toplevel::ResizeEdge::try_from(edges) {
+                    Ok(xdg_toplevel::ResizeEdge::None) | Err(_) => win.toplevel._move(&seat, press),
+                    Ok(edge) => win.toplevel.resize(&seat, press, edge),
+                }
+                // The compositor takes the pointer, so the app would never see the release.
+                self.buttons = [false; 3];
+                let up = ButtonEvent { left: false, middle: false, right: false };
+                self.send(Some(id), up.to_event());
+            }
+            // Positions, pointer modes: accepted, not supported (see the top).
+            "P" | "M" | "N" => {
                 self.window(id)?;
             }
             _ => return Err(Error::new(EINVAL)),
@@ -304,17 +331,17 @@ impl Bridge {
 
     fn key(&mut self, code: u32, pressed: bool) {
         let focus = self.keyboard_focus;
-        let mut character = '\0';
+        // A key sends text (`character`), or with Ctrl, Alt or Super only its own character
+        // (`typed`) for shortcuts. Never both: winit apps would enter it twice.
+        let (mut typed, mut character) = ('\0', '\0');
         if let Some(keys) = &self.keys {
             let keycode = xkb::Keycode::new(code + 8);
             let on = |m| keys.mod_name_is_active(m, xkb::STATE_MODS_EFFECTIVE);
-            if on(xkb::MOD_NAME_CTRL) {
-                // As letters: orbterm turns these into control characters itself. Orbital sends
-                // no text at all with Ctrl, so Ctrl+C did not work there.
-                character = char::from_u32(xkb::keysym_to_utf32(keys.key_get_one_sym(keycode)))
-                    .filter(char::is_ascii_alphabetic)
+            if on(xkb::MOD_NAME_CTRL) || on(xkb::MOD_NAME_ALT) || on(xkb::MOD_NAME_LOGO) {
+                typed = char::from_u32(xkb::keysym_to_utf32(keys.key_get_one_sym(keycode)))
+                    .filter(|c| !c.is_control())
                     .unwrap_or('\0');
-            } else if !on(xkb::MOD_NAME_ALT) && !on(xkb::MOD_NAME_LOGO) {
+            } else {
                 character = char::from_u32(keys.key_get_utf32(keycode)).unwrap_or('\0');
             }
         }
@@ -323,7 +350,7 @@ impl Bridge {
             self.send(focus, TextInputEvent { character }.to_event());
         }
         if let Some(scancode) = orbital_key(code) {
-            self.send(focus, KeyEvent { character: '\0', scancode, pressed }.to_event());
+            self.send(focus, KeyEvent { character: typed, scancode, pressed }.to_event());
         }
     }
 }
@@ -556,7 +583,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Bridge {
                 "xdg_wm_base" => b.wm = Some(reg.bind(name, 1, qh, ())),
                 "zxdg_decoration_manager_v1" => b.decorations = Some(reg.bind(name, 1, qh, ())),
                 "wl_output" => drop(reg.bind::<wl_output::WlOutput, _, _>(name, 1, qh, ())),
-                "wl_seat" => drop(reg.bind::<wl_seat::WlSeat, _, _>(name, 1, qh, ())),
+                "wl_seat" => b.seat = Some(reg.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -648,7 +675,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Bridge {
                 b.buttons = [false; 3];
             }
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => b.send(focus, mouse(surface_x, surface_y)),
-            wl_pointer::Event::Button { button, state, .. } => {
+            wl_pointer::Event::Button { serial, button, state, .. } => {
+                if state == WEnum::Value(wl_pointer::ButtonState::Pressed) {
+                    b.press = serial;
+                }
                 let i = match button {
                     0x110 => 0,
                     0x112 => 1,
@@ -763,6 +793,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         keyboard_focus: None,
         pointer_focus: None,
         buttons: [false; 3],
+        seat: None,
+        press: 0,
         xkb: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
         keys: None,
     };

@@ -58,6 +58,8 @@ pub struct Comp {
     pub super_taps: u32,
     /// Last press on a title bar (for double clicks).
     pub last_title_press: Option<(std::time::Instant, u64)>,
+    /// The pointer's picture.
+    pub pointer: crate::decor::Pointer,
     /// Pointer positions are 0..65536 across the screen (inputd), not pixels (Orbital).
     pub absolute_input: bool,
 }
@@ -136,6 +138,7 @@ impl Comp {
             super_alone: false,
             super_taps: 0,
             last_title_press: None,
+            pointer: Default::default(),
             absolute_input: false,
         }
     }
@@ -186,7 +189,7 @@ impl Comp {
                 match self.window_hit(pos) {
                     Some(Hit::Surface(_, s, p)) => Some((s, p)),
                     // A title bar is ours, and covers what is behind it.
-                    Some(Hit::Title(..)) => None,
+                    Some(Hit::Title(..) | Hit::Edge(..)) => None,
                     None => layer(&[Layer::Bottom, Layer::Background]),
                 }
             })

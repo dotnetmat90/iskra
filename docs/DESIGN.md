@@ -1,5 +1,21 @@
 # Iskra design
 
+> **Being replaced (2026-11-30).** The owner finds this design and the mockups in `design/`
+> outdated. The bar is now: **nicer to look at and to use than LXQt, with less CPU and RAM**
+> (measured: DESKTOP-WAYLAND.md, "Against LXQt"). Where this file differs from the rules below,
+> the rules win. The new design has reached the window frames, the pointer, the dock and the
+> launcher. The login screen, Settings and the COSMIC apps' colours still look like before.
+>
+> - **Everything works with the mouse alone.** Iskra is often used through a browser, which keeps
+>   Super and Alt+Tab. Shortcuts are extras.
+> - **Every click answers at once,** even if the app needs time (the dock's amber mark).
+> - **Nothing opens under the dock or off the screen,** and every resizable window has edges to drag.
+> - **One app per job, with a plain name** (Files, Terminal, Text Editor).
+> - **Effects have a budget.** If one costs idle CPU or a screen-sized buffer, make it cheaper or
+>   drop it. Rounded corners are cut out of the window, without a buffer.
+> - Shapes: 12 px window corners, 20 px for panels, 38 px title bars, round buttons, soft shadow
+>   with a 1 px outline, a smooth pointer with resize arrows.
+
 Agreed 2026-11-27. Modern and polished in the style of the best KDE Plasma 6 desktops (floating
 panel, frosted glass, rich wallpaper, colourful app icons), with elementary OS's calm and macOS's
 typography. Native Rust apps on Orbital (iced, like the COSMIC apps already in the image). This is

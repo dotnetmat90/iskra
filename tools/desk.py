@@ -3,7 +3,7 @@
 
 Usage: desk.py OUTDIR step...   (QEMU command line from $DESK_QEMU)
 Steps: wait:<serial text>  sleep:<s>  shot:<name>  click:<x>,<y>  rclick:<x>,<y>
-       move:<x>,<y>  key:<qcode>[+<qcode>...]  type:<text>
+       move:<x>,<y>  drag:<x1>,<y1>,<x2>,<y2>  key:<qcode>[+<qcode>...]  type:<text>
        serial:<text>   type on the serial console (\n = Enter), e.g. log in as root there
        rec:on / rec:off   save a screenshot every DESK_REC_S seconds (default 0.5) into
                           OUTDIR/frames/, for a video: ffmpeg -framerate 2 -i frames/%05d.png ...
@@ -145,6 +145,12 @@ try:
             x, y = map(int, v.split(",")); abs_move(x, y); time.sleep(0.3)
             b = "left" if k == "click" else "right"
             button(b, True); time.sleep(0.15); button(b, False)
+        elif k == "drag":
+            x1, y1, x2, y2 = map(int, v.split(","))
+            abs_move(x1, y1); time.sleep(0.3); button("left", True); time.sleep(0.2)
+            for i in range(1, 21):
+                abs_move(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20); time.sleep(0.04)
+            time.sleep(0.3); button("left", False)
         elif k == "ksim": key("meta_l+0")
         elif k in ("kclick", "krclick"):
             kmove(*map(int, v.split(",")))

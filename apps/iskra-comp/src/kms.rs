@@ -10,6 +10,7 @@ use graphics_ipc::{CpuBackedBuffer, DrmHandle};
 use inputd::{ConsumerHandle, ConsumerHandleEvent};
 use orbclient::Event;
 
+use crate::decor::{Canvas, Pointer, POINTER};
 use crate::output::{Rect, Screen};
 
 pub struct KmsScreen {
@@ -18,7 +19,9 @@ pub struct KmsScreen {
     fb: framebuffer::Handle,
     buffer: CpuBackedBuffer,
     size: (i32, i32),
+    /// Where the pointer's picture was last drawn, and the picture.
     pointer: Option<(i32, i32)>,
+    shape: (Pointer, Canvas),
 }
 
 impl KmsScreen {
@@ -61,7 +64,7 @@ impl KmsScreen {
             eprintln!("iskra-comp: inputd -A {vt}: {status}");
         }
         eprintln!("iskra-comp: display ready on VT {vt}, shadow buffer: {}", buffer.has_shadow_buf());
-        Ok(Self { input, drm, fb, buffer, size: (w.into(), h.into()), pointer: None })
+        Ok(Self { input, drm, fb, buffer, size: (w.into(), h.into()), pointer: None, shape: (Pointer::Arrow, Pointer::Arrow.draw()) })
     }
 }
 
@@ -99,11 +102,17 @@ impl Screen for KmsScreen {
         (out, redraw)
     }
 
-    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32)) -> bool {
-        let cursor_rect = |(x, y): (i32, i32)| Rect::new((x, y).into(), (CURSOR_W, CURSOR_H).into());
+    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32), shape: Pointer) -> bool {
+        let reshaped = self.shape.0 != shape;
+        if reshaped {
+            self.shape = (shape, shape.draw());
+        }
+        let hot = shape.hot();
+        let pointer = (pointer.0 - hot.0, pointer.1 - hot.1);
+        let cursor_rect = |(x, y): (i32, i32)| Rect::new((x, y).into(), (POINTER, POINTER).into());
         let mut area = damage;
         let mut add = |r: Rect| area = Some(area.map_or(r, |a| a.merge(r)));
-        if damage.is_some() || self.pointer != Some(pointer) {
+        if damage.is_some() || reshaped || self.pointer != Some(pointer) {
             // Always repaint both pointer positions: the copy below erases the old one.
             self.pointer.into_iter().for_each(|p| add(cursor_rect(p)));
             add(cursor_rect(pointer));
@@ -124,7 +133,7 @@ impl Screen for KmsScreen {
         for row in y..y + h {
             dst[row * pitch + x..][..w].copy_from_slice(&src[row * stride + x..][..w]);
         }
-        draw_cursor(dst, pitch, self.size, pointer);
+        draw_pointer(dst, pitch, self.size, pointer, &self.shape.1);
 
         self.buffer.sync_rect(x as u32, y as u32, w as u32, h as u32);
         let clip = ClipRect::new(x as u16, y as u16, (x + w) as u16, (y + h) as u16);
@@ -135,19 +144,20 @@ impl Screen for KmsScreen {
     }
 }
 
-const CURSOR_W: i32 = 12;
-const CURSOR_H: i32 = 18;
-
-/// A plain arrow: white with a dark edge. Themed cursors come with the shell.
-fn draw_cursor(dst: &mut [u32], pitch: usize, (w, h): (i32, i32), (px, py): (i32, i32)) {
-    for y in 0..CURSOR_H {
-        let right = if y < 12 { y } else { (17 - y) * 2 };
-        for x in 0..=right.min(CURSOR_W - 1) {
-            let (sx, sy) = (px + x, py + y);
-            if (0..w).contains(&sx) && (0..h).contains(&sy) {
-                let edge = x == 0 || x == right || y == CURSOR_H - 1;
-                dst[sy as usize * pitch + sx as usize] = if edge { 0xff10_1218 } else { 0xffff_ffff };
+/// Blends the pointer's picture (premultiplied) over the frame.
+fn draw_pointer(dst: &mut [u32], pitch: usize, (w, h): (i32, i32), (px, py): (i32, i32), picture: &Canvas) {
+    for y in (-py).max(0)..picture.h.min(h - py) {
+        for x in (-px).max(0)..picture.w.min(w - px) {
+            let s = picture.px[(y * picture.w + x) as usize];
+            let keep = 255 - (s >> 24);
+            if keep == 255 {
+                continue;
             }
+            let d = &mut dst[(py + y) as usize * pitch + (px + x) as usize];
+            let channel = |shift: u32| {
+                ((s >> shift & 255) + (*d >> shift & 255) * keep / 255).min(255) << shift
+            };
+            *d = 0xff00_0000 | channel(16) | channel(8) | channel(0);
         }
     }
 }

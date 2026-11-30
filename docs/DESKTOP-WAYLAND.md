@@ -112,7 +112,10 @@ on the Proxmox demo VM. `iskra-wayland` is the smaller image with toolkit test c
 - If iskra-desktop stops, the greeter returns but the old session's windows stay open, and
   Alt+Tab can reach them. There is no Log out or screen lock.
 - The wallpaper and panel choices in Settings do not affect this desktop yet (the compositor
-  uses the default wallpaper).
+  uses the default wallpaper), and its window is mostly empty.
+- Ctrl+C reaches COSMIC Terminal now (it used to type "c"), but still does not stop a command
+  (PLAN.md R-04).
+- COSMIC apps keep their own colours and title bars, and get no shadow.
 - iskra-orbital has no drag and drop, pointer grab or relative pointer; its clipboard is not
   shared with Wayland apps.
 - The compositor's log showed 14–25 fps while Chromium ran. It counts only frames in which
@@ -121,6 +124,30 @@ on the Proxmox demo VM. `iskra-wayland` is the smaller image with toolkit test c
   display, no vblank.
 - Not tested: real hardware, ARM64, sound, dragging windows or double-clicking title bars (only
   built), 1920x1080.
+
+## Against LXQt
+
+Measured on 2026-11-30 on the same kind of virtual machine (KVM, q35, 4 CPUs, 3 GB, standard VGA at
+1280x800), logged in and idle. LXQt: Debian 13, lxqt-panel 2.1.4, xfwm4, Xorg, default packages. One
+boot each. CPU is the whole VM as the host sees it, in % of one core (20 s samples). Iskra
+**includes** the driver VM, which Debian has no need for.
+
+| Idle | LXQt | Iskra | |
+|---|---|---|---|
+| RAM used, whole system (`free -m`) | 591 MB | 362 MB | **Iskra 39% less** |
+| CPU, whole VM | 1.8-2.1% | 7.6-7.9% (10.5% before the driver VM could sleep) | **LXQt still wins** |
+
+- The RAM figure is from just before the driver VM's last change. The two systems count memory in
+  their own ways, and Debian starts services Iskra does not have (NetworkManager, PipeWire, ...).
+- Iskra with background Chromium (off by default) used 22-28% of a core once settled, with peaks up
+  to 94% in its first 12 minutes. It did not hang in 30 minutes, but it cannot be the default at that
+  cost. Its VMM process also has about 300 MB of its own. The suspect is the 270 MB initramfs, which
+  is read into memory whole; not confirmed.
+- **Next for CPU:** find out what is left (processes explained less than half of the 10.5%),
+  then have the compositor (60 Hz), the shell (60 ms) and iced (50 ms recheck, R-02) wait for
+  events. **Target: under 2%, with the driver VM.**
+- Apps while open (private memory): Files 57 MB, Text Editor 50 MB, Terminal 47 MB. LXQt's apps were
+  not measured.
 
 ## GPU acceleration
 

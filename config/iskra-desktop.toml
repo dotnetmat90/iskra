@@ -7,11 +7,17 @@
 include = ["iskra-hv-lite.toml"]
 
 [general]
-filesystem_size = 1536
+filesystem_size = 2048
 
 [packages]
 iskra-comp = "source"
 iskra-desktop = "source"
+# Files, terminal and text editor (GPL-3.0, separate programs; overlay/recipes/cosmic has their
+# exact revisions). 47-57 MB of RAM each while open; about 10 minutes to build the first time.
+cosmic-files = "source"
+cosmic-term = "source"
+cosmic-edit = "source"
+cosmic-icons = "source"
 
 # Root: the compositor (display, input) and iskra-orbital (/scheme/orbital). The greeter starts
 # the shell, and so every app, as the user who logs in. iskra-keep starts all of it again if the

@@ -24,7 +24,7 @@ Status as of 2026-11-29. "Tested" means run end to end; the hardware it ran on i
 | MSI / MSI-X | yes | no | needs the APIC |
 | VPID / ASID tagging, VMRESUME fast path | yes | partial | SVM uses ASID 1 with flushes; VT-x does VMCLEAR + VMLAUNCH every run |
 | TSC offsetting, invariant TSC | yes | partial | guest sees the host TSC (offset 0) |
-| HLT / PAUSE exits, idle | yes | yes (HLT) | idle guests sleep in the VMM until the next timer tick |
+| HLT / PAUSE exits, idle | yes | yes (HLT) | idle guests sleep in the VMM until the next timer tick; headless guests without network or devices get a one-shot APIC timer and are polled every 50 ms instead of every 1 ms |
 | Memory: demand-populated guest RAM | yes | yes | 4 KiB pages; no huge pages, no ballooning |
 | Instruction emulation for MMIO | yes | **no** | MMIO exits reach the VMM undecoded; devices use port I/O instead |
 | Suspend / resume, snapshots, live migration | yes (experimental) | no | |

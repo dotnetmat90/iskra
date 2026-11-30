@@ -6,10 +6,12 @@ use smithay::{
     utils::Transform,
 };
 
-pub const TITLE_H: i32 = 34;
+pub const TITLE_H: i32 = 38;
 /// How far shadows reach beyond the window.
-pub const SHADOW: i32 = 36;
-const RADIUS: f32 = 10.0;
+pub const SHADOW: i32 = 40;
+pub const RADIUS: f32 = 12.0;
+/// Title bars, and the edge of rounded corners.
+const HEADER: u32 = 0x1b1e27;
 
 /// Title bar buttons, from the right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +21,7 @@ pub enum Button {
     Minimize,
 }
 const BUTTONS: [Button; 3] = [Button::Close, Button::Maximize, Button::Minimize];
-const BUTTON_W: i32 = 30;
+const BUTTON_W: i32 = 34;
 
 /// The button at (x, y) of a title bar `w` wide.
 pub fn button_at(w: i32, x: i32, y: i32) -> Option<Button> {
@@ -120,12 +122,11 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
     let rad = if key.maximized { 0.0 } else { RADIUS };
     // Taller than the bar, so only the top corners are round.
     let shape = (0.0, 0.0, w as f32, h as f32 + 2.0 * RADIUS);
-    let (bg, fg) = if key.active { (0x292c30, 0.95) } else { (0x202326, 0.6) };
+    let (bg, fg) = if key.active { (HEADER, 0.95) } else { (0x171a21, 0.55) };
     c.fill(bg, 1.0, |x, y| sd_rrect(x, y, shape, rad));
+    // A line of light along the top edge only; the outline is part of the shadow.
     if !key.maximized {
-        c.fill(0xffffff, if key.active { 0.18 } else { 0.1 }, |x, y| {
-            (sd_rrect(x, y, shape, rad) + 0.5).abs() - 0.5
-        });
+        c.fill(0xffffff, 0.07, |x, y| ((sd_rrect(x, y, shape, rad) + 0.5).abs() - 0.5).max(y - RADIUS));
     }
 
     let buttons_w = 3 * BUTTON_W + 12;
@@ -140,22 +141,19 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
             title.push('…');
         }
         if room > 20.0 {
-            c.text(font, &title, 13.5, (w as f32 - width(&title)) / 2.0, 22.0, 0xffffff, fg);
+            c.text(font, &title, 13.5, (w as f32 - width(&title)) / 2.0, 24.0, 0xffffff, fg);
         }
     }
 
     for (i, b) in BUTTONS.iter().enumerate() {
         let (cx, cy) = ((w - 6 - i as i32 * BUTTON_W - BUTTON_W / 2) as f32, h as f32 / 2.0);
         let hover = key.hover == Some(*b);
-        let circle = move |x: f32, y: f32| (x - cx).hypot(y - cy) - 10.0;
-        let mut ink = if key.active { 0xfcfcfc } else { 0x9a9da0 };
+        let circle = move |x: f32, y: f32| (x - cx).hypot(y - cy) - 12.0;
+        let ink = if key.active || hover { 0xf2f4f8 } else { 0x8a8f9c };
         match b {
-            Button::Close if hover => c.fill(0xda4453, 1.0, circle),
-            _ if hover => {
-                c.fill(0xfcfcfc, 1.0, circle);
-                ink = 0x292c30;
-            }
-            _ => {}
+            Button::Close if hover => c.fill(0xe5484d, 1.0, circle),
+            _ if hover => c.fill(0xffffff, 0.16, circle),
+            _ => c.fill(0xffffff, if key.active { 0.07 } else { 0.04 }, circle),
         }
         match b {
             Button::Close => {
@@ -163,25 +161,28 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
                 c.line(ink, (cx - 4.0, cy + 4.0), (cx + 4.0, cy - 4.0));
             }
             Button::Maximize if key.maximized => {
-                for (a, b) in [((0.0, -5.0), (5.0, 0.0)), ((5.0, 0.0), (0.0, 5.0)), ((0.0, 5.0), (-5.0, 0.0)), ((-5.0, 0.0), (0.0, -5.0))] {
-                    c.line(ink, (cx + a.0, cy + a.1), (cx + b.0, cy + b.1));
-                }
+                // Two squares, one behind the other.
+                let (front, back) = ((cx - 5.0, cy - 2.5, 7.5, 7.5), (cx - 2.5, cy - 5.0, 7.5, 7.5));
+                c.fill(ink, 1.0, |x, y| sd_rrect(x, y, front, 2.0).abs() - 0.75);
+                c.fill(ink, 1.0, |x, y| {
+                    (sd_rrect(x, y, back, 2.0).abs() - 0.75).max(1.0 - sd_rrect(x, y, front, 2.0))
+                });
             }
-            Button::Maximize | Button::Minimize => {
-                let d = if *b == Button::Maximize { 2.5 } else { -2.5 };
-                c.line(ink, (cx - 5.0, cy + d), (cx, cy - d));
-                c.line(ink, (cx, cy - d), (cx + 5.0, cy + d));
+            Button::Maximize => {
+                let square = (cx - 4.5, cy - 4.5, 9.0, 9.0);
+                c.fill(ink, 1.0, |x, y| sd_rrect(x, y, square, 2.0).abs() - 0.75);
             }
+            Button::Minimize => c.line(ink, (cx - 4.5, cy), (cx + 4.5, cy)),
         }
     }
     c.buffer()
 }
 
 /// The shadow and outline around a w*h window, as four strips (offset from the window's corner,
-/// buffer). The middle is left out, so nothing transparent is blended over the window.
+/// buffer). Most of the middle is left out: it would only cost memory.
 pub fn shadow(w: i32, h: i32, active: bool) -> Vec<((i32, i32), MemoryRenderBuffer)> {
     let m = SHADOW;
-    let strength = if active { 0.55 } else { 0.3 };
+    let (strength, line) = if active { (0.5, 0.2) } else { (0.28, 0.12) };
     let strip = |x0: i32, y0: i32, sw: i32, sh: i32| {
         let mut c = Canvas::new(sw, sh);
         for y in 0..sh {
@@ -190,6 +191,10 @@ pub fn shadow(w: i32, h: i32, active: bool) -> Vec<((i32, i32), MemoryRenderBuff
                 // Moved down a little: the light comes from above.
                 let d = sd_rrect(px, py, (0.0, 6.0, w as f32, h as f32), RADIUS).max(0.0) / (m - 6) as f32;
                 c.blend(x, y, 0, strength * (1.0 - d).max(0.0).powi(2));
+                let edge = sd_rrect(px, py, (0.0, 0.0, w as f32, h as f32), RADIUS);
+                // Behind the stepped cut of the corners (see `corner_rows`): their smooth edge.
+                c.blend(x, y, HEADER, (0.5 - edge).clamp(0.0, 1.0));
+                c.blend(x, y, 0xffffff, line * (1.0 - (edge - 0.5).abs()).clamp(0.0, 1.0));
             }
         }
         ((x0, y0), c.buffer())
@@ -197,8 +202,119 @@ pub fn shadow(w: i32, h: i32, active: bool) -> Vec<((i32, i32), MemoryRenderBuff
     vec![
         // The top strip includes the rounded corners, which the title bar leaves open.
         strip(-m, -m, w + 2 * m, m + RADIUS as i32),
-        strip(-m, RADIUS as i32, m, h - RADIUS as i32),
-        strip(w, RADIUS as i32, m, h - RADIUS as i32),
-        strip(-m, h, w + 2 * m, m),
+        strip(-m, RADIUS as i32, m, h - 2 * RADIUS as i32),
+        strip(w, RADIUS as i32, m, h - 2 * RADIUS as i32),
+        strip(-m, h - RADIUS as i32, w + 2 * m, m + RADIUS as i32),
     ]
+}
+
+/// How to cut the bottom corners round: (rows above the bottom edge, how many rows, how much to
+/// leave out on each side), from the bottom up. Never outside the arc.
+pub fn corner_rows() -> Vec<(i32, i32, i32)> {
+    let mut out: Vec<(i32, i32, i32)> = Vec::new();
+    for row in 0..RADIUS as i32 {
+        let dy = RADIUS - row as f32;
+        let inset = (RADIUS - (RADIUS * RADIUS - dy * dy).max(0.0).sqrt()).ceil() as i32;
+        match out.last_mut() {
+            Some((_, n, i)) if *i == inset => *n += 1,
+            _ => out.push((row, 1, inset)),
+        }
+    }
+    out
+}
+
+/// What the pointer looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pointer {
+    #[default]
+    Arrow,
+    /// Resizing: left-right, up-down, and the two diagonals (the first is like "\\").
+    Horizontal,
+    Vertical,
+    Diagonal,
+    Antidiagonal,
+}
+
+pub const POINTER: i32 = 32;
+
+/// Signed distance to a polygon (Inigo Quilez's method).
+fn sd_polygon(p: (f32, f32), v: &[(f32, f32)]) -> f32 {
+    let (mut d, mut s) = (f32::MAX, 1.0);
+    for i in 0..v.len() {
+        let (a, b) = (v[i], v[(i + v.len() - 1) % v.len()]);
+        let (ex, ey, wx, wy) = (b.0 - a.0, b.1 - a.1, p.0 - a.0, p.1 - a.1);
+        let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+        d = d.min((wx - ex * t).hypot(wy - ey * t));
+        let c = [p.1 >= a.1, p.1 < b.1, ex * wy > ey * wx];
+        if c.iter().all(|c| *c) || c.iter().all(|c| !*c) {
+            s = -s;
+        }
+    }
+    s * d
+}
+
+impl Pointer {
+    /// Its hot spot within its POINTER * POINTER picture.
+    pub fn hot(self) -> (i32, i32) {
+        if self == Pointer::Arrow { (4, 3) } else { (POINTER / 2, POINTER / 2) }
+    }
+
+    /// Dark with a white rim and a soft shadow, so it can be seen on anything.
+    pub fn draw(self) -> Canvas {
+        let arrow = [(4.5, 3.5), (4.5, 20.5), (8.7, 16.8), (11.6, 23.2), (14.6, 21.9), (11.8, 15.6), (17.2, 15.2)];
+        // A double arrow along the x axis, around (0, 0).
+        let double = [
+            (-10.0, 0.0), (-4.5, -5.0), (-4.5, -1.6), (4.5, -1.6), (4.5, -5.0),
+            (10.0, 0.0), (4.5, 5.0), (4.5, 1.6), (-4.5, 1.6), (-4.5, 5.0),
+        ];
+        let turn = match self {
+            Pointer::Arrow | Pointer::Horizontal => 0.0,
+            Pointer::Vertical => 0.25,
+            Pointer::Diagonal => 0.125,
+            Pointer::Antidiagonal => -0.125,
+        };
+        let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+        let c = POINTER as f32 / 2.0;
+        let turned: Vec<_> = double.iter().map(|(x, y)| (c + x * cos - y * sin, c + x * sin + y * cos)).collect();
+        let shape: &[(f32, f32)] = if self == Pointer::Arrow { &arrow } else { &turned };
+        let mut out = Canvas::new(POINTER, POINTER);
+        for y in 0..POINTER {
+            for x in 0..POINTER {
+                let d = sd_polygon((x as f32 + 0.5, y as f32 - 1.0), shape);
+                out.blend(x, y, 0, 0.35 * (1.0 - d / 4.0).clamp(0.0, 1.0).powi(2));
+            }
+        }
+        out.fill(0xffffff, 1.0, |x, y| sd_polygon((x, y), shape) - 1.4);
+        out.fill(0x14161d, 1.0, |x, y| sd_polygon((x, y), shape));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_are_cut_inside_the_arc() {
+        let rows = corner_rows();
+        assert_eq!(rows.iter().map(|r| r.1).sum::<i32>(), RADIUS as i32);
+        assert!(rows.windows(2).all(|w| w[0].2 > w[1].2 && w[0].0 + w[0].1 == w[1].0));
+        for (from, n, inset) in rows {
+            for row in from..from + n {
+                // The outermost corner of the first pixel kept in this row.
+                let (dx, dy) = (RADIUS - inset as f32, RADIUS - row as f32);
+                assert!(dx.hypot(dy) <= RADIUS + 0.01, "row {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn pointers_fit_and_start_at_their_hot_spot() {
+        for p in [Pointer::Arrow, Pointer::Horizontal, Pointer::Vertical, Pointer::Diagonal, Pointer::Antidiagonal] {
+            let c = p.draw();
+            let (x, y) = p.hot();
+            assert!(c.px[(y * POINTER + x) as usize] >> 24 > 128, "{p:?}");
+            assert!((0..POINTER).all(|i| c.px[(i * POINTER + POINTER - 1) as usize] >> 24 < 128), "{p:?}");
+        }
+    }
 }

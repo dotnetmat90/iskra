@@ -11,7 +11,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::State,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Point, Rectangle, Size, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData},
@@ -19,11 +19,16 @@ use smithay::{
 };
 
 use crate::{
-    decor::{button_at, Button, TitleKey, TITLE_H},
+    decor::{button_at, Button, Pointer, TitleKey, TITLE_H},
+    grabs::resize_grab::ResizeEdge,
     Comp,
 };
 
 pub type LRect = Rectangle<i32, Logical>;
+
+/// How far outside a window its edges can be grabbed, and how long its corners are.
+const GRIP: i32 = 8;
+const CORNER: i32 = 22;
 
 pub struct WinState {
     pub id: u64,
@@ -85,6 +90,43 @@ fn title_h(window: &Window) -> i32 {
 pub enum Hit {
     Surface(Window, WlSurface, Point<f64, Logical>),
     Title(Window, Option<Button>),
+    Edge(Window, ResizeEdge),
+}
+
+fn pointer_for(edges: ResizeEdge) -> Pointer {
+    let (x, y) = (ResizeEdge::LEFT | ResizeEdge::RIGHT, ResizeEdge::TOP | ResizeEdge::BOTTOM);
+    match (edges.intersects(x), edges.intersects(y)) {
+        (true, false) => Pointer::Horizontal,
+        (false, true) => Pointer::Vertical,
+        _ if edges == ResizeEdge::TOP_LEFT || edges == ResizeEdge::BOTTOM_RIGHT => Pointer::Diagonal,
+        _ => Pointer::Antidiagonal,
+    }
+}
+
+/// The app does not want its window resized.
+fn fixed_size(window: &Window) -> bool {
+    with_states(window.toplevel().unwrap().wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let (min, max) = (cached.current().min_size, cached.current().max_size);
+        max.w > 0 && max.h > 0 && min == max
+    })
+}
+
+/// Which edges of `r` the point just outside it is at; None further away.
+fn edges_at(r: LRect, at: Point<i32, Logical>) -> Option<ResizeEdge> {
+    let outer = LRect::new((r.loc.x - GRIP, r.loc.y - GRIP).into(), (r.size.w + 2 * GRIP, r.size.h + 2 * GRIP).into());
+    if !outer.contains(at) || r.contains(at) {
+        return None;
+    }
+    let (x, y) = (at.x - r.loc.x, at.y - r.loc.y);
+    let (w, h) = (r.size.w, r.size.h);
+    let (beside, above) = (!(0..w).contains(&x), !(0..h).contains(&y));
+    let mut edges = ResizeEdge::empty();
+    edges.set(ResizeEdge::LEFT, x < 0 || above && x < CORNER);
+    edges.set(ResizeEdge::RIGHT, x >= w || above && x >= w - CORNER);
+    edges.set(ResizeEdge::TOP, y < 0 || beside && y < CORNER);
+    edges.set(ResizeEdge::BOTTOM, y >= h || beside && y >= h - CORNER);
+    Some(edges)
 }
 
 impl Comp {
@@ -108,10 +150,18 @@ impl Comp {
             let h = title_h(window);
             let bar = LRect::new((loc.x, loc.y - h).into(), (geo.size.w, h).into());
             let at = pos.to_i32_floor::<i32>();
-            (h > 0 && bar.contains(at)).then(|| {
+            if h == 0 {
+                return None; // it draws its own edges
+            }
+            if bar.contains(at) {
                 let b = button_at(geo.size.w, at.x - bar.loc.x, at.y - bar.loc.y);
-                Hit::Title(window.clone(), b)
-            })
+                return Some(Hit::Title(window.clone(), b));
+            }
+            if win(window).snapped.is_some() || fixed_size(window) {
+                return None;
+            }
+            let all = LRect::new(bar.loc, (geo.size.w, geo.size.h + h).into());
+            edges_at(all, at).map(|e| Hit::Edge(window.clone(), e))
         })
     }
 
@@ -134,6 +184,16 @@ impl Comp {
             return;
         }
         let (area, th) = (self.work_area(), title_h(window));
+        // Never larger than the free space: the rest would be under the dock.
+        let fits = Size::from((size.w.min(area.size.w - 2 * GRIP), size.h.min(area.size.h - th - 2 * GRIP)));
+        let size = if fits == size || fixed_size(window) {
+            size
+        } else {
+            let toplevel = window.toplevel().unwrap();
+            toplevel.with_pending_state(|s| s.size = Some(fits));
+            toplevel.send_pending_configure();
+            fits
+        };
         // Each further window a little lower and to the right.
         let step = self.space.elements().filter(|w| win(w).opened.is_some()).count() as i32 % 6 * 28;
         let x = area.loc.x + (area.size.w - size.w) / 2 + step;
@@ -194,12 +254,7 @@ impl Comp {
     pub fn snap(&mut self, window: &Window, area: Option<LRect>, maximized: bool) {
         let Some(loc) = self.space.element_location(window) else { return };
         let toplevel = window.toplevel().unwrap();
-        let fixed = with_states(toplevel.wl_surface(), |states| {
-            let mut cached = states.cached_state.get::<SurfaceCachedState>();
-            let (min, max) = (cached.current().min_size, cached.current().max_size);
-            max.w > 0 && max.h > 0 && min == max
-        });
-        if fixed {
+        if fixed_size(window) {
             toplevel.send_pending_configure();
             return;
         }
@@ -243,10 +298,16 @@ impl Comp {
     /// The pointer moved: updates which title bar button is lit.
     pub fn update_hover(&mut self, pos: Point<f64, Logical>) {
         let over_layer = self.layer_under(pos, &crate::input::TOP_LAYERS).is_some();
-        let hit = match self.window_hit(pos) {
-            Some(Hit::Title(w, b)) if !over_layer => Some((w, b)),
-            _ => None,
-        };
+        let (mut hit, mut shape) = (None, Pointer::Arrow);
+        match self.window_hit(pos) {
+            Some(Hit::Title(w, b)) if !over_layer => hit = Some((w, b)),
+            Some(Hit::Edge(_, e)) if !over_layer => shape = pointer_for(e),
+            _ => {}
+        }
+        // While a window is being resized, the pointer keeps its arrows.
+        if !self.seat.get_pointer().unwrap().is_grabbed() {
+            self.pointer = shape;
+        }
         for w in self.space.elements() {
             win_mut(w).hover = hit.as_ref().filter(|(h, _)| h == w).and_then(|(_, b)| *b);
         }

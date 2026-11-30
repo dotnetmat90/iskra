@@ -17,7 +17,8 @@ use smithay::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 render_elements,
                 surface::WaylandSurfaceRenderElement,
-                AsRenderElements, Kind,
+                utils::CropRenderElement,
+                AsRenderElements, Element, Kind,
             },
             pixman::PixmanRenderer,
             utils::draw_render_elements,
@@ -38,7 +39,7 @@ use smithay::{
 };
 
 use crate::{
-    decor::{self, sd_rrect, TitleKey, TITLE_H},
+    decor::{self, sd_rrect, Pointer, TitleKey, TITLE_H},
     effects,
     shell::{names, win, win_mut},
     Comp,
@@ -55,12 +56,13 @@ pub trait Screen {
     /// Pending input. The second value is true when the whole screen must be redrawn.
     fn events(&mut self) -> (Vec<Event>, bool);
     /// Shows `damage` (if any) of the frame `src`, which is `stride` pixels wide, and the pointer.
-    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32)) -> bool;
+    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32), shape: Pointer) -> bool;
 }
 
 render_elements! {
     SceneElement<=PixmanRenderer>;
     Surface=WaylandSurfaceRenderElement<PixmanRenderer>,
+    Cropped=CropRenderElement<WaylandSurfaceRenderElement<PixmanRenderer>>,
     Memory=MemoryRenderBufferRenderElement<PixmanRenderer>,
 }
 
@@ -113,7 +115,35 @@ impl Painter {
         let alpha = progress(opened);
         let y = loc.y + ((1.0 - alpha) * 14.0) as i32; // rises into place
         let origin = Point::<i32, Physical>::from((loc.x - geo.loc.x, y - geo.loc.y));
-        out.extend(window.render_elements::<SceneElement>(r, origin, Scale::from(1.0), alpha));
+        type Surface = WaylandSurfaceRenderElement<PixmanRenderer>;
+        let scale = Scale::from(1.0);
+        if win(window).ssd && win(window).snapped.is_none() {
+            // Round bottom corners: the window in pieces, its last rows ever narrower. This needs
+            // no buffer of its own, and damage tracking works as usual.
+            let (x, w, bottom) = (loc.x, geo.size.w, y + geo.size.h);
+            let body = Rect::new((x, y).into(), (w, geo.size.h).into());
+            let rows = decor::corner_rows();
+            let upper = Rect::new((x, y).into(), (w, (geo.size.h - decor::RADIUS as i32).max(0)).into());
+            let cut = rows.iter().map(|(row, n, inset)| {
+                Rect::new((x + inset, bottom - row - n).into(), ((w - 2 * inset).max(0), *n).into())
+            });
+            let cut: Vec<Rect> = std::iter::once(upper).chain(cut).collect();
+            // Menus may reach outside the window: they stay whole, and in front.
+            for e in window.render_elements::<Surface>(r, origin, scale, alpha) {
+                if !body.contains_rect(e.geometry(scale)) {
+                    out.push(e.into());
+                }
+            }
+            for area in cut {
+                for e in window.render_elements::<Surface>(r, origin, scale, alpha) {
+                    if body.contains_rect(e.geometry(scale)) {
+                        out.extend(CropRenderElement::from_element(e, scale, area).map(SceneElement::from));
+                    }
+                }
+            }
+        } else {
+            out.extend(window.render_elements::<SceneElement>(r, origin, scale, alpha));
+        }
 
         let mut st = win_mut(window);
         if !st.ssd {
@@ -162,8 +192,7 @@ impl Painter {
                 // The radii iskra-desktop gives its surfaces.
                 let radius = match layer.namespace() {
                     "iskra-topbar" => 0.0,
-                    "iskra-panel" => 14.0,
-                    n if n.starts_with("iskra-") => 16.0,
+                    n if n.starts_with("iskra-") => 20.0,
                     _ => continue,
                 };
                 glass.push(Glass { rect, radius, alpha });
@@ -318,7 +347,7 @@ pub fn init(
 
         let pointer = state.seat.get_pointer().unwrap().current_location();
         let (src, stride) = pixels(&mut frame_buf, h);
-        if screen.present(src, stride, damage, (pointer.x as i32, pointer.y as i32)) {
+        if screen.present(src, stride, damage, (pointer.x as i32, pointer.y as i32), state.pointer) {
             frames += 1;
             render += rendered;
             // Saturating: Redox's monotonic clock can step back, and statistics must not end the session.

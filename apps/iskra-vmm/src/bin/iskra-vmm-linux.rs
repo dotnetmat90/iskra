@@ -180,7 +180,9 @@ fn main() -> io::Result<()> {
     // vCPUs: --cpus, else (Chromium) up to 4 but leave the host one CPU; plain Linux gets 1.
     let host_cpus = host_cpu_count();
     let ncpus = cpus_arg.unwrap_or(if chromium { host_cpus.saturating_sub(1).clamp(1, 4) } else { 1 });
-    let smp = ncpus > 1;
+    // Headless VMs get the local APIC even with one vCPU: its one-shot timer lets Linux stop the
+    // periodic tick when idle (the PIT is always periodic here).
+    let smp = ncpus > 1 || headless;
     if !(64 << 20..=FB_AT).contains(&ram) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "--ram: 64 MiB up to 3328 MiB"));
     }
@@ -283,7 +285,10 @@ fn main() -> io::Result<()> {
             Err(e) => eprintln!("[iskra-vmm-linux] --disk {path}: {e}"),
         }
     }
+    // Nothing outside the guest can interrupt it, so nothing has to be polled while it is idle.
+    let quiet = headless && no_net && m.device.is_none();
     let shared = Arc::new(Shared {
+        quiet,
         machine: Mutex::new(m),
         apics: (0..ncpus).map(|i| Mutex::new(Lapic::new(i, i == 0))).collect(),
         wake: (0..ncpus).map(|_| Condvar::new()).collect(),
@@ -323,6 +328,8 @@ struct Shared {
     vcpus: Vec<Arc<Vm>>,
     ncpus: u32,
     smp: bool,
+    /// No network and no passed-through device: poll rarely while the guest is idle.
+    quiet: bool,
     ram: u64,
     start: Instant,
     exits: AtomicU64,
@@ -370,12 +377,18 @@ impl Shared {
     }
 }
 
+/// How long threads sleep at most while a `quiet` guest is idle.
+const QUIET_POLL: Duration = Duration::from_millis(50);
+
 /// The device and timer thread.
 fn ticker(sh: Arc<Shared>, mem: Arc<Vm>, input: Receiver<u8>, ui: Receiver<Ui>) {
     let debug = env::var_os("ISKRA_VMM_DEBUG").is_some();
     let mut next_report = Instant::now();
+    let mut pit_on = true;
     loop {
-        sleep(Duration::from_millis(1));
+        // A halted vCPU wakes for its own APIC timer (vcpu_loop), so this thread is not needed then.
+        let idle = sh.quiet && !pit_on && sh.stats.iter().all(|st| st[2].load(Ordering::Relaxed) == 1);
+        sleep(if idle { QUIET_POLL } else { Duration::from_millis(1) });
         if debug && Instant::now() >= next_report {
             next_report = Instant::now() + Duration::from_secs(5);
             for i in 0..sh.ncpus as usize {
@@ -403,6 +416,7 @@ fn ticker(sh: Arc<Shared>, mem: Arc<Vm>, input: Receiver<u8>, ui: Receiver<Ui>) 
             let _ = m.poll_device();
             m.poll_virtio(&mem);
             m.tick();
+            pit_on = m.next_tick.is_some() && m.pic_mask & 1 == 0;
             m.next_irq().is_some()
         };
         let now = unsafe { _rdtsc() };
@@ -547,8 +561,10 @@ fn vcpu_loop(sh: &Shared, i: usize) -> io::Result<()> {
                     if a.check_timer(now) {
                         break;
                     }
-                    let wait = a.next_timer().map_or(Duration::from_millis(10), |t| {
-                        Duration::from_micros((t.saturating_sub(now) * 1000 / TSC_KHZ.load(Ordering::Relaxed).max(1)).min(10_000))
+                    let most = if sh.quiet { QUIET_POLL } else { Duration::from_millis(10) };
+                    let wait = a.next_timer().map_or(most, |t| {
+                        let micros = t.saturating_sub(now) as u128 * 1000 / TSC_KHZ.load(Ordering::Relaxed).max(1) as u128;
+                        Duration::from_micros(micros.min(most.as_micros()) as u64)
                     });
                     a = sh.wake[i].wait_timeout(a, wait).unwrap().0;
                 }

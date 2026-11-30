@@ -15,6 +15,35 @@ fn symbol(body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// What an app is, from its name, app id or window title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Files,
+    Terminal,
+    Web,
+    Editor,
+    Settings,
+    Other,
+}
+
+pub fn kind(name: &str) -> Kind {
+    let n = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    if has(&["term", "console", ": /"]) {
+        Kind::Terminal
+    } else if has(&["chrom", "browser", "netsurf", "linux vm"]) {
+        Kind::Web
+    } else if has(&["setting"]) {
+        Kind::Settings
+    } else if has(&["file"]) {
+        Kind::Files
+    } else if has(&["edit"]) {
+        Kind::Editor
+    } else {
+        Kind::Other
+    }
+}
+
 /// The icon for an app, from its name and command.
 pub fn for_app(name: &str) -> Vec<u8> {
     let n = name.to_lowercase();

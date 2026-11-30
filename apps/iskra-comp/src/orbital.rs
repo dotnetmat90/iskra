@@ -2,6 +2,7 @@
 
 use orbclient::{Color, Event, Renderer, Window, WindowFlag};
 
+use crate::decor::Pointer;
 use crate::output::{Rect, Screen};
 
 pub struct OrbitalScreen(Window);
@@ -23,7 +24,7 @@ impl Screen for OrbitalScreen {
         (self.0.events().collect(), false)
     }
 
-    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, _: (i32, i32)) -> bool {
+    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, _: (i32, i32), _: Pointer) -> bool {
         if damage.is_none() {
             return false;
         }
