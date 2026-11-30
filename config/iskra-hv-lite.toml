@@ -27,6 +27,9 @@ base = "source"
 # Built from source to hide the pointer during the splash (system/orbital/).
 orbital = "source"
 iskra-shell = "source"
+# From source: the package server lists orbterm without a checksum or size (2026-11-30), which the
+# cookbook takes for an empty package, so the image silently got no terminal.
+orbterm = "source"
 
 # Start Orbital with Iskra's greeter and panel instead of orblogin and launcher
 # (overrides config/desktop-minimal.toml).
