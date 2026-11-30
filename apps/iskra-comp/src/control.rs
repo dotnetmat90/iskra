@@ -1,0 +1,102 @@
+//! Control socket for the shell: $XDG_RUNTIME_DIR/iskra-comp.sock, mode 0600. (Smithay's
+//! foreign-toplevel protocol can list windows but not focus, minimise or close them.)
+//!
+//! Requests are lines; every reply ends with an empty line.
+//!   list            "super <n>" (n grows with each tap of Super), then one line per window:
+//!                   id, active (0/1), minimised (0/1), app id, title, separated by tabs
+//!   activate <id>   focus and show      minimize <id>      close <id>
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    sync::mpsc,
+    thread,
+};
+
+use smithay::reexports::calloop::{
+    channel::{self, Event},
+    LoopHandle,
+};
+
+use crate::{
+    shell::{names, win},
+    Comp,
+};
+
+type Request = (String, mpsc::Sender<String>);
+
+pub fn init(handle: &LoopHandle<'static, Comp>) -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::path::Path::new(&std::env::var("XDG_RUNTIME_DIR")?).join("iskra-comp.sock");
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    std::env::set_var("ISKRA_COMP_SOCKET", &path);
+
+    let (tx, rx) = channel::channel::<Request>();
+    // Blocking I/O stays on these threads; requests run on the compositor's.
+    thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let tx = tx.clone();
+            thread::spawn(move || serve(conn, tx));
+        }
+    });
+    handle.insert_source(rx, |event, _, state| {
+        if let Event::Msg((line, reply)) = event {
+            let _ = reply.send(state.control(&line));
+        }
+    })?;
+    Ok(())
+}
+
+fn serve(conn: UnixStream, tx: channel::Sender<Request>) {
+    let Ok(mut out) = conn.try_clone() else { return };
+    for line in BufReader::new(conn).lines() {
+        let Ok(line) = line else { return };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx.send((line, reply_tx)).is_err() {
+            return;
+        }
+        let Ok(reply) = reply_rx.recv() else { return };
+        if out.write_all(format!("{reply}\n").as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+impl Comp {
+    fn control(&mut self, line: &str) -> String {
+        let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
+        if cmd == "list" {
+            let focused = self.focused_window();
+            let mut windows: Vec<_> = self.all_windows().filter(|w| win(w).opened.is_some()).collect();
+            windows.sort_by_key(|w| win(w).id); // the taskbar keeps its order
+            let mut out = format!("super {}\n", self.super_taps);
+            for w in windows {
+                let (title, app) = names(w);
+                let clean = |s: String| s.replace(['\t', '\n', '\r'], " ");
+                out += &format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    win(w).id,
+                    (focused.as_ref() == Some(w)) as u8,
+                    win(w).hidden_at.is_some() as u8,
+                    clean(app),
+                    clean(title)
+                );
+            }
+            return out;
+        }
+        let window = arg.parse().ok().and_then(|id: u64| self.all_windows().find(|w| win(w).id == id).cloned());
+        if let Some(window) = window {
+            match cmd {
+                "activate" => self.focus_window(Some(&window)),
+                "minimize" => self.minimize(&window),
+                "close" => window.toplevel().unwrap().send_close(),
+                _ => {}
+            }
+        }
+        String::new()
+    }
+}

@@ -1,0 +1,57 @@
+[package]
+name = "iskra-comp"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra's Wayland compositor (Smithay, CPU-rendered with pixman)"
+license = "MIT"
+
+[[bin]]
+name = "iskra-comp"
+path = "src/main.rs"
+
+# Bare wl_shm + xdg-shell client: shows whether the compositor works without any GUI toolkit.
+[[bin]]
+name = "iskra-wl-test"
+path = "src/wl_test.rs"
+
+# Runs Orbital apps on Wayland.
+[[bin]]
+name = "iskra-orbital"
+path = "src/orbital_bridge.rs"
+
+[dependencies]
+bitflags = "2.2.1"
+memmap2 = "0.9"
+redox-scheme = "0.11.4"
+redox_event = "0.4.8"
+redox_syscall = { version = "0.9", features = ["std"] }
+xkbcommon = "0.9"
+drm = "0.15"
+# The revision Orbital's Cargo.lock uses.
+graphics-ipc = { git = "https://gitlab.redox-os.org/redox-os/base.git", rev = "c4f68cdce365713a9557c84a98642226ae62b073" }
+inputd = { git = "https://gitlab.redox-os.org/redox-os/base.git", rev = "c4f68cdce365713a9557c84a98642226ae62b073" }
+fontdue = "0.9"
+orbclient = { version = "0.4.4", features = ["image"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+
+[dependencies.smithay]
+git = "https://github.com/jackpot51/smithay"
+rev = "13488e2fc469841763495f89db832429534d82f5"
+default-features = false
+features = ["wayland_frontend", "desktop", "renderer_pixman"]
+
+# The Redox ports Smithay's own Cargo.toml patches in (patches only apply from the top crate).
+[patch.crates-io]
+# Recovers lost events on Redox (system/polling: 3.11.0 with a change in src/epoll.rs).
+polling = { path = "../../polling" }
+wayland-backend = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+wayland-client = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+wayland-protocols = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+wayland-protocols-misc = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+wayland-protocols-wlr = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+wayland-server = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+wayland-sys = { git = "https://github.com/jackpot51/wayland-rs.git", rev = "eb316399a4d8747ba27b5dce221a3bd04bf666e2" }
+
+[profile.release]
+opt-level = 3

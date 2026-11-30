@@ -1,0 +1,17 @@
+# iskra-comp: Iskra's Wayland compositor, built on Smithay with the pixman CPU renderer
+# (docs/DESKTOP-WAYLAND.md), and iskra-wl-test, a bare wl_shm client for testing it.
+[package]
+description = "Iskra Wayland compositor (Smithay + pixman)"
+dependencies = ["font-inter", "xkeyboard-config"]
+
+[build]
+template = "custom"
+dependencies = [
+    "libxkbcommon",
+    "pixman",
+]
+script = """
+DYNAMIC_INIT
+"${COOKBOOK_CARGO}" install --path "${COOKBOOK_RECIPE}/crate" --root "${COOKBOOK_STAGE}/usr" \
+    --target-dir "${COOKBOOK_BUILD}/target" ${install_flags}
+"""

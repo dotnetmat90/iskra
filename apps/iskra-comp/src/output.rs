@@ -1,0 +1,358 @@
+//! The output. Two passes into persistent pixman buffers:
+//!  1. `scene`: wallpaper, windows with decorations, lower layers (damage-tracked);
+//!  2. `frame`: a copy of the changed part of `scene`, frosted behind Iskra's own panels, with the
+//!     upper layers drawn on top. Glass is only blurred again when the scene behind it changed.
+//! A `Screen` (an Orbital window, or the display itself) then shows the changed part of `frame`.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use orbclient::Event;
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            damage::OutputDamageTracker,
+            element::{
+                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                render_elements,
+                surface::WaylandSurfaceRenderElement,
+                AsRenderElements, Kind,
+            },
+            pixman::PixmanRenderer,
+            utils::draw_render_elements,
+            Bind, Frame, Offscreen, Renderer,
+        },
+    },
+    desktop::{layer_map_for_output, Window},
+    output::{Mode, Output, PhysicalProperties, Subpixel},
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            EventLoop,
+        },
+        pixman::Image,
+    },
+    utils::{Physical, Point, Rectangle, Scale, Transform},
+    wayland::shell::wlr_layer::Layer,
+};
+
+use crate::{
+    decor::{self, sd_rrect, TitleKey, TITLE_H},
+    effects,
+    shell::{names, win, win_mut},
+    Comp,
+};
+
+pub type Rect = Rectangle<i32, Physical>;
+
+// ponytail: a fixed timer polls input and redraws; wait on the input fd once there is an idle desktop to save power on.
+const FRAME: Duration = Duration::from_micros(16_667);
+const ANIMATION: f32 = 0.18;
+
+pub trait Screen {
+    fn size(&self) -> (i32, i32);
+    /// Pending input. The second value is true when the whole screen must be redrawn.
+    fn events(&mut self) -> (Vec<Event>, bool);
+    /// Shows `damage` (if any) of the frame `src`, which is `stride` pixels wide, and the pointer.
+    fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32)) -> bool;
+}
+
+render_elements! {
+    SceneElement<=PixmanRenderer>;
+    Surface=WaylandSurfaceRenderElement<PixmanRenderer>,
+    Memory=MemoryRenderBufferRenderElement<PixmanRenderer>,
+}
+
+/// A frosted area: behind an Iskra panel.
+#[derive(Clone, Copy, PartialEq)]
+struct Glass {
+    rect: Rect,
+    radius: f32,
+    alpha: f32,
+}
+
+/// 0..=1 progress of an animation that began at `start`, easing out.
+fn progress(start: Instant) -> f32 {
+    let t = (start.elapsed().as_secs_f32() / ANIMATION).min(1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+type Buffer = Image<'static, 'static>;
+
+/// The pixels of one of our buffers.
+fn pixels(buffer: &mut Buffer, h: i32) -> (&mut [u32], usize) {
+    let stride = buffer.stride() / 4;
+    // SAFETY: the buffer is h * stride pixels, owned by the Image we hold mutably.
+    let px = unsafe { std::slice::from_raw_parts_mut(buffer.data() as *mut u32, stride * h as usize) };
+    (px, stride)
+}
+
+struct Painter {
+    font: Option<fontdue::Font>,
+    wallpaper: MemoryRenderBuffer,
+}
+
+impl Painter {
+    fn memory(
+        &self, r: &mut PixmanRenderer, buffer: &MemoryRenderBuffer, at: (i32, i32), alpha: f32,
+    ) -> Option<SceneElement> {
+        let at = Point::<i32, Physical>::from(at).to_f64();
+        MemoryRenderBufferRenderElement::from_buffer(r, at, buffer, Some(alpha), None, None, Kind::Unspecified)
+            .map_err(|err| eprintln!("iskra-comp: decoration: {err}"))
+            .ok()
+            .map(SceneElement::from)
+    }
+
+    /// Front to back: the surface, its title bar, its shadow.
+    fn window(&self, state: &Comp, r: &mut PixmanRenderer, window: &Window, active: bool, out: &mut Vec<SceneElement>) {
+        let (Some(loc), Some(opened)) = (state.space.element_location(window), win(window).opened) else {
+            return;
+        };
+        let geo = window.geometry();
+        let alpha = progress(opened);
+        let y = loc.y + ((1.0 - alpha) * 14.0) as i32; // rises into place
+        let origin = Point::<i32, Physical>::from((loc.x - geo.loc.x, y - geo.loc.y));
+        out.extend(window.render_elements::<SceneElement>(r, origin, Scale::from(1.0), alpha));
+
+        let mut st = win_mut(window);
+        if !st.ssd {
+            return; // it draws its own title bar and shadow
+        }
+        let key = TitleKey {
+            w: geo.size.w,
+            title: names(window).0,
+            active,
+            maximized: st.maximized,
+            hover: st.hover,
+        };
+        if st.title.as_ref().map(|(k, _)| k) != Some(&key) {
+            let buffer = decor::title_bar(&key, self.font.as_ref());
+            st.title = Some((key, buffer));
+        }
+        let top = y - TITLE_H;
+        out.extend(self.memory(r, &st.title.as_ref().unwrap().1, (loc.x, top), alpha));
+        if st.snapped.is_some() {
+            return;
+        }
+        let key = (geo.size.w, geo.size.h + TITLE_H, active);
+        if st.shadow.as_ref().map(|(k, _)| k) != Some(&key) {
+            st.shadow = Some((key, decor::shadow(key.0, key.1, active)));
+        }
+        for ((x, sy), strip) in &st.shadow.as_ref().unwrap().1 {
+            out.extend(self.memory(r, strip, (loc.x + x, top + sy), alpha));
+        }
+    }
+
+    fn layer(
+        &self, output: &Output, r: &mut PixmanRenderer, which: Layer, out: &mut Vec<SceneElement>,
+        mut glass: Option<&mut Vec<Glass>>,
+    ) {
+        let map = layer_map_for_output(output);
+        for layer in map.layers_on(which).rev() {
+            let Some(geo) = map.layer_geometry(layer) else { continue };
+            if geo.size.w == 0 || geo.size.h == 0 {
+                continue;
+            }
+            layer.user_data().insert_if_missing(Instant::now);
+            let alpha = progress(*layer.user_data().get::<Instant>().unwrap());
+            let rect = geo.to_physical(1);
+            out.extend(layer.render_elements::<SceneElement>(r, rect.loc, Scale::from(1.0), alpha));
+            if let Some(glass) = glass.as_deref_mut() {
+                // The radii iskra-desktop gives its surfaces.
+                let radius = match layer.namespace() {
+                    "iskra-panel" => 14.0,
+                    n if n.starts_with("iskra-") => 16.0,
+                    _ => continue,
+                };
+                glass.push(Glass { rect, radius, alpha });
+            }
+        }
+    }
+}
+
+/// Draws cached frost `src` (the size of `g.rect`) into `dst` within `area`, with round corners.
+fn draw_glass(dst: &mut [u32], stride: usize, src: &[u32], g: &Glass, area: Rect) {
+    let Some(a) = area.intersection(g.rect) else { return };
+    let shape = (0.0, 0.0, g.rect.size.w as f32, g.rect.size.h as f32);
+    for y in a.loc.y..a.loc.y + a.size.h {
+        for x in a.loc.x..a.loc.x + a.size.w {
+            let (gx, gy) = (x - g.rect.loc.x, y - g.rect.loc.y);
+            let r = g.radius as i32;
+            let corner = (gx < r || gx >= g.rect.size.w - r) && (gy < r || gy >= g.rect.size.h - r);
+            let mut cov = g.alpha;
+            if corner {
+                cov *= (0.5 - sd_rrect(gx as f32 + 0.5, gy as f32 + 0.5, shape, g.radius)).clamp(0.0, 1.0);
+            }
+            let p = &mut dst[y as usize * stride + x as usize];
+            let s = src[(gy * g.rect.size.w + gx) as usize];
+            *p = 0xff00_0000 | effects::lerp8(*p, s, (cov * 256.0) as u32);
+        }
+    }
+}
+
+pub fn init(
+    event_loop: &mut EventLoop<'static, Comp>,
+    state: &mut Comp,
+    mut screen: Box<dyn Screen>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (w, h) = screen.size();
+    eprintln!("iskra-comp: output {w}x{h}");
+    let mode = Mode { size: (w, h).into(), refresh: 60_000 };
+    let output = Output::new(
+        "iskra-0".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Iskra".into(),
+            model: "Display".into(),
+            serial_number: "0".into(),
+        },
+    );
+    let _global = output.create_global::<Comp>(&state.display_handle);
+    output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
+    output.set_preferred(mode);
+    state.space.map_output(&output, (0, 0));
+    state.screen = (w, h);
+
+    let mut renderer = PixmanRenderer::new()?;
+    let mut new_buffer = || Offscreen::<Buffer>::create_buffer(&mut renderer, Fourcc::Xrgb8888, (w, h).into());
+    let (mut scene, mut frame_buf) = (new_buffer()?, new_buffer()?);
+    let painter = Painter { font: decor::load_font(), wallpaper: effects::wallpaper(w, h) };
+    let mut scene_tracker = OutputDamageTracker::from_output(&output);
+    let mut top_tracker = OutputDamageTracker::from_output(&output);
+    let mut frost: HashMap<(i32, i32, i32, i32), Vec<u32>> = HashMap::new();
+    let mut last_glass: Vec<Glass> = Vec::new();
+    let full = Rect::from_size((w, h).into());
+
+    let mut age = 0;
+    let mut deadline = Instant::now();
+    let (mut frames, mut render, mut present, mut worst, mut report) =
+        (0u32, Duration::ZERO, Duration::ZERO, Duration::ZERO, Instant::now());
+
+    event_loop.handle().insert_source(Timer::immediate(), move |_, _, state| {
+        let (events, redraw) = screen.events();
+        for event in events {
+            state.input_event(event.to_option());
+        }
+        if redraw {
+            age = 0;
+        }
+        let start = Instant::now();
+
+        // Pass 1: the scene.
+        let focused = state.focused_window();
+        let mut elements = Vec::new();
+        for window in state.space.elements().rev() {
+            painter.window(state, &mut renderer, window, focused.as_ref() == Some(window), &mut elements);
+        }
+        for layer in [Layer::Bottom, Layer::Background] {
+            painter.layer(&output, &mut renderer, layer, &mut elements, None);
+        }
+        elements.extend(painter.memory(&mut renderer, &painter.wallpaper, (0, 0), 1.0));
+        let scene_damage: Vec<Rect> = {
+            let mut target = renderer.bind(&mut scene).expect("bind the scene buffer");
+            match scene_tracker.render_output(&mut renderer, &mut target, age, &elements, [0.05, 0.07, 0.15, 1.0]) {
+                Ok(result) => result.damage.cloned().unwrap_or_default(),
+                Err(err) => {
+                    eprintln!("iskra-comp: render: {err}");
+                    Vec::new()
+                }
+            }
+        };
+
+        // Pass 2: glass and the upper layers.
+        let (mut top, mut glass) = (Vec::new(), Vec::new());
+        for layer in [Layer::Overlay, Layer::Top] {
+            painter.layer(&output, &mut renderer, layer, &mut top, Some(&mut glass));
+        }
+        let mut changed = scene_damage.clone();
+        if let Ok((Some(damage), _)) = top_tracker.damage_output(age, &top) {
+            changed.extend(damage);
+        }
+        if glass != last_glass {
+            changed.extend(glass.iter().chain(&last_glass).map(|g| g.rect));
+        }
+        let key = |r: &Rect| (r.loc.x, r.loc.y, r.size.w, r.size.h);
+        frost.retain(|k, _| glass.iter().any(|g| key(&g.rect) == *k));
+        for g in &glass {
+            let stale = scene_damage.iter().any(|d| d.overlaps(g.rect));
+            let Some(r) = g.rect.intersection(full).filter(|r| *r == g.rect) else { continue };
+            if stale || !frost.contains_key(&key(&r)) {
+                let (src, stride) = pixels(&mut scene, h);
+                let area = (r.loc.x as usize, r.loc.y as usize, r.size.w as usize, r.size.h as usize);
+                frost.insert(key(&r), effects::frost(src, stride, area, 0, 0));
+                changed.push(r);
+            }
+        }
+        last_glass = glass;
+        age = 1;
+
+        let damage = changed.into_iter().reduce(|a, b| a.merge(b)).and_then(|r| r.intersection(full));
+        if let Some(area) = damage {
+            let (src, stride) = pixels(&mut scene, h);
+            let (dst, _) = pixels(&mut frame_buf, h);
+            let (x, n) = (area.loc.x as usize, area.size.w as usize);
+            for y in area.loc.y as usize..(area.loc.y + area.size.h) as usize {
+                let row = y * stride + x..y * stride + x + n;
+                dst[row.clone()].copy_from_slice(&src[row]);
+            }
+            // Back to front, like the layers.
+            for g in last_glass.iter().rev() {
+                if let Some(blurred) = frost.get(&key(&g.rect)) {
+                    draw_glass(dst, stride, blurred, g, area);
+                }
+            }
+            let drawn = (|| {
+                let mut target = renderer.bind(&mut frame_buf)?;
+                let mut frame = renderer.render(&mut target, (w, h).into(), Transform::Normal)?;
+                draw_render_elements(&mut frame, 1.0, &top, &[area])?;
+                frame.finish().map(|_| ())
+            })();
+            if let Err(err) = drawn {
+                eprintln!("iskra-comp: layers: {err}");
+            }
+        }
+        let rendered = start.elapsed();
+
+        let pointer = state.seat.get_pointer().unwrap().current_location();
+        let (src, stride) = pixels(&mut frame_buf, h);
+        if screen.present(src, stride, damage, (pointer.x as i32, pointer.y as i32)) {
+            frames += 1;
+            render += rendered;
+            present += start.elapsed() - rendered;
+            worst = worst.max(start.elapsed());
+        }
+        if report.elapsed() >= Duration::from_secs(5) {
+            if frames > 0 {
+                let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+                eprintln!(
+                    "iskra-comp: {:.1} fps, render {:.2} ms, present {:.2} ms, worst frame {:.2} ms",
+                    frames as f32 / report.elapsed().as_secs_f32(),
+                    ms(render) / frames as f32,
+                    ms(present) / frames as f32,
+                    ms(worst)
+                );
+            }
+            (frames, render, present, worst, report) =
+                (0, Duration::ZERO, Duration::ZERO, Duration::ZERO, Instant::now());
+        }
+
+        let now = state.start_time.elapsed();
+        for win in state.space.elements() {
+            win.send_frame(&output, now, Some(Duration::ZERO), |_, _| Some(output.clone()));
+        }
+        for layer in layer_map_for_output(&output).layers() {
+            layer.send_frame(&output, now, Some(Duration::ZERO), |_, _| Some(output.clone()));
+        }
+        state.space.refresh();
+        layer_map_for_output(&output).cleanup();
+        state.forget_dead_windows();
+        state.popups.cleanup();
+        let _ = state.display_handle.flush_clients();
+        // From the last deadline, not from now, so late wake-ups do not add up.
+        deadline = (deadline + FRAME).max(Instant::now());
+        TimeoutAction::ToInstant(deadline)
+    })?;
+    Ok(())
+}
