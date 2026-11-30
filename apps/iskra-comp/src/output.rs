@@ -320,7 +320,8 @@ pub fn init(
         if screen.present(src, stride, damage, (pointer.x as i32, pointer.y as i32)) {
             frames += 1;
             render += rendered;
-            present += start.elapsed() - rendered;
+            // Saturating: Redox's monotonic clock can step back, and statistics must not end the session.
+            present += start.elapsed().saturating_sub(rendered);
             worst = worst.max(start.elapsed());
         }
         if report.elapsed() >= Duration::from_secs(5) {
