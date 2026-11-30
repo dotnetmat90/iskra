@@ -774,6 +774,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     match register_scheme_inner(&mut socket, "orbital", root) {
         Err(e) if e.errno == EEXIST && remove_dead_scheme("/scheme/orbital") => {
             eprintln!("iskra-orbital: removed the name a stopped iskra-orbital left behind");
+            // A new root: the failed try closes its handle, and our on_close then forgets the old one.
+            let root = bridge.scheme_root()?;
             register_scheme_inner(&mut socket, "orbital", root)?;
         }
         other => other?,
