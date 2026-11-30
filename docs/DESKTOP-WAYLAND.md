@@ -101,6 +101,8 @@ on the Proxmox demo VM. `iskra-wayland` is the smaller image with toolkit test c
   grew; kernel event queues have no limit). The cause of that panic was not proven.
 
 **Open problems**
+- **Not ready (2026-11-30):** VM 9100 showed the text login about 20 minutes after it started, with
+  about four cores busy; causes unknown. See [PLAN.md](PLAN.md), R-12, R-13 and phase PD.
 - **Chromium often opens blank when its network works. This is not new:** 3 of 4 runs on the old
   Orbital image and 2 of 4 on this one ended with a small (blank-looking) screenshot; three of
   those five were opened and are blank. With no network, the old image worked 4 of 4 times.

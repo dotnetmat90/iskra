@@ -6,6 +6,9 @@ desktop design (DESIGN.md, `design/*.html`), Rust-only apps (`design/apps.html`)
 agent, extensions, voice and the developer wizard (AI-AND-EXTENSIONS.md), and this repository, which
 holds only Iskra's own work (ARCHITECTURE.md).
 
+**Daily development on the Vivobook (speed, reliability, drivers, containers):** see
+[PLAN.md](PLAN.md). Where the two disagree on order for the laptop, PLAN.md wins.
+
 **Rules for every milestone:** each ends in something that boots and can be shown; screenshots are
 compared with the design before a milestone counts as done; the default image stays Rust-only;
 **x86_64 and ARM64 (aarch64) are both first-class**: every milestone builds, boots and passes its
