@@ -58,6 +58,17 @@ struct Window {
     title: String,
 }
 
+impl Window {
+    /// The title to show: "Home" for "Home — COSMIC Files", since the app's name is shown too.
+    /// (`title` stays whole: it can be all that tells which app this is.)
+    fn label(&self) -> &str {
+        match self.title.rfind(" — COSMIC ") {
+            Some(at) if at > 0 => &self.title[..at],
+            _ => &self.title,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct AppEntry {
     name: String,
@@ -915,7 +926,7 @@ impl App {
 
             let mut face = row![icon(&handle, 40.0)].spacing(9).align_y(alignment::Vertical::Center);
             if wide {
-                let title = windows.iter().find(|w| w.active).or(windows.first()).map_or("", |w| &w.title);
+                let title = windows.iter().find(|w| w.active).or(windows.first()).map_or("", |w| w.label());
                 let (first, second) = match windows.len() {
                     1 if hidden => (short(title, 16), "Minimised".to_string()),
                     1 => (short(title, 16), short(&name, 18)),
@@ -923,7 +934,11 @@ impl App {
                 };
                 let fade = if hidden { 0.6 } else { 0.95 };
                 face = face.push(
-                    column![text(first).size(13).color(white(fade)), text(second).size(11).color(white(0.55))].spacing(1),
+                    column![
+                        text(first).size(13).color(white(fade)).wrapping(text::Wrapping::None),
+                        text(second).size(11).color(white(0.55)).wrapping(text::Wrapping::None)
+                    ]
+                    .spacing(1),
                 );
             }
             // Along the bottom edge: one mark per window (up to 3), long when active; amber while
@@ -989,7 +1004,7 @@ impl App {
         for w in windows.iter().take(CARD_ROWS) {
             let label = row![
                 icon(&self.icons.window, 15.0),
-                text(short(&w.title, 27)).size(13).color(white(if w.minimized { 0.6 } else { 0.95 }))
+                text(short(w.label(), 27)).size(13).color(white(if w.minimized { 0.6 } else { 0.95 }))
             ]
             .spacing(8)
             .align_y(alignment::Vertical::Center);

@@ -115,7 +115,11 @@ on the Proxmox demo VM. `iskra-wayland` is the smaller image with toolkit test c
   uses the default wallpaper), and its window is mostly empty.
 - Ctrl+C reaches COSMIC Terminal now (it used to type "c"), but still does not stop a command
   (PLAN.md R-04).
-- COSMIC apps keep their own colours and title bars, and get no shadow.
+- COSMIC apps use Iskra's colours (`tools/cosmic-theme` makes `/usr/share/cosmic`) and get its
+  shadow, but keep their own title bars; their folder icons are still teal.
+- Fixed on 2026-12-01: restoring a minimised window ended the session (a `RefCell` borrowed twice
+  in `focus_window`, since the first version).
+- The panel's cards list windows but have no live previews.
 - iskra-orbital has no drag and drop, pointer grab or relative pointer; its clipboard is not
   shared with Wayland apps.
 - The compositor's log showed 14–25 fps while Chromium ran. It counts only frames in which
@@ -143,6 +147,9 @@ boot each. CPU is the whole VM as the host sees it, in % of one core (20 s sampl
   to 94% in its first 12 minutes. It did not hang in 30 minutes, but it cannot be the default at that
   cost. Its VMM process also has about 300 MB of its own. The suspect is the 270 MB initramfs, which
   is read into memory whole; not confirmed.
+- 2026-12-01: the compositor draws only on changes (a 50 ms fallback wait stays) and the shell
+  waits for window changes. One run at **1920x1080** with Files and Terminal open, idle: 6% (2 x
+  20 s). Not the same setup as the table. VM 9100 in use showed 15-17%, not explained.
 - **Next for CPU:** find out what is left (processes explained less than half of the 10.5%),
   then have the compositor (60 Hz), the shell (60 ms) and iced (50 ms recheck, R-02) wait for
   events. **Target: under 2%, with the driver VM.**

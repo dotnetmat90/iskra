@@ -207,7 +207,9 @@ impl Comp {
 
     pub fn focus_window(&mut self, window: Option<&Window>) {
         if let Some(w) = window {
-            if let Some(at) = win_mut(w).hidden_at.take() {
+            // Not in the `if let`: the borrow would last for its whole body, which borrows again.
+            let hidden_at = win_mut(w).hidden_at.take();
+            if let Some(at) = hidden_at {
                 self.minimized.retain(|m| m != w);
                 win_mut(w).opened = Some(Instant::now());
                 self.space.map_element(w.clone(), at, true);
