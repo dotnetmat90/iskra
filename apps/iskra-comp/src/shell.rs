@@ -287,6 +287,24 @@ impl Comp {
         self.space.map_element(window.clone(), rect.loc, true);
     }
 
+    /// Fits maximised windows again if the panels changed the free space. True: it did.
+    pub fn fit_maximized(&mut self) -> bool {
+        let area = self.work_area();
+        if self.fitted.replace(area) == Some(area) {
+            return false;
+        }
+        let windows: Vec<Window> = self.space.elements().filter(|w| win(w).maximized).cloned().collect();
+        let focused = self.focused_window();
+        for window in &windows {
+            self.snap(window, Some(area), true);
+        }
+        // `snap` raises the window: the focused one stays in front.
+        if let Some(window) = focused.filter(|_| !windows.is_empty()) {
+            self.space.raise_element(&window, true);
+        }
+        true
+    }
+
     /// Tiles the window to the left or right half.
     pub fn tile(&mut self, window: &Window, right: bool) {
         let mut area = self.work_area();

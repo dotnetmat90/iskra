@@ -2,16 +2,19 @@
 //! foreign-toplevel protocol can list windows but not focus, minimise or close them.)
 //!
 //! Requests are lines; every reply ends with an empty line.
-//!   list            "super <n>" (n grows with each tap of Super), "screen <w> <h>", then a line per window:
+//!   list            "super <n>" (n grows with each tap of Super), "screen <w> <h>",
+//!                   "panel-settings <n>" (grows with each request for them), then a line per window:
 //!                   id, active (0/1), minimised (0/1), app id, title, separated by tabs
 //!   wait <n>        the same list after a line "gen <n>", once its number is not <n> any more
 //!   activate <id>   focus and show      minimize <id>      close <id>
+//!   wallpaper <path>   shows that picture (one that everyone, or a normal user, owns or may read)
+//!   panel-settings  has the shell open the panel's settings
 //!   quit            ends the compositor, and with it the session; iskra-keep starts a new one
 
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::{
-        fs::PermissionsExt,
+        fs::{MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
     sync::mpsc,
@@ -98,7 +101,10 @@ impl Comp {
             let focused = self.focused_window();
             let mut windows: Vec<_> = self.all_windows().filter(|w| win(w).opened.is_some()).collect();
             windows.sort_by_key(|w| win(w).id); // the taskbar keeps its order
-            let mut out = format!("super {}\nscreen {} {}\n", self.super_taps, self.screen.0, self.screen.1);
+            let mut out = format!(
+                "super {}\nscreen {} {}\npanel-settings {}\n",
+                self.super_taps, self.screen.0, self.screen.1, self.panel_settings
+            );
             for w in windows {
                 let (title, app) = names(w);
                 let clean = |s: String| s.replace(['\t', '\n', '\r'], " ");
@@ -112,6 +118,18 @@ impl Comp {
                 );
             }
             return out;
+        }
+        if cmd == "panel-settings" {
+            self.panel_settings += 1;
+            return String::new();
+        }
+        if cmd == "wallpaper" {
+            // This process is root: only files that a normal user may read anyway.
+            let allowed = std::fs::metadata(arg).is_ok_and(|m| m.is_file() && (m.mode() & 0o004 != 0 || m.uid() >= 1000));
+            if allowed {
+                self.new_wallpaper = Some(arg.to_string());
+            }
+            return String::new();
         }
         if cmd == "quit" {
             eprintln!("iskra-comp: the session ended");

@@ -125,4 +125,6 @@ symbols! {
     cpu: "cpu",
     memory: "memory-stick",
     trash: "trash-2",
+    sparkles: "sparkles",
+    send: "send",
 }

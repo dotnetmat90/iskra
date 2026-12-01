@@ -276,21 +276,28 @@ impl Painter {
             let rect = geo.to_physical(1);
             out.extend(layer.render_elements::<SceneElement>(r, rect.loc, Scale::from(1.0), alpha));
             if let Some(glass) = glass.as_deref_mut() {
-                let Some(radius) = glass_radius(layer.namespace()) else { continue };
+                let Some(radius) = glass_radius(layer.namespace()).filter(|_| blurred(layer.namespace())) else {
+                    continue;
+                };
                 glass.push(Glass { rect, radius, alpha });
             }
         }
     }
 }
 
-/// The radii iskra-desktop gives its surfaces; None: not glass.
+/// The radii iskra-desktop gives its surfaces; None: not glass. Surfaces that the user can change
+/// end in ":r<radius>", and in ":clear" if nothing is to be blurred behind them.
 fn glass_radius(namespace: &str) -> Option<f32> {
-    match namespace {
-        "iskra-topbar" => Some(12.0),
-        "iskra-panel" => Some(14.0),
-        n if n.starts_with("iskra-") => Some(16.0),
-        _ => None,
+    let mut parts = namespace.split(':');
+    if !parts.next()?.starts_with("iskra-") {
+        return None;
     }
+    let radius = parts.next().and_then(|r| r.strip_prefix('r')).and_then(|r| r.parse::<f32>().ok());
+    Some(radius.map_or(16.0, |r| r.clamp(0.0, 60.0)))
+}
+
+fn blurred(namespace: &str) -> bool {
+    !namespace.ends_with(":clear")
 }
 
 /// Draws cached frost `src` (the size of `g.rect`) into `dst` within `area`, with round corners.
@@ -342,9 +349,12 @@ pub fn init(
     let mut renderer = PixmanRenderer::new()?;
     let mut new_buffer = || Offscreen::<Buffer>::create_buffer(&mut renderer, Fourcc::Xrgb8888, (w, h).into());
     let (mut scene, mut frame_buf) = (new_buffer()?, new_buffer()?);
-    let wallpaper = effects::wallpaper(w, h);
-    let backdrop = effects::backdrop(&wallpaper).buffer();
-    let painter = Painter { font: decor::load_font(), wallpaper: wallpaper.buffer(), backdrop };
+    let load = move |chosen: Option<&str>| {
+        let wallpaper = effects::wallpaper(w, h, chosen);
+        (effects::backdrop(&wallpaper).buffer(), wallpaper.buffer())
+    };
+    let (backdrop, wallpaper) = load(None);
+    let mut painter = Painter { font: decor::load_font(), wallpaper, backdrop };
     let mut scene_tracker = OutputDamageTracker::from_output(&output);
     let mut top_tracker = OutputDamageTracker::from_output(&output);
     let mut frost: HashMap<(i32, i32, i32, i32), Vec<u32>> = HashMap::new();
@@ -397,6 +407,13 @@ pub fn init(
             return if settle == 0 { idle } else { deadline.saturating_duration_since(start) };
         }
         settle -= 1;
+        if let Some(chosen) = state.new_wallpaper.take() {
+            (painter.backdrop, painter.wallpaper) = load(Some(&chosen));
+            age = 0;
+        }
+        if state.fit_maximized() {
+            settle = SETTLE;
+        }
 
         // Pass 1: the scene.
         let focused = state.focused_window();

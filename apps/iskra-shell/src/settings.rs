@@ -80,6 +80,17 @@ fn set_wallpaper(path: &str) {
     }
     let _ = std::fs::create_dir_all(format!("{}/.config/iskra", home));
     let _ = std::fs::write(format!("{}/.config/iskra/wallpaper-source", home), path);
+    compositor(&format!("wallpaper {path}"));
+}
+
+/// Asks iskra-comp for something (its control.rs). Nothing happens on the Orbital desktop.
+fn compositor(request: &str) -> bool {
+    use std::io::{BufRead, Write};
+    let Ok(path) = std::env::var("ISKRA_COMP_SOCKET") else { return false };
+    let Ok(mut conn) = std::os::unix::net::UnixStream::connect(path) else { return false };
+    // Wait for the answer: on Redox, a connection closed too early is lost.
+    conn.write_all(format!("{request}\n").as_bytes()).is_ok()
+        && std::io::BufReader::new(conn).read_line(&mut String::new()).is_ok()
 }
 
 /// Which picture the wallpaper was copied from (Settings records it), else the default.
@@ -275,6 +286,8 @@ impl Settings {
 
     fn click(&mut self, h: Hit, x: i32) {
         match h {
+            // The Wayland desktop's panel has its own settings, which change it as you drag.
+            Hit::Page(1) if compositor("panel-settings") => return,
             Hit::Page(i) => self.page = i,
             Hit::Wallpaper(i) => {
                 if let Some(p) = self.wallpapers.as_ref().and_then(|w| w.get(i)).map(|w| w.path.clone()) {

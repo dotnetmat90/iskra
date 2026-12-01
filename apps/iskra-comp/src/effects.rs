@@ -95,9 +95,15 @@ pub fn shadow(dst: &mut [u32], stride: usize, (x, y, w, h): (usize, usize, usize
 }
 
 /// The wallpaper, scaled to cover the screen (the same lookup as the Orbital shell's).
-pub fn wallpaper(w: i32, h: i32) -> Canvas {
+/// `chosen` comes first, if it can be read.
+pub fn wallpaper(w: i32, h: i32, chosen: Option<&str>) -> Canvas {
     let home = std::env::var("HOME").unwrap_or_default();
-    let image = [format!("{home}/background.png"), format!("{home}/background.jpg"), "/usr/share/iskra/wallpaper.png".into(),
+    let chosen = chosen.unwrap_or_default().to_string();
+    let image = [
+        chosen,
+        format!("{home}/background.png"),
+        format!("{home}/background.jpg"),
+        "/usr/share/iskra/wallpaper.png".into(),
         "/usr/share/ui/background.jpg".into()]
         .iter()
         .find_map(|p| Image::from_path(p).ok());

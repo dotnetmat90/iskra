@@ -11,6 +11,9 @@ path = "src/main.rs"
 
 [dependencies]
 libredox = "0.1.12"
+serde_json = "1"
+# HTTPS for the AI panel, as Redox's pkgutils does it (with the ring below).
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 # The revision of Redox's iced-wayland recipe.
 iced = { git = "https://github.com/jackpot51/iced.git", rev = "0de29bb83b4c853460ed7cdb724a130810365097", default-features = false, features = ["wayland", "winit", "tokio", "tiny-skia", "advanced", "svg"] }
 
@@ -18,6 +21,7 @@ iced = { git = "https://github.com/jackpot51/iced.git", rev = "0de29bb83b4c85346
 [patch.crates-io]
 # Recovers lost events on Redox (system/polling: 3.11.0 with a change in src/epoll.rs).
 polling = { path = "../../polling" }
+ring = { git = "https://gitlab.redox-os.org/redox-os/ring.git", branch = "redox-0.17.16" }
 rustix = { git = "https://github.com/bytecodealliance/rustix" }
 wayland-backend = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
 wayland-client = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }

@@ -35,6 +35,12 @@ pub struct Comp {
     /// Something may have changed what is on the screen: draw (output.rs).
     pub dirty: bool,
     pub quit: bool,
+    /// A picture to use as the wallpaper from the next frame on.
+    pub new_wallpaper: Option<String>,
+    /// How often the panel's settings were asked for (Settings asks; the shell opens them).
+    pub panel_settings: u32,
+    /// The work area that maximised windows were last fitted to.
+    pub fitted: Option<crate::shell::LRect>,
     /// The window list as last told to the shell, its number, and who waits for the next one.
     pub list: (u64, String),
     pub waiters: Vec<std::sync::mpsc::Sender<String>>,
@@ -121,6 +127,9 @@ impl Comp {
             space,
             dirty: true,
             quit: false,
+            new_wallpaper: None,
+            panel_settings: 0,
+            fitted: None,
             list: (0, String::new()),
             waiters: Vec::new(),
             socket_name,
