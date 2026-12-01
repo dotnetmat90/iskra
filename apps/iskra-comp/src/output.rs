@@ -5,6 +5,7 @@
 //! A `Screen` (an Orbital window, or the display itself) then shows the changed part of `frame`.
 
 use std::collections::HashMap;
+use std::os::fd::{BorrowedFd, RawFd};
 use std::time::{Duration, Instant};
 
 use orbclient::Event;
@@ -28,10 +29,7 @@ use smithay::{
     desktop::{layer_map_for_output, Window},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
-        calloop::{
-            timer::{TimeoutAction, Timer},
-            EventLoop,
-        },
+        calloop::{generic::Generic, EventLoop, Interest, Mode as Trigger, PostAction},
         pixman::Image,
     },
     utils::{Physical, Point, Rectangle, Scale, Transform},
@@ -41,20 +39,28 @@ use smithay::{
 use crate::{
     decor::{self, sd_rrect, Pointer, TitleKey, TITLE_H},
     effects,
-    shell::{names, win, win_mut},
+    shell::{names, win, win_mut, WinState},
     Comp,
 };
 
 pub type Rect = Rectangle<i32, Physical>;
 
-// ponytail: a fixed timer polls input and redraws; wait on the input fd once there is an idle desktop to save power on.
 const FRAME: Duration = Duration::from_micros(16_667);
 const ANIMATION: f32 = 0.18;
+/// The longest wait while nothing changes. Input and clients wake the loop; this bounds the delay
+/// if Redox loses such an event.
+const IDLE: Duration = Duration::from_millis(50);
+/// Frames drawn after the last change, so late state (focus, frame callbacks) is never left out.
+const SETTLE: u8 = 3;
 
 pub trait Screen {
     fn size(&self) -> (i32, i32);
     /// Pending input. The second value is true when the whole screen must be redrawn.
     fn events(&mut self) -> (Vec<Event>, bool);
+    /// Readable when there is input; None: the loop has to poll. Valid as long as the screen is.
+    fn input_fd(&self) -> Option<RawFd> {
+        None
+    }
     /// Shows `damage` (if any) of the frame `src`, which is `stride` pixels wide, and the pointer.
     fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32), shape: Pointer) -> bool;
 }
@@ -147,7 +153,13 @@ impl Painter {
 
         let mut st = win_mut(window);
         if !st.ssd {
-            return; // it draws its own title bar and shadow
+            // It draws its own title bar (COSMIC apps). Those get our shadow, unless they bring
+            // one (then their geometry is inset) or fill the screen (the login screen).
+            let plain = geo.loc == (0, 0).into() && geo.size.w.min(geo.size.h) > 4 * decor::RADIUS as i32;
+            if plain && st.snapped.is_none() && (geo.size.w, geo.size.h) != state.screen {
+                self.shadow(r, &mut st, (geo.size.w, geo.size.h, active), (loc.x, y), alpha, out);
+            }
+            return;
         }
         let key = TitleKey {
             w: geo.size.w,
@@ -165,12 +177,18 @@ impl Painter {
         if st.snapped.is_some() {
             return;
         }
-        let key = (geo.size.w, geo.size.h + TITLE_H, active);
+        self.shadow(r, &mut st, (geo.size.w, geo.size.h + TITLE_H, active), (loc.x, top), alpha, out);
+    }
+
+    fn shadow(
+        &self, r: &mut PixmanRenderer, st: &mut WinState, key: (i32, i32, bool), (left, top): (i32, i32),
+        alpha: f32, out: &mut Vec<SceneElement>,
+    ) {
         if st.shadow.as_ref().map(|(k, _)| k) != Some(&key) {
-            st.shadow = Some((key, decor::shadow(key.0, key.1, active)));
+            st.shadow = Some((key, decor::shadow(key.0, key.1, key.2)));
         }
         for ((x, sy), strip) in &st.shadow.as_ref().unwrap().1 {
-            out.extend(self.memory(r, strip, (loc.x + x, top + sy), alpha));
+            out.extend(self.memory(r, strip, (left + x, top + sy), alpha));
         }
     }
 
@@ -221,11 +239,13 @@ fn draw_glass(dst: &mut [u32], stride: usize, src: &[u32], g: &Glass, area: Rect
     }
 }
 
+/// Returns the frame step: it reads input, draws if something changed, and says how long to wait
+/// (for anything else that happens) before the next call.
 pub fn init(
     event_loop: &mut EventLoop<'static, Comp>,
     state: &mut Comp,
     mut screen: Box<dyn Screen>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<impl FnMut(&mut Comp) -> Duration, Box<dyn std::error::Error>> {
     let (w, h) = screen.size();
     eprintln!("iskra-comp: output {w}x{h}");
     let mode = Mode { size: (w, h).into(), refresh: 60_000 };
@@ -257,18 +277,47 @@ pub fn init(
 
     let mut age = 0;
     let mut deadline = Instant::now();
+    let mut settle = SETTLE;
+    let idle = match screen.input_fd() {
+        Some(fd) => {
+            // SAFETY: the screen moves into the frame step below, which main() keeps until the
+            // process ends.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            // Only wakes the loop: the frame step reads the events.
+            event_loop
+                .handle()
+                .insert_source(Generic::new(fd, Interest::READ, Trigger::Level), |_, _, _| Ok(PostAction::Continue))?;
+            IDLE
+        }
+        None => FRAME,
+    };
     let (mut frames, mut render, mut present, mut worst, mut report) =
         (0u32, Duration::ZERO, Duration::ZERO, Duration::ZERO, Instant::now());
 
-    event_loop.handle().insert_source(Timer::immediate(), move |_, _, state| {
+    Ok(move |state: &mut Comp| {
         let (events, redraw) = screen.events();
+        if redraw || !events.is_empty() {
+            state.dirty = true;
+        }
         for event in events {
             state.input_event(event.to_option());
         }
         if redraw {
             age = 0;
         }
+        if std::mem::take(&mut state.dirty)
+            || state.space.elements().any(|w| win(w).opened.is_some_and(|o| progress(o) < 1.0))
+        {
+            settle = SETTLE;
+        }
         let start = Instant::now();
+        // Redox's monotonic clock can step back: never wait for a deadline further than a frame.
+        deadline = deadline.min(start + FRAME);
+        if settle == 0 || start < deadline {
+            let _ = state.display_handle.flush_clients();
+            return if settle == 0 { idle } else { deadline.saturating_duration_since(start) };
+        }
+        settle -= 1;
 
         // Pass 1: the scene.
         let focused = state.focused_window();
@@ -381,9 +430,10 @@ pub fn init(
         state.forget_dead_windows();
         state.popups.cleanup();
         let _ = state.display_handle.flush_clients();
-        // From the last deadline, not from now, so late wake-ups do not add up.
-        deadline = (deadline + FRAME).max(Instant::now());
-        TimeoutAction::ToInstant(deadline)
-    })?;
-    Ok(())
+        state.answer_waiters();
+        // From the last deadline, not from now, so late wake-ups do not add up (unless it is long
+        // past, after an idle time).
+        deadline = if start < deadline + FRAME { deadline + FRAME } else { start + FRAME };
+        deadline.saturating_duration_since(Instant::now())
+    })
 }

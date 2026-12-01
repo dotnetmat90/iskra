@@ -2,7 +2,7 @@
 //! DRM interface (virtio-gpud, vesad, ...), which has no page flips or vblank: one dumb buffer
 //! plus DIRTYFB, set up the way Orbital's compositor/display.rs does it.
 
-use std::{io, os::fd::AsRawFd, process::Command};
+use std::{io, os::fd::{AsRawFd, RawFd}, process::Command};
 
 use drm::buffer::{Buffer as _, DrmFourcc};
 use drm::control::{connector::State, framebuffer, ClipRect, Device as _};
@@ -100,6 +100,10 @@ impl Screen for KmsScreen {
             }
         }
         (out, redraw)
+    }
+
+    fn input_fd(&self) -> Option<RawFd> {
+        Some(self.input.event_handle().as_raw_fd())
     }
 
     fn present(&mut self, src: &[u32], stride: usize, damage: Option<Rect>, pointer: (i32, i32), shape: Pointer) -> bool {

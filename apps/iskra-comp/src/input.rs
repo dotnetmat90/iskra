@@ -115,7 +115,7 @@ impl Comp {
                 let at = self.seat.get_pointer().unwrap().current_location();
                 self.move_pointer(at.x + m.dx as f64, at.y + m.dy as f64, time);
             }
-            EventOption::Quit(_) => self.loop_signal.stop(),
+            EventOption::Quit(_) => self.quit = true,
             EventOption::Button(b) => {
                 let now = [b.left, b.middle, b.right];
                 let before = std::mem::replace(&mut self.buttons, now);

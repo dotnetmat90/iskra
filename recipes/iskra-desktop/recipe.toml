@@ -22,4 +22,7 @@ DYNAMIC_INIT
     --target-dir "${COOKBOOK_BUILD}/target"
 mkdir -p "${COOKBOOK_STAGE}/usr/bin"
 cp "${COOKBOOK_BUILD}/target/${TARGET}/release/iskra-desktop" "${COOKBOOK_STAGE}/usr/bin/"
+# The COSMIC apps in Iskra's colours (made by tools/cosmic-theme).
+mkdir -p "${COOKBOOK_STAGE}/usr/share/cosmic"
+cp -r "${COOKBOOK_RECIPE}/cosmic/." "${COOKBOOK_STAGE}/usr/share/cosmic/"
 """

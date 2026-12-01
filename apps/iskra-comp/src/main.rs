@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(orbital::OrbitalScreen::open()?)
     };
     state.absolute_input = kms;
-    output::init(&mut event_loop, &mut state, screen)?;
+    let mut frame = output::init(&mut event_loop, &mut state, screen)?;
 
     if let Err(err) = control::init(&event_loop.handle()) {
         eprintln!("iskra-comp: control socket: {err}");
@@ -85,7 +85,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::spawn(move || keep_running(&command));
     }
 
-    event_loop.run(None, &mut state, |_| {})?;
+    // Draws when something changed, and says how long nothing has to be done.
+    while !state.quit {
+        let wait = frame(&mut state);
+        event_loop.dispatch(Some(wait), &mut state)?;
+    }
     Ok(())
 }
 

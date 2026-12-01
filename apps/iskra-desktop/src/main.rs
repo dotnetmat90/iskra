@@ -299,16 +299,20 @@ fn watch() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(8, |mut out| async move {
         std::thread::spawn(move || {
             let mut control = Control::default();
-            let mut last = Vec::new();
+            let mut seen = 0u64;
             loop {
-                std::thread::sleep(Duration::from_millis(60));
-                let Some(reply) = control.request("list") else { continue };
-                if reply == last {
+                // Answered when the list changes.
+                let Some(reply) = control.request(&format!("wait {seen}")) else {
+                    std::thread::sleep(Duration::from_millis(500));
                     continue;
-                }
+                };
                 let mut taps = None;
                 let mut windows = Vec::new();
                 for line in &reply {
+                    if let Some(n) = line.strip_prefix("gen ") {
+                        seen = n.parse().unwrap_or(0);
+                        continue;
+                    }
                     if let Some(n) = line.strip_prefix("super ") {
                         taps = n.parse().ok();
                         continue;
@@ -321,10 +325,13 @@ fn watch() -> impl iced::futures::Stream<Item = Message> {
                         windows.push(Window { id, active, minimized, app: next(), title: next() });
                     }
                 }
-                match out.try_send(Message::Changed(taps, windows)) {
-                    Ok(()) => last = reply,
-                    Err(err) if err.is_disconnected() => return,
-                    Err(_) => {} // full: sent again next time
+                let mut message = Message::Changed(taps, windows);
+                while let Err(err) = out.try_send(message) {
+                    if err.is_disconnected() {
+                        return;
+                    }
+                    message = err.into_inner(); // full
+                    std::thread::sleep(Duration::from_millis(20));
                 }
             }
         });
@@ -896,7 +903,7 @@ pub fn main() -> iced::Result {
         .default_font(Font::with_name("Inter"))
         .subscription(|_| {
             Subscription::batch([
-                iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+                iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
                 Subscription::run(watch),
                 Subscription::run(watch_drivers),
                 event::listen_with(listen),

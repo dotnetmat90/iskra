@@ -4,6 +4,7 @@
 //! Requests are lines; every reply ends with an empty line.
 //!   list            "super <n>" (n grows with each tap of Super), then one line per window:
 //!                   id, active (0/1), minimised (0/1), app id, title, separated by tabs
+//!   wait <n>        the same list after a line "gen <n>", once its number is not <n> any more
 //!   activate <id>   focus and show      minimize <id>      close <id>
 //!   quit            ends the compositor, and with it the session; iskra-keep starts a new one
 
@@ -46,7 +47,16 @@ pub fn init(handle: &LoopHandle<'static, Comp>) -> Result<(), Box<dyn std::error
     });
     handle.insert_source(rx, |event, _, state| {
         if let Event::Msg((line, reply)) = event {
-            let _ = reply.send(state.control(&line));
+            state.dirty = true;
+            match line.strip_prefix("wait ") {
+                Some(seen) => {
+                    state.waiters.push(reply);
+                    if seen.parse() != Ok(state.list.0) {
+                        state.list.1.clear(); // not seen yet: answer_waiters sends it
+                    }
+                }
+                None => drop(reply.send(state.control(&line))),
+            }
         }
     })?;
     Ok(())
@@ -68,6 +78,20 @@ fn serve(conn: UnixStream, tx: channel::Sender<Request>) {
 }
 
 impl Comp {
+    /// Called after each frame, so after every change.
+    pub fn answer_waiters(&mut self) {
+        if self.waiters.is_empty() {
+            return;
+        }
+        let now = self.control("list");
+        if now != self.list.1 {
+            self.list = (self.list.0 + 1, now);
+            for waiter in self.waiters.drain(..) {
+                let _ = waiter.send(format!("gen {}\n{}", self.list.0, self.list.1));
+            }
+        }
+    }
+
     fn control(&mut self, line: &str) -> String {
         let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
         if cmd == "list" {

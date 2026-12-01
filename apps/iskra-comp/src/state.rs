@@ -5,7 +5,7 @@ use smithay::{
     desktop::{layer_map_for_output, LayerSurface, PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
     reexports::{
-        calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
+        calloop::{generic::Generic, EventLoop, Interest, Mode, PostAction},
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -32,7 +32,12 @@ pub struct Comp {
     pub display_handle: DisplayHandle,
 
     pub space: Space<Window>,
-    pub loop_signal: LoopSignal,
+    /// Something may have changed what is on the screen: draw (output.rs).
+    pub dirty: bool,
+    pub quit: bool,
+    /// The window list as last told to the shell, its number, and who waits for the next one.
+    pub list: (u64, String),
+    pub waiters: Vec<std::sync::mpsc::Sender<String>>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -109,15 +114,15 @@ impl Comp {
         // Setup a wayland socket that will be used to accept clients
         let socket_name = Self::init_wayland_listener(display, event_loop);
 
-        // Get the loop signal, used to stop the event loop
-        let loop_signal = event_loop.get_signal();
-
         Self {
             start_time,
             display_handle: dh,
 
             space,
-            loop_signal,
+            dirty: true,
+            quit: false,
+            list: (0, String::new()),
+            waiters: Vec::new(),
             socket_name,
 
             compositor_state,
@@ -170,6 +175,7 @@ impl Comp {
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
+                    state.dirty = true;
                     // Safety: we don't drop the display
                     unsafe {
                         display.get_mut().dispatch_clients(state).unwrap();
