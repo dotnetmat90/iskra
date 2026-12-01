@@ -124,6 +124,8 @@ struct App {
     hover: Option<usize>,
     card: Option<(usize, Id)>,
     hover_gen: u64,
+    /// The tile that was clicked: no card until the pointer has left it.
+    clicked: Option<usize>,
     /// CPU use in % and memory use in tenths of a GiB.
     stats: Option<(u64, u64)>,
     /// What "show desktop" minimised.
@@ -180,6 +182,8 @@ enum Message {
     Changed(Option<u32>, (u32, u32), Vec<Window>),
     Enter(usize),
     Leave(usize),
+    /// The pointer left a surface.
+    Left(Id),
     HoverDue(u64),
     Activate(Vec<u64>),
     Minimize(Vec<u64>),
@@ -250,6 +254,13 @@ fn task(open: bool, active: bool) -> impl Fn(&Theme, button::Status) -> button::
             ..Default::default()
         }
     }
+}
+
+/// Tells when the pointer is over `content`, which belongs to tile `n`. iced's mouse_area only
+/// looks at moves: it misses the pointer leaving the surface (see `Message::Left`), and then does
+/// not say that it is back either, so every move counts as entering.
+fn hovered<'a>(content: container::Container<'a, Message>, n: usize) -> iced::widget::MouseArea<'a, Message> {
+    mouse_area(content).on_enter(Message::Enter(n)).on_move(move |_| Message::Enter(n)).on_exit(Message::Leave(n))
 }
 
 /// At most `n` characters of `s`.
@@ -559,6 +570,7 @@ impl App {
             hover: None,
             card: None,
             hover_gen: 0,
+            clicked: None,
             stats: None,
             hidden: Vec::new(),
             panel,
@@ -757,6 +769,7 @@ impl App {
 
     /// An icon in the dock was clicked: start the app, or show or hide its windows.
     fn tile_clicked(&mut self, n: usize) -> Task<Message> {
+        self.clicked = Some(n);
         self.hover = None;
         self.hover_gen += 1;
         let close = self.close_card();
@@ -853,7 +866,10 @@ impl App {
                 self.screen = screen;
                 return self.changed(taps, windows);
             }
+            // Sent on every move too (see `hovered`).
+            Message::Enter(n) if self.hover == Some(n) || self.clicked == Some(n) => {}
             Message::Enter(n) => {
+                self.clicked = None;
                 self.hover = Some(n);
                 return self.hover_later(if self.card.is_some() { 90 } else { 350 });
             }
@@ -862,7 +878,14 @@ impl App {
                 self.hover = None;
                 return self.hover_later(250);
             }
-            Message::Leave(_) => {}
+            Message::Leave(n) => self.clicked = self.clicked.filter(|c| *c != n),
+            Message::Left(id) if id == self.panel || self.card.is_some_and(|(_, c)| c == id) => {
+                self.clicked = None;
+                if self.hover.take().is_some() {
+                    return self.hover_later(250);
+                }
+            }
+            Message::Left(_) => {}
             Message::HoverDue(gen) if gen == self.hover_gen => return self.update_card(),
             Message::HoverDue(_) => {}
             Message::Activate(ids) => {
@@ -985,9 +1008,7 @@ impl App {
                 })
                 .on_press(Message::Tile(n));
             let ids = windows.iter().map(|w| w.id).collect();
-            mouse_area(container(press).center_x(TILE_W as f32))
-                .on_enter(Message::Enter(n))
-                .on_exit(Message::Leave(n))
+            hovered(container(press).center_x(TILE_W as f32), n)
                 .on_right_press(Message::Toggle(Popup::Menu(n)))
                 .on_middle_press(Message::CloseWindows(ids))
                 .into()
@@ -1052,7 +1073,7 @@ impl App {
         }
         let body = container(body).padding(12).width(Length::Fill).height(Length::Fill).style(glass(16.0));
         // The pointer may move from the tile to its card.
-        mouse_area(body).on_enter(Message::Enter(n)).on_exit(Message::Leave(n)).into()
+        hovered(body, n).into()
     }
 
     /// What the menu of tile `n` offers.
@@ -1370,6 +1391,7 @@ fn listen(event: Event, _: event::Status, id: Id) -> Option<Message> {
             LayerEvent::Unfocused => Some(Message::Unfocused(id)),
             LayerEvent::Done => None,
         },
+        Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Message::Left(id)),
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             ..
