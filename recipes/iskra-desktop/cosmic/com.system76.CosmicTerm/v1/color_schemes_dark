@@ -1,0 +1,13 @@
+{
+    (1): (
+        name: "Iskra Dusk",
+        foreground: "#ebe9fb",
+        background: "#1e1c36",
+        cursor: "#ffb49b",
+        bright_foreground: "#ffffff",
+        dim_foreground: "#b5b2d6",
+        normal: (black: "#2d2a4d", red: "#f2617a", green: "#7ee0b0", yellow: "#ffcf8f", blue: "#8f8cff", magenta: "#f28fbf", cyan: "#7fd4f5", white: "#d8d5f0"),
+        bright: (black: "#77749c", red: "#ff8296", green: "#a0f0c8", yellow: "#ffe0b0", blue: "#b0adff", magenta: "#ffb0d5", cyan: "#a6e6ff", white: "#ffffff"),
+        dim: (black: "#2d2a4d", red: "#f2617a", green: "#7ee0b0", yellow: "#ffcf8f", blue: "#8f8cff", magenta: "#f28fbf", cyan: "#7fd4f5", white: "#d8d5f0"),
+    ),
+}

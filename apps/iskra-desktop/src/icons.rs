@@ -1,4 +1,5 @@
-//! Iskra's own icons (MIT, drawn for Iskra): illustrated app icons and white symbols, as SVG.
+//! Icons, as SVG: apps from the Iskra icon theme (Papirus, recipes/iskra-icons), Iskra's own
+//! drawings for the others (MIT), and white symbols from Lucide (ISC, icons/LICENSE-lucide).
 
 /// A 48 px app icon: a soft shadow, a rounded tile with light from above, and `art` on it.
 /// `defs` are more gradients for the art.
@@ -16,11 +17,9 @@ fn fade(id: &str, top: &str, bottom: &str) -> String {
     )
 }
 
-fn symbol(body: &str) -> Vec<u8> {
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
-    )
-    .into_bytes()
+/// A Lucide icon in white, its lines a little thinner.
+fn symbol(svg: &str) -> Vec<u8> {
+    svg.replace("currentColor", "#fff").replace(r#"stroke-width="2""#, r#"stroke-width="1.8""#).into_bytes()
 }
 
 /// What an app is, from its name, app id or window title.
@@ -54,6 +53,21 @@ pub fn kind(name: &str) -> Kind {
 
 /// The icon for an app, from its name and command.
 pub fn for_app(name: &str) -> Vec<u8> {
+    let themed = match kind(name) {
+        Kind::Files => "system-file-manager",
+        Kind::Terminal => "utilities-terminal",
+        Kind::Web => "chromium",
+        Kind::Editor => "accessories-text-editor",
+        Kind::Settings => "preferences-system",
+        Kind::Other if name.to_lowercase().contains("view") => "image-viewer",
+        Kind::Other if name.to_lowercase().contains("calc") => "accessories-calculator",
+        Kind::Other => "",
+    };
+    std::fs::read(format!("/usr/share/icons/Iskra/64/apps/{themed}.svg")).unwrap_or_else(|_| drawn(name))
+}
+
+/// Iskra's own drawing for an app.
+fn drawn(name: &str) -> Vec<u8> {
     let n = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
     if has(&["term", "console", ": /"]) {
@@ -83,78 +97,32 @@ pub fn spark() -> Vec<u8> {
     br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="s" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6fd0ff"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><path fill="url(#s)" d="M12 1.5c.9 6.2 3.3 9.6 10.5 10.5C15.300 12.900 12.900 16.300 12 22.500 11.100 16.300 8.700 12.900 1.500 12 8.700 11.100 11.100 7.700 12 1.500z"/></svg>"##.to_vec()
 }
 
-pub fn volume() -> Vec<u8> {
-    symbol(r#"<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 010 6M18 6.500a7.800 7.800 0 010 11"/>"#)
+macro_rules! symbols {
+    ($($name:ident: $file:literal),* $(,)?) => {
+        $(pub fn $name() -> Vec<u8> {
+            symbol(include_str!(concat!("../icons/", $file, ".svg")))
+        })*
+    };
 }
 
-pub fn network() -> Vec<u8> {
-    symbol(r#"<rect x="9" y="3.500" width="6" height="5" rx="1"/><rect x="3" y="15.500" width="6" height="5" rx="1"/><rect x="15" y="15.500" width="6" height="5" rx="1"/><path d="M12 8.500V12M6 15.500V12h12v3.500"/>"#)
-}
-
-pub fn power() -> Vec<u8> {
-    symbol(r#"<path d="M12 3.500V11M7.500 6.500a7.500 7.500 0 109 0"/>"#)
-}
-
-pub fn logout() -> Vec<u8> {
-    symbol(r#"<path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/>"#)
-}
-
-pub fn restart() -> Vec<u8> {
-    symbol(r#"<path d="M19.500 12a7.500 7.500 0 11-2.200-5.300L19.500 9M19.500 4v5h-5"/>"#)
-}
-
-pub fn close() -> Vec<u8> {
-    symbol(r#"<path d="M7 7l10 10M17 7L7 17"/>"#)
-}
-
-pub fn minimize() -> Vec<u8> {
-    symbol(r#"<path d="M6 12h12"/>"#)
-}
-
-pub fn add() -> Vec<u8> {
-    symbol(r#"<path d="M12 6v12M6 12h12"/>"#)
-}
-
-pub fn window() -> Vec<u8> {
-    symbol(r#"<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 9h16"/>"#)
-}
-
-pub fn desktop() -> Vec<u8> {
-    symbol(r#"<rect x="3" y="4.500" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.500V20"/>"#)
-}
-
-pub fn star() -> Vec<u8> {
-    symbol(r#"<path d="M12 4l2.500 5.100 5.600.8-4 4 .9 5.600-5-2.600-5 2.600.9-5.600-4-4 5.600-.8z"/>"#)
-}
-
-pub fn grid() -> Vec<u8> {
-    symbol(r#"<rect x="4" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1.500"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1.500"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1.500"/>"#)
-}
-
-pub fn globe() -> Vec<u8> {
-    symbol(r#"<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c4.500 5 4.500 11 0 16M12 4c-4.500 5-4.500 11 0 16"/>"#)
-}
-
-pub fn tools() -> Vec<u8> {
-    symbol(r#"<path d="M5 19l8-8M14.500 4.500a4.500 4.500 0 00-1.500 6 4.500 4.500 0 006.500-1.500l-3 .5-1.500-1.500z"/>"#)
-}
-
-pub fn sliders() -> Vec<u8> {
-    symbol(r#"<path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>"#)
-}
-
-pub fn user() -> Vec<u8> {
-    symbol(r#"<circle cx="12" cy="8.500" r="3.800"/><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6"/>"#)
-}
-
-pub fn cpu() -> Vec<u8> {
-    symbol(r#"<rect x="6.500" y="6.500" width="11" height="11" rx="2"/><path d="M10 10h4v4h-4zM9.500 3.500v3M14.500 3.500v3M9.500 17.500v3M14.500 17.500v3M3.500 9.500h3M3.500 14.500h3M17.500 9.500h3M17.500 14.500h3"/>"#)
-}
-
-pub fn memory() -> Vec<u8> {
-    symbol(r#"<rect x="3" y="7" width="18" height="9" rx="1.500"/><path d="M7 10v3M10.500 10v3M14 10v3M17.500 10v3M6 16v2.500M10 16v2.500M14 16v2.500M18 16v2.500"/>"#)
-}
-
-pub fn trash() -> Vec<u8> {
-    symbol(r#"<path d="M5 7h14M9.500 7V4.500h5V7M6.500 7l.8 12.500h9.400L17.500 7M10.300 10.500v5.500M13.700 10.500v5.500"/>"#)
+symbols! {
+    volume: "volume-2",
+    network: "network",
+    power: "power",
+    logout: "log-out",
+    restart: "rotate-cw",
+    close: "x",
+    minimize: "minus",
+    add: "plus",
+    window: "app-window",
+    desktop: "monitor",
+    star: "star",
+    grid: "layout-grid",
+    globe: "globe",
+    tools: "wrench",
+    sliders: "sliders-horizontal",
+    user: "user",
+    cpu: "cpu",
+    memory: "memory-stick",
+    trash: "trash-2",
 }

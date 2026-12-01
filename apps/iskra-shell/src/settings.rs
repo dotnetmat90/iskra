@@ -14,9 +14,9 @@ const PAGES: [(&str, Glyph); 5] = [
     ("About", Glyph::Info),
 ];
 
-const BG: Color = Color::rgb(0x14, 0x16, 0x1d);
-const SIDE: Color = Color::rgb(0x1a, 0x1d, 0x25);
-const CARD: Color = Color::rgb(0x20, 0x23, 0x2c);
+const BG: Color = Color::rgb(0x1e, 0x1c, 0x36);
+const SIDE: Color = Color::rgb(0x24, 0x22, 0x3f);
+const CARD: Color = Color::rgb(0x2d, 0x2a, 0x4d);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
@@ -120,7 +120,7 @@ impl Settings {
         for (i, (name, g)) in PAGES.iter().enumerate() {
             let rh = 38.0 * s;
             if i == self.page {
-                rrect(win, 8.0 * s, y, sw - 16.0 * s, rh, 8.0 * s, Color::rgba(61, 174, 233, 70));
+                rrect(win, 8.0 * s, y, sw - 16.0 * s, rh, 8.0 * s, Color::rgba(143, 140, 255, 80));
             } else if self.hover == Some(Hit::Page(i)) {
                 rrect(win, 8.0 * s, y, sw - 16.0 * s, rh, 8.0 * s, white(0.06));
             }

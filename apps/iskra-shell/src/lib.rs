@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::process::Command;
 
-pub const ACCENT: Color = Color::rgb(0x3d, 0xae, 0xe9);
+pub const ACCENT: Color = Color::rgb(0x8f, 0x8c, 0xff);
 pub const VIOLET: Color = Color::rgb(0x8b, 0x5c, 0xf6);
 pub const WHITE: Color = Color::rgb(255, 255, 255);
 

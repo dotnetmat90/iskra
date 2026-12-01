@@ -16,12 +16,14 @@ mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /run
 hostname linux-in-iskra
 ip link set lo up
+echo "[guest] init (kernel up $(cut -d" " -f1 /proc/uptime) s)"
 echo "[guest] modules"
 for m in simpledrm psmouse evdev virtio_net virtio_blk virtio-rng ext4 af_packet; do modprobe $m 2>/dev/null; done
 echo "[guest] udev"
 udevd --daemon
 udevadm trigger --action=add
 udevadm settle -t 15
+echo "[guest] udev done"
 # Network: the VMM's NAT answers 10.0.2.2 (gateway) and 10.0.2.3 (DNS); see net.rs.
 if [ -e /sys/class/net/eth0 ]; then
     ip link set eth0 up
@@ -47,7 +49,7 @@ W=${SCREEN%x*} H=${SCREEN#*x}
 echo "[guest] Xorg"
 Xorg :0 vt1 -nolisten tcp -noreset -nocursor >/tmp/xorg.log 2>&1 &
 for _ in $(seq 120); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.5; done
-echo "[guest] Chromium: $URL"
+echo "[guest] Xorg ready; Chromium: $URL"
 (
     while :; do
         DISPLAY=:0 chromium --no-sandbox --test-type --disable-gpu --disable-dev-shm-usage \

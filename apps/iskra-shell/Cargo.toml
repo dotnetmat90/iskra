@@ -17,6 +17,10 @@ path = "src/panel.rs"
 name = "iskra-settings"
 path = "src/settings.rs"
 
+[[bin]]
+name = "iskra-info"
+path = "src/info.rs"
+
 [dependencies]
 orbclient = { version = "0.4.4", features = ["image"] }
 orbfont = "0.4"

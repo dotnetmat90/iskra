@@ -108,7 +108,14 @@ const MP_TABLE_AT: u32 = 0xF_0000;
 /// The host TSC rate (measured at start), for timer arithmetic.
 static TSC_KHZ: AtomicU64 = AtomicU64::new(0);
 
+/// Since the VMM started, for "[12.3 s]" in its log.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+fn since_start() -> f32 {
+    STARTED.get_or_init(Instant::now).elapsed().as_secs_f32()
+}
+
 fn main() -> io::Result<()> {
+    since_start();
     let mut args: Vec<String> = env::args().collect();
     let pass = match args.iter().position(|a| a == "--pass") {
         Some(i) if i + 1 < args.len() => {
@@ -205,6 +212,7 @@ fn main() -> io::Result<()> {
 
     let kernel = fs::read(kernel_path)?;
     let initrd = fs::read(initrd_path)?;
+    eprintln!("[{:.1} s] kernel and initramfs read", since_start());
     let vm = Vm::new()?;
     // PCI is on for the virtio devices (and a passed-through device): configuration mechanism #1,
     // INTx only (no MSI without a local APIC).
@@ -215,6 +223,7 @@ fn main() -> io::Result<()> {
         cmdline = cmdline.replace("nolapic ", "").replace("nosmp ", "");
     }
     let entry = load_linux(&vm, ram, &kernel, &initrd, &format!("{cmdline} {extra}"), headless)?;
+    eprintln!("[{:.1} s] guest memory filled", since_start());
     if smp {
         let (sig, _, _, features) = cpuid(1, 0, 0, 0, ncpus, true);
         vm.write_mem(MP_TABLE_AT as u64, &apic::mp_table(MP_TABLE_AT, ncpus, sig, features))?;
@@ -867,6 +876,9 @@ struct Machine {
     // CMOS index.
     cmos_index: u8,
     serial_line: Vec<u8>,
+    /// The next byte starts a line; write the time before each line (stdout is a log).
+    line_start: bool,
+    log_times: bool,
     ticks: u64,
     absent_pages: u32,
     /// PCI config address latch (port 0xCF8).
@@ -1001,6 +1013,8 @@ impl Machine {
             timer_pending: false,
             cmos_index: 0,
             serial_line: Vec::new(),
+            line_start: true,
+            log_times: !std::io::IsTerminal::is_terminal(&io::stdout()),
             ticks: 0,
             absent_pages: 0,
             pci_addr: 0,
@@ -1314,6 +1328,12 @@ impl Machine {
                 // interrupts (a shell prompt has no newline), flush every byte.
                 if v == b'\n' || self.serial_line.len() > 512 || self.ier & 0x02 != 0 {
                     let mut out = io::stdout().lock();
+                    // In a log file, each line starts with the host's time (the guest's clocks
+                    // disagree with each other while it boots).
+                    if self.line_start && self.log_times {
+                        write!(out, "[{:.1} s] ", since_start())?;
+                    }
+                    self.line_start = self.serial_line.ends_with(b"\n");
                     out.write_all(&self.serial_line)?;
                     out.flush()?;
                     self.serial_line.clear();
@@ -1738,7 +1758,7 @@ fn display(mem: Arc<Vm>, ui: mpsc::Sender<Ui>, title: &str, show: Option<Receive
     let mut check = |frame: &[u8], code: i32| {
         if waiting_for_page && painted(frame) {
             waiting_for_page = false;
-            eprintln!("[iskra-vmm-linux] page painted after {:.0} s", started.elapsed().as_secs_f32());
+            eprintln!("[{:.1} s] page painted", since_start());
         } else if waiting_for_page && started.elapsed() > PAINT_LIMIT {
             eprintln!("[iskra-vmm-linux] no page after {} s; giving up", PAINT_LIMIT.as_secs());
             std::process::exit(code);

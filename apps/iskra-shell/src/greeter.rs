@@ -105,20 +105,9 @@ impl Greeter {
         let f = &self.fonts;
         let win = &mut self.win;
 
-        // 1. Top row: wordmark left, status pill right.
+        // 1. Top row: the wordmark. (No status icons until there is a real status to show.)
         let m = 24.0 * s;
         text(win, &f.semibold, "Iskra", 13.0 * s, m, m + 6.0 * s, white(0.92));
-        let pill_h = 30.0 * s;
-        let lw = text_w(&f.medium, "EN", 12.0 * s);
-        let pill_w = 14.0 * s + lw + 16.0 * s + 18.0 * s + 14.0 * s + 20.0 * s + 14.0 * s;
-        let (px, py) = (w - m - pill_w, m);
-        glass(win, &self.frosted, 0, 0, px, py, pill_w, pill_h, pill_h / 2.0, white(0.08));
-        let cy = py + pill_h / 2.0;
-        text(win, &f.medium, "EN", 12.0 * s, px + 14.0 * s, cy - 7.5 * s, white(0.9));
-        let mut gx = px + 14.0 * s + lw + 16.0 * s + 9.0 * s;
-        wifi_glyph(win, gx, cy - 2.0, white(0.9));
-        gx += 18.0 * s + 14.0 * s;
-        battery_glyph(win, gx, cy, white(0.9));
 
         // 2. Centre stack: spark, time, date, user card.
         let clock = now();
@@ -172,7 +161,7 @@ impl Greeter {
         let (fx, fw, fh) = (cx0 + 20.0 * s + dx, cw - 40.0 * s, 36.0 * s);
         self.pill_box = (cx0, yy, cw, fh);
         rrect(win, fx, yy, fw, fh, fh / 2.0, black(0.28));
-        rrect_border(win, fx, yy, fw, fh, fh / 2.0, if self.error { Color::rgba(255, 120, 120, 150) } else { Color::rgba(61, 174, 233, 140) });
+        rrect_border(win, fx, yy, fw, fh, fh / 2.0, if self.error { Color::rgba(255, 120, 120, 150) } else { Color::rgba(143, 140, 255, 150) });
         if self.password.is_empty() {
             text(win, &f.regular, "Password", 13.0 * s, fx + 16.0 * s, yy + 10.0 * s, white(0.6));
         } else {

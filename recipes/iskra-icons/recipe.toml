@@ -1,0 +1,66 @@
+# "Iskra", the icon theme: part of Papirus (GPL-3.0, its LICENSE is installed too), with violet
+# folders. Symbolic icons are left out on purpose: COSMIC's are used (Inherits).
+[package]
+description = "Iskra icon theme (from Papirus)"
+
+[source]
+tar = "https://github.com/PapirusDevelopmentTeam/papirus-icon-theme/archive/refs/tags/20250501.tar.gz"
+blake3 = "0141665ec9dd72c9a6fd799f6f372ff8d3c89fbc7b49c675716e00893f6a28bd"
+
+[build]
+template = "custom"
+script = """
+DEST="${COOKBOOK_STAGE}/usr/share/icons/Iskra"
+mkdir -p "${DEST}"
+cp "${COOKBOOK_SOURCE}/LICENSE" "${COOKBOOK_SOURCE}/AUTHORS" "${DEST}/"
+dirs=""
+for size in 16 32 64; do
+    from="${COOKBOOK_SOURCE}/Papirus/${size}x${size}"
+    mkdir -p "${DEST}/${size}/places" "${DEST}/${size}/mimetypes"
+    # The violet folders take the place of the blue ones. (-L: no links to files left out.)
+    for f in "${from}"/places/folder-violet*.svg "${from}"/places/user-violet-*.svg; do
+        [ -e "$f" ] || continue
+        name="$(basename "$f")"
+        cp -L "$f" "${DEST}/${size}/places/${name/-violet/}"
+    done
+    # Files asks for this name; Papirus has no violet one under it at every size.
+    if [ -e "${from}/places/folder-violet-image-people.svg" ]; then
+        cp -L "${from}/places/folder-violet-image-people.svg" "${DEST}/${size}/places/folder-publicshare.svg"
+    fi
+    for f in "${from}"/places/user-trash*.svg; do
+        [ -e "$f" ] && cp -L "$f" "${DEST}/${size}/places/"
+    done
+    for f in "${from}"/mimetypes/*.svg; do
+        [ -e "$f" ] && cp -L "$f" "${DEST}/${size}/mimetypes/"
+    done
+    dirs="${dirs}${size}/places,${size}/mimetypes,"
+done
+mkdir -p "${DEST}/64/apps"
+for name in utilities-terminal chromium accessories-text-editor preferences-system image-viewer \
+    accessories-calculator; do
+    cp -L "${COOKBOOK_SOURCE}/Papirus/64x64/apps/${name}.svg" "${DEST}/64/apps/"
+done
+cp "${DEST}/64/places/folder.svg" "${DEST}/64/apps/system-file-manager.svg"
+{
+    echo "[Icon Theme]"
+    echo "Name=Iskra"
+    echo "Comment=Part of Papirus, with violet folders"
+    echo "Inherits=Cosmic,hicolor"
+    echo "Directories=${dirs}64/apps"
+    for d in 16/places:16:16:24 32/places:32:25:48 64/places:64:49:512 64/apps:64:16:512 \
+        16/mimetypes:16:16:24 32/mimetypes:32:25:48 64/mimetypes:64:49:512; do
+        IFS=: read -r dir size min max <<< "$d"
+        echo
+        echo "[${dir}]"
+        case "$dir" in
+            */places) echo "Context=Places" ;;
+            */apps) echo "Context=Applications" ;;
+            *) echo "Context=MimeTypes" ;;
+        esac
+        echo "Size=${size}"
+        echo "MinSize=${min}"
+        echo "MaxSize=${max}"
+        echo "Type=Scalable"
+    done
+} > "${DEST}/index.theme"
+"""

@@ -18,6 +18,8 @@ cosmic-files = "source"
 cosmic-term = "source"
 cosmic-edit = "source"
 cosmic-icons = "source"
+iskra-icons = "source"
+font-jetbrains-mono = "source"
 
 # Root: the compositor (display, input) and iskra-orbital (/scheme/orbital). The greeter starts
 # the shell, and so every app, as the user who logs in. iskra-keep starts all of it again if the
@@ -27,4 +29,13 @@ path = "/usr/lib/init.d/20_orbital"
 data = """
 requires_weak 10_net.target 20_audiod.service
 nowait VT=3 XDG_RUNTIME_DIR=/tmp/iskra-run iskra-keep desktop iskra-comp --kms --uid 1000 iskra-orbital -- iskra-greeter iskra-desktop
+"""
+
+# ion's startup file for every user without their own: the prompt (the title part is the one ion
+# has by default), and the system's details in a new terminal.
+[[files]]
+path = "/etc/xdg/ion/initrc"
+data = """
+let PROMPT = '${x::1B}]0;${USER}: ${PWD}${x::07}${c::0x69,bold}${SWD}${c::default} ${c::0xD3,bold}❯${c::reset} '
+iskra-info --auto
 """
