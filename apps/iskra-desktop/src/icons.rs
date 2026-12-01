@@ -4,7 +4,7 @@
 /// `defs` are more gradients for the art.
 fn app(top: &str, bottom: &str, defs: &str, art: &str) -> Vec<u8> {
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient><linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".34"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".6"/><stop offset=".5" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".3"/></linearGradient>{defs}</defs><rect x="2.500" y="4.500" width="43" height="42" rx="12" fill="#000" fill-opacity=".1"/><rect x="3" y="4" width="42" height="42" rx="11.500" fill="#000" fill-opacity=".22"/><rect x="3" y="3" width="42" height="42" rx="11" fill="url(#g)"/><path d="M14 3h20a11 11 0 0111 11v6c-12 5-30 5-42 0v-6A11 11 0 0114 3z" fill="url(#gl)"/>{art}<rect x="3.500" y="3.500" width="41" height="41" rx="10.500" fill="none" stroke="url(#rim)"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{top}"/><stop offset="1" stop-color="{bottom}"/></linearGradient><linearGradient id="gl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".12"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".5" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#000" stop-opacity=".12"/></linearGradient>{defs}</defs><rect x="3" y="3" width="42" height="42" rx="11" fill="url(#g)"/><path d="M14 3h20a11 11 0 0111 11v6c-12 5-30 5-42 0v-6A11 11 0 0114 3z" fill="url(#gl)"/>{art}<rect x="3.500" y="3.500" width="41" height="41" rx="10.500" fill="none" stroke="url(#rim)"/></svg>"##
     )
     .into_bytes()
 }
@@ -145,4 +145,16 @@ pub fn sliders() -> Vec<u8> {
 
 pub fn user() -> Vec<u8> {
     symbol(r#"<circle cx="12" cy="8.500" r="3.800"/><path d="M4.500 20c.8-4 3.700-6 7.500-6s6.700 2 7.500 6"/>"#)
+}
+
+pub fn cpu() -> Vec<u8> {
+    symbol(r#"<rect x="6.500" y="6.500" width="11" height="11" rx="2"/><path d="M10 10h4v4h-4zM9.500 3.500v3M14.500 3.500v3M9.500 17.500v3M14.500 17.500v3M3.500 9.500h3M3.500 14.500h3M17.500 9.500h3M17.500 14.500h3"/>"#)
+}
+
+pub fn memory() -> Vec<u8> {
+    symbol(r#"<rect x="3" y="7" width="18" height="9" rx="1.500"/><path d="M7 10v3M10.500 10v3M14 10v3M17.500 10v3M6 16v2.500M10 16v2.500M14 16v2.500M18 16v2.500"/>"#)
+}
+
+pub fn trash() -> Vec<u8> {
+    symbol(r#"<path d="M5 7h14M9.500 7V4.500h5V7M6.500 7l.8 12.500h9.400L17.500 7M10.300 10.500v5.500M13.700 10.500v5.500"/>"#)
 }

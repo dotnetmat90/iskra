@@ -4,7 +4,6 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use orbclient::{image::{Image, ResizeType}, Renderer};
-use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
 
 use crate::decor::Canvas;
 
@@ -96,9 +95,10 @@ pub fn shadow(dst: &mut [u32], stride: usize, (x, y, w, h): (usize, usize, usize
 }
 
 /// The wallpaper, scaled to cover the screen (the same lookup as the Orbital shell's).
-pub fn wallpaper(w: i32, h: i32) -> MemoryRenderBuffer {
+pub fn wallpaper(w: i32, h: i32) -> Canvas {
     let home = std::env::var("HOME").unwrap_or_default();
-    let image = [format!("{home}/background.png"), format!("{home}/background.jpg"), "/usr/share/ui/background.jpg".into()]
+    let image = [format!("{home}/background.png"), format!("{home}/background.jpg"), "/usr/share/iskra/wallpaper.png".into(),
+        "/usr/share/ui/background.jpg".into()]
         .iter()
         .find_map(|p| Image::from_path(p).ok());
     let mut c = Canvas::new(w, h);
@@ -115,7 +115,19 @@ pub fn wallpaper(w: i32, h: i32) -> MemoryRenderBuffer {
             }
         }
     }
-    c.buffer()
+    c
+}
+
+/// The wallpaper strongly blurred and a little darker: what is behind see-through windows. It is
+/// made once, so it costs nothing per frame (but other windows do not show through).
+pub fn backdrop(wallpaper: &Canvas) -> Canvas {
+    let (w, h) = (wallpaper.w as usize, wallpaper.h as usize);
+    let mut px = frost(&wallpaper.px, w, (0, 0, w, h), 0, 0);
+    for _ in 0..2 {
+        px = frost(&px, w, (0, 0, w, h), 0, 0);
+    }
+    px = frost(&px, w, (0, 0, w, h), 0x1d1b3a, 40);
+    Canvas { w: wallpaper.w, h: wallpaper.h, px }
 }
 
 pub fn bench() {

@@ -25,4 +25,7 @@ cp "${COOKBOOK_BUILD}/target/${TARGET}/release/iskra-desktop" "${COOKBOOK_STAGE}
 # The COSMIC apps in Iskra's colours (made by tools/cosmic-theme).
 mkdir -p "${COOKBOOK_STAGE}/usr/share/cosmic"
 cp -r "${COOKBOOK_RECIPE}/cosmic/." "${COOKBOOK_STAGE}/usr/share/cosmic/"
+# Made by tools/wallpaper/dusk.py.
+mkdir -p "${COOKBOOK_STAGE}/usr/share/iskra"
+cp "${COOKBOOK_RECIPE}/wallpaper.png" "${COOKBOOK_STAGE}/usr/share/iskra/"
 """

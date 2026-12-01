@@ -139,6 +139,12 @@ pub fn saturate(c: Color, s: f32) -> Color {
     Color::rgba(f(c.r()), f(c.g()), f(c.b()), c.a())
 }
 
+/// The wallpaper of a new user: the Wayland desktop's (iskra-desktop installs it) or orbdata's.
+pub fn default_wallpaper() -> &'static str {
+    let new = "/usr/share/iskra/wallpaper.png";
+    if std::path::Path::new(new).is_file() { new } else { "/usr/share/ui/background.jpg" }
+}
+
 /// The user's wallpaper (same lookup as orbutils' `background`), scaled to cover w×h.
 pub fn wallpaper_path(home: Option<String>) -> String {
     if let Some(home) = home.or_else(|| std::env::var("HOME").ok()) {
@@ -149,7 +155,7 @@ pub fn wallpaper_path(home: Option<String>) -> String {
             }
         }
     }
-    "/usr/share/ui/background.jpg".into()
+    default_wallpaper().into()
 }
 
 pub fn wallpaper(path: &str, w: u32, h: u32) -> Image {

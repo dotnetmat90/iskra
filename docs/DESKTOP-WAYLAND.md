@@ -120,6 +120,12 @@ on the Proxmox demo VM. `iskra-wayland` is the smaller image with toolkit test c
 - Fixed on 2026-12-01: restoring a minimised window ended the session (a `RefCell` borrowed twice
   in `focus_window`, since the first version).
 - The panel's cards list windows but have no live previews.
+- See-through windows (COSMIC apps: alpha in their theme's background) show the **blurred
+  wallpaper**, made once at start (`effects::backdrop`), not the windows behind them. It is made
+  from the wallpaper the compositor started with.
+- Wallpaper: `tools/wallpaper/dusk.py` draws it (original, MIT), as 1920x1080.
+- Settings still has the old black and blue colours. The login screen's Wi-Fi and battery icons
+  are only drawn: they show no real state.
 - iskra-orbital has no drag and drop, pointer grab or relative pointer; its clipboard is not
   shared with Wayland apps.
 - The compositor's log showed 14–25 fps while Chromium ran. It counts only frames in which

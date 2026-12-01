@@ -6,12 +6,12 @@ use smithay::{
     utils::Transform,
 };
 
-pub const TITLE_H: i32 = 38;
+pub const TITLE_H: i32 = 32;
 /// How far shadows reach beyond the window.
 pub const SHADOW: i32 = 40;
 pub const RADIUS: f32 = 12.0;
 /// Title bars, and the edge of rounded corners.
-const HEADER: u32 = 0x1b1e27;
+const HEADER: u32 = 0x24223f;
 
 /// Title bar buttons, from the right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub enum Button {
     Minimize,
 }
 const BUTTONS: [Button; 3] = [Button::Close, Button::Maximize, Button::Minimize];
-const BUTTON_W: i32 = 34;
+const BUTTON_W: i32 = 27;
 
 /// The button at (x, y) of a title bar `w` wide.
 pub fn button_at(w: i32, x: i32, y: i32) -> Option<Button> {
@@ -122,7 +122,7 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
     let rad = if key.maximized { 0.0 } else { RADIUS };
     // Taller than the bar, so only the top corners are round.
     let shape = (0.0, 0.0, w as f32, h as f32 + 2.0 * RADIUS);
-    let (bg, fg) = if key.active { (HEADER, 0.95) } else { (0x171a21, 0.55) };
+    let (bg, fg) = if key.active { (HEADER, 0.92) } else { (0x201e37, 0.5) };
     c.fill(bg, 1.0, |x, y| sd_rrect(x, y, shape, rad));
     // A line of light along the top edge only; the outline is part of the shadow.
     if !key.maximized {
@@ -131,7 +131,7 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
 
     let buttons_w = 3 * BUTTON_W + 12;
     if let Some(font) = font {
-        let width = |s: &str| s.chars().map(|ch| font.metrics(ch, 13.5).advance_width).sum::<f32>();
+        let width = |s: &str| s.chars().map(|ch| font.metrics(ch, 13.0).advance_width).sum::<f32>();
         let room = (w - 2 * buttons_w).max(0) as f32;
         let mut title = key.title.clone();
         if width(&title) > room {
@@ -141,38 +141,44 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
             title.push('…');
         }
         if room > 20.0 {
-            c.text(font, &title, 13.5, (w as f32 - width(&title)) / 2.0, 24.0, 0xffffff, fg);
+            c.text(font, &title, 13.0, (w as f32 - width(&title)) / 2.0, 20.5, 0xffffff, fg);
         }
     }
 
     for (i, b) in BUTTONS.iter().enumerate() {
         let (cx, cy) = ((w - 6 - i as i32 * BUTTON_W - BUTTON_W / 2) as f32, h as f32 / 2.0);
         let hover = key.hover == Some(*b);
-        let circle = move |x: f32, y: f32| (x - cx).hypot(y - cy) - 12.0;
-        let ink = if key.active || hover { 0xf2f4f8 } else { 0x8a8f9c };
-        match b {
-            Button::Close if hover => c.fill(0xe5484d, 1.0, circle),
-            _ if hover => c.fill(0xffffff, 0.16, circle),
-            _ => c.fill(0xffffff, if key.active { 0.07 } else { 0.04 }, circle),
+        let circle = move |x: f32, y: f32| (x - cx).hypot(y - cy) - 8.0;
+        // Plain discs; the one under the pointer shows what it does.
+        let disc = match (hover, b) {
+            (true, Button::Close) => 0xf2617a,
+            (true, _) => 0x8f8cff,
+            _ if key.active => 0x77749c,
+            _ => 0x4d4a70,
+        };
+        c.fill(disc, 1.0, circle);
+        if !hover {
+            continue;
         }
+        let ink = 0xffffff;
         match b {
             Button::Close => {
-                c.line(ink, (cx - 4.0, cy - 4.0), (cx + 4.0, cy + 4.0));
-                c.line(ink, (cx - 4.0, cy + 4.0), (cx + 4.0, cy - 4.0));
+                c.line(ink, (cx - 3.0, cy - 3.0), (cx + 3.0, cy + 3.0));
+                c.line(ink, (cx - 3.0, cy + 3.0), (cx + 3.0, cy - 3.0));
             }
             Button::Maximize if key.maximized => {
                 // Two squares, one behind the other.
-                let (front, back) = ((cx - 5.0, cy - 2.5, 7.5, 7.5), (cx - 2.5, cy - 5.0, 7.5, 7.5));
+                let (front, back) = ((cx - 4.0, cy - 1.5, 5.5, 5.5), (cx - 1.5, cy - 4.0, 5.5, 5.5));
                 c.fill(ink, 1.0, |x, y| sd_rrect(x, y, front, 2.0).abs() - 0.75);
                 c.fill(ink, 1.0, |x, y| {
                     (sd_rrect(x, y, back, 2.0).abs() - 0.75).max(1.0 - sd_rrect(x, y, front, 2.0))
                 });
             }
             Button::Maximize => {
-                let square = (cx - 4.5, cy - 4.5, 9.0, 9.0);
+                let square = (cx - 3.25, cy - 3.25, 6.5, 6.5);
                 c.fill(ink, 1.0, |x, y| sd_rrect(x, y, square, 2.0).abs() - 0.75);
             }
-            Button::Minimize => c.line(ink, (cx - 4.5, cy), (cx + 4.5, cy)),
+            Button::Minimize => c.line(ink, (cx - 3.5, cy), (cx + 3.5, cy)),
         }
     }
     c.buffer()

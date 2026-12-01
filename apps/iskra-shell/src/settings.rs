@@ -48,7 +48,7 @@ struct Settings {
 }
 
 fn wallpaper_files() -> Vec<String> {
-    let mut v = vec!["/usr/share/ui/background.jpg".to_string()];
+    let mut v = vec![iskra_shell::default_wallpaper().to_string()];
     let mut dirs = vec!["/usr/share/ui/backgrounds".to_string()];
     if let Ok(h) = std::env::var("HOME") {
         dirs.push(format!("{}/Pictures", h));
@@ -75,7 +75,7 @@ fn set_wallpaper(path: &str) {
     for e in ["png", "jpg"] {
         let _ = std::fs::remove_file(format!("{}/background.{}", home, e));
     }
-    if path != "/usr/share/ui/background.jpg" {
+    if path != iskra_shell::default_wallpaper() {
         let _ = std::fs::copy(path, format!("{}/background.{}", home, ext));
     }
     let _ = std::fs::create_dir_all(format!("{}/.config/iskra", home));

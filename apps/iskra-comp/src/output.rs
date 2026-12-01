@@ -33,7 +33,7 @@ use smithay::{
         calloop::{generic::Generic, EventLoop, Interest, Mode as Trigger, PostAction},
         pixman::Image,
     },
-    utils::{Physical, Point, Rectangle, Scale, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
     wayland::shell::wlr_layer::Layer,
 };
 
@@ -100,6 +100,7 @@ fn pixels(buffer: &mut Buffer, h: i32) -> (&mut [u32], usize) {
 struct Painter {
     font: Option<fontdue::Font>,
     wallpaper: MemoryRenderBuffer,
+    backdrop: MemoryRenderBuffer,
 }
 
 impl Painter {
@@ -157,7 +158,12 @@ impl Painter {
             // It draws its own title bar (COSMIC apps). Those get our shadow, unless they bring
             // one (then their geometry is inset) or fill the screen (the login screen).
             let plain = geo.loc == (0, 0).into() && geo.size.w.min(geo.size.h) > 4 * decor::RADIUS as i32;
-            if plain && st.snapped.is_none() && (geo.size.w, geo.size.h) != state.screen {
+            if !plain || (geo.size.w, geo.size.h) == state.screen {
+                return;
+            }
+            let round = st.snapped.is_none();
+            self.behind(r, (loc.x, y, geo.size.w, geo.size.h), round, state.screen, alpha, out);
+            if round {
                 self.shadow(r, &mut st, (geo.size.w, geo.size.h, active), (loc.x, y), alpha, out);
             }
             return;
@@ -179,6 +185,42 @@ impl Painter {
             return;
         }
         self.shadow(r, &mut st, (geo.size.w, geo.size.h + TITLE_H, active), (loc.x, top), alpha, out);
+    }
+
+    /// The blurred wallpaper behind a window, which shows where the window is see-through.
+    fn behind(
+        &self, r: &mut PixmanRenderer, (x, y, w, h): (i32, i32, i32, i32), round: bool, screen: (i32, i32),
+        alpha: f32, out: &mut Vec<SceneElement>,
+    ) {
+        let mut areas = Vec::new();
+        if round {
+            // Cut like the bottom corners of other windows.
+            let radius = decor::RADIUS as i32;
+            areas.push((x, y + radius, w, h - 2 * radius));
+            for (row, n, inset) in decor::corner_rows() {
+                areas.push((x + inset, y + row, w - 2 * inset, n));
+                areas.push((x + inset, y + h - row - n, w - 2 * inset, n));
+            }
+        } else {
+            areas.push((x, y, w, h));
+        }
+        let screen = Rect::from_size(screen.into());
+        for (x, y, w, h) in areas {
+            // The source must be inside the buffer.
+            let Some(a) = Rect::new((x, y).into(), (w, h).into()).intersection(screen) else { continue };
+            if a.size.w == 0 || a.size.h == 0 {
+                continue;
+            }
+            let src = Rectangle::<i32, Logical>::new((a.loc.x, a.loc.y).into(), (a.size.w, a.size.h).into());
+            let (at, size) = (a.loc.to_f64(), src.size);
+            let part = MemoryRenderBufferRenderElement::from_buffer(
+                r, at, &self.backdrop, Some(alpha), Some(src.to_f64()), Some(size), Kind::Unspecified,
+            );
+            match part {
+                Ok(part) => out.push(part.into()),
+                Err(err) => eprintln!("iskra-comp: backdrop: {err}"),
+            }
+        }
     }
 
     fn shadow(
@@ -244,8 +286,9 @@ impl Painter {
 /// The radii iskra-desktop gives its surfaces; None: not glass.
 fn glass_radius(namespace: &str) -> Option<f32> {
     match namespace {
-        "iskra-topbar" => Some(0.0),
-        n if n.starts_with("iskra-") => Some(20.0),
+        "iskra-topbar" => Some(12.0),
+        "iskra-panel" => Some(14.0),
+        n if n.starts_with("iskra-") => Some(16.0),
         _ => None,
     }
 }
@@ -299,7 +342,9 @@ pub fn init(
     let mut renderer = PixmanRenderer::new()?;
     let mut new_buffer = || Offscreen::<Buffer>::create_buffer(&mut renderer, Fourcc::Xrgb8888, (w, h).into());
     let (mut scene, mut frame_buf) = (new_buffer()?, new_buffer()?);
-    let painter = Painter { font: decor::load_font(), wallpaper: effects::wallpaper(w, h) };
+    let wallpaper = effects::wallpaper(w, h);
+    let backdrop = effects::backdrop(&wallpaper).buffer();
+    let painter = Painter { font: decor::load_font(), wallpaper: wallpaper.buffer(), backdrop };
     let mut scene_tracker = OutputDamageTracker::from_output(&output);
     let mut top_tracker = OutputDamageTracker::from_output(&output);
     let mut frost: HashMap<(i32, i32, i32, i32), Vec<u32>> = HashMap::new();

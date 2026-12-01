@@ -22,16 +22,16 @@ use iced::widget::{
 use iced::window::Id;
 use iced::{alignment, border, keyboard, Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
 
-/// The panel: its height, the width of an icon, and of an open app with its title.
-const PANEL_H: u32 = 64;
-const TILE_W: u32 = 56;
-const TASK_W: u32 = 188;
+/// The panel: its height, and the width of an app.
+const PANEL_H: u32 = 50;
+const TILE_W: u32 = 48;
 /// The panel's padding, and what is before and after the apps: launcher and divider; divider and
-/// "show desktop" (with the row's spacing).
-const PAD: u32 = 8;
+/// trash and "show desktop" (with the row's spacing).
+const PAD: u32 = 6;
 const BEFORE: u32 = TILE_W + 13;
-const DESKTOP_W: u32 = 40;
-const DOCK_REST: u32 = 2 * PAD + BEFORE + 13 + DESKTOP_W;
+const SIDE_W: u32 = 40;
+const DOCK_REST: u32 = 2 * PAD + BEFORE + 13 + 2 * SIDE_W + 6;
+const TRASH: &str = "cosmic-files --trash";
 /// The card and the menu of an app in the panel.
 const CARD_W: u32 = 300;
 const MENU_W: u32 = 230;
@@ -41,9 +41,9 @@ const CARD_ROWS: usize = 8;
 const PINNED: [Kind; 5] = [Kind::Files, Kind::Web, Kind::Terminal, Kind::Editor, Kind::Settings];
 /// How long an app may take to open its window before the dock stops waiting for it.
 const STARTING: Duration = Duration::from_secs(45);
-const TOP_H: u32 = 32;
+const TOP_H: u32 = 40;
 const GAP: i32 = 8;
-const ACCENT: Color = Color::from_rgb(0.239, 0.682, 0.914); // #3daee9
+const ACCENT: Color = Color::from_rgb(0.561, 0.549, 1.0); // #8f8cff, from the wallpaper's dusk
 const VOLUME: &str = "/scheme/audio/volume";
 const COLUMNS: usize = 5;
 
@@ -88,6 +88,7 @@ enum Popup {
     Launcher,
     Calendar,
     Settings,
+    Power,
     /// The right-click menu of a tile.
     Menu(usize),
 }
@@ -123,6 +124,8 @@ struct App {
     hover: Option<usize>,
     card: Option<(usize, Id)>,
     hover_gen: u64,
+    /// CPU use in % and memory use in tenths of a GiB.
+    stats: Option<(u64, u64)>,
     /// What "show desktop" minimised.
     hidden: Vec<u64>,
     panel: Id,
@@ -165,6 +168,9 @@ struct Icons {
     tools: svg::Handle,
     sliders: svg::Handle,
     user: svg::Handle,
+    cpu: svg::Handle,
+    memory: svg::Handle,
+    trash: svg::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -178,6 +184,7 @@ enum Message {
     Activate(Vec<u64>),
     Minimize(Vec<u64>),
     ShowDesktop,
+    Stats(u64, u64),
     Section(Section),
     Toggle(Popup),
     Focused(Id),
@@ -202,16 +209,12 @@ fn down(top: Color, bottom: Color) -> Background {
     Background::from(line.add_stop(0.0, top).add_stop(1.0, bottom))
 }
 
-/// The tint and hairline border of a glass surface, lighter at the top. The radii match
-/// iskra-comp's output.rs, which also adds the shadow.
+/// The tint and hairline border of a glass surface. The radii match iskra-comp's output.rs, which
+/// also adds the shadow.
 fn glass(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(if radius > 0.0 {
-            down(Color::from_rgba(0.19, 0.215, 0.29, 0.72), Color::from_rgba(0.07, 0.08, 0.12, 0.8))
-        } else {
-            Background::Color(Color::from_rgba(0.075, 0.085, 0.12, 0.62))
-        }),
-        border: Border { color: white(if radius > 0.0 { 0.2 } else { 0.0 }), width: 1.0, radius: border::radius(radius) },
+        background: Some(Background::Color(Color::from_rgba(0.135, 0.13, 0.245, 0.8))),
+        border: Border { color: white(0.1), width: 1.0, radius: border::radius(radius) },
         text_color: Some(white(0.95)),
         ..Default::default()
     }
@@ -497,6 +500,47 @@ fn watch_drivers() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
+/// (busy, total) CPU time since boot, of all CPUs.
+fn cpu_time() -> Option<(u64, u64)> {
+    let stat = std::fs::read_to_string("/scheme/sys/stat").ok()?;
+    let mut n = stat.lines().next()?.strip_prefix("cpu")?.split_whitespace().map_while(|n| n.parse::<u64>().ok());
+    let busy = n.next()? + n.next()? + n.next()?; // user, nice, kernel
+    Some((busy, busy + n.next()?))
+}
+
+fn memory_used() -> Option<u64> {
+    let stat = libredox::Fd::open("/scheme/memory", libredox::flag::O_PATH, 0).ok()?.statvfs().ok()?;
+    Some((stat.f_blocks as u64 - stat.f_bfree as u64) * stat.f_bsize as u64)
+}
+
+/// Measures CPU and memory use now and then, and wakes the shell only when the numbers it shows
+/// change.
+fn watch_stats() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(1, |mut out| async move {
+        std::thread::spawn(move || {
+            let (mut last, mut shown) = (cpu_time(), None);
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let now = cpu_time();
+                if let (Some((b0, t0)), Some((b1, t1)), Some(memory)) = (last, now, memory_used()) {
+                    let total = t1.saturating_sub(t0).max(1);
+                    let cpu = (b1.saturating_sub(b0) * 100 / total).min(100);
+                    let next = (cpu, memory * 10 / (1 << 30));
+                    if shown != Some(next) {
+                        match out.try_send(Message::Stats(next.0, next.1)) {
+                            Ok(()) => shown = Some(next),
+                            Err(err) if err.is_disconnected() => return,
+                            Err(_) => {} // full: sent again next time
+                        }
+                    }
+                }
+                last = now;
+            }
+        });
+        std::future::pending::<()>().await;
+    })
+}
+
 fn kind_of(w: &Window) -> Kind {
     match icons::kind(&w.app) {
         Kind::Other => icons::kind(&w.title),
@@ -515,6 +559,7 @@ impl App {
             hover: None,
             card: None,
             hover_gen: 0,
+            stats: None,
             hidden: Vec::new(),
             panel,
             top,
@@ -550,6 +595,9 @@ impl App {
                 tools: load(icons::tools()),
                 sliders: load(icons::sliders()),
                 user: load(icons::user()),
+                cpu: load(icons::cpu()),
+                memory: load(icons::memory()),
+                trash: load(icons::trash()),
             },
         };
         app.dock_w = app.dock_width();
@@ -569,6 +617,7 @@ impl App {
             layer: Layer::Top,
             namespace: "iskra-topbar".into(),
             anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            margin: IcedMargin { top: GAP, right: GAP, bottom: 0, left: GAP },
             size: Some((None, Some(TOP_H))),
             exclusive_zone: TOP_H as i32,
             ..Default::default()
@@ -627,28 +676,14 @@ impl App {
         }
     }
 
-    /// Whether there is room for the titles of open windows.
-    fn wide(&self, tiles: &[Tile]) -> bool {
-        let w: u32 = tiles.iter().map(|t| if t.windows.is_empty() { TILE_W } else { TASK_W }).sum();
-        DOCK_REST + w <= self.screen.0 * 9 / 10
-    }
-
-    /// The width of each tile.
-    fn tile_widths(&self, tiles: &[Tile]) -> Vec<u32> {
-        let wide = self.wide(tiles);
-        tiles.iter().map(|t| if wide && !t.windows.is_empty() { TASK_W } else { TILE_W }).collect()
-    }
-
     fn dock_width(&self) -> u32 {
-        DOCK_REST + self.tile_widths(&self.tiles()).iter().sum::<u32>()
+        DOCK_REST + self.tiles().len() as u32 * TILE_W
     }
 
     /// Where something `w` wide starts, centred above tile `n` but on the screen.
     fn above_tile(&self, n: usize, w: u32) -> i32 {
-        let widths = self.tile_widths(&self.tiles());
-        let before: u32 = widths.iter().take(n).sum();
-        let left = (self.screen.0 as i32 - self.dock_w as i32) / 2 + (PAD + BEFORE + before) as i32;
-        let middle = left + widths.get(n).map_or(0, |w| *w as i32 / 2);
+        let left = (self.screen.0 as i32 - self.dock_w as i32) / 2 + (PAD + BEFORE + n as u32 * TILE_W) as i32;
+        let middle = left + TILE_W as i32 / 2;
         (middle - w as i32 / 2).min(self.screen.0 as i32 - w as i32 - GAP).max(GAP)
     }
 
@@ -776,6 +811,7 @@ impl App {
                 self.volume = volume();
                 ("iskra-settings", Anchor::TOP | Anchor::RIGHT, (400, 250))
             }
+            Popup::Power => ("iskra-power", Anchor::TOP | Anchor::RIGHT, (190, 16 + 3 * ROW_H)),
             Popup::Menu(n) => {
                 left = self.above_tile(n, MENU_W);
                 let rows = self.menu_items(n).len() as u32;
@@ -847,6 +883,7 @@ impl App {
                     self.hidden = shown;
                 }
             }
+            Message::Stats(cpu, memory) => self.stats = Some((cpu, memory)),
             Message::Section(section) => {
                 self.section = section;
                 self.query.clear();
@@ -899,6 +936,7 @@ impl App {
             Some((Popup::Launcher, p)) if p == id => self.launcher(),
             Some((Popup::Settings, p)) if p == id => self.settings(),
             Some((Popup::Calendar, p)) if p == id => self.calendar(),
+            Some((Popup::Power, p)) if p == id => self.power_menu(),
             Some((Popup::Menu(n), p)) if p == id => self.menu(n),
             _ if self.card.is_some_and(|(_, c)| c == id) => self.card(),
             _ if id == self.panel => self.panel(),
@@ -909,62 +947,45 @@ impl App {
 
     fn panel(&self) -> Element<'_, Message> {
         let open = self.popup.is_some_and(|(p, _)| p == Popup::Launcher);
-        let start = button(container(icon(&self.icons.spark, 32.0)).center(46))
-            .padding(1)
-            .style(task(true, open))
+        let start = button(container(icon(&self.icons.spark, 28.0)).center(40))
+            .padding(0)
+            .style(flat(open))
             .on_press(Message::Toggle(Popup::Launcher));
-        let divider = || filled(1.0, 34.0, white(0.18));
+        let divider = || filled(1.0, 26.0, white(0.2));
 
-        let tiles = self.tiles();
-        let widths = self.tile_widths(&tiles);
-        let tiles = Row::with_children(tiles.iter().zip(widths).enumerate().map(|(n, (tile, width))| {
-            let (handle, name, windows) = self.describe(tile);
+        let tiles = Row::with_children(self.tiles().iter().enumerate().map(|(n, tile)| {
+            let (handle, _, windows) = self.describe(tile);
             let active = windows.iter().any(|w| w.active);
             let starting = tile.app.is_some_and(|a| self.starting.iter().any(|(e, _)| *e == self.apps[a].exec));
-            let wide = width == TASK_W;
-            let hidden = !windows.is_empty() && windows.iter().all(|w| w.minimized);
-
-            let mut face = row![icon(&handle, 40.0)].spacing(9).align_y(alignment::Vertical::Center);
-            if wide {
-                let title = windows.iter().find(|w| w.active).or(windows.first()).map_or("", |w| w.label());
-                let (first, second) = match windows.len() {
-                    1 if hidden => (short(title, 16), "Minimised".to_string()),
-                    1 => (short(title, 16), short(&name, 18)),
-                    count => (short(&name, 16), format!("{count} windows")),
-                };
-                let fade = if hidden { 0.6 } else { 0.95 };
-                face = face.push(
-                    column![
-                        text(first).size(13).color(white(fade)).wrapping(text::Wrapping::None),
-                        text(second).size(11).color(white(0.55)).wrapping(text::Wrapping::None)
-                    ]
-                    .spacing(1),
-                );
-            }
-            // Along the bottom edge: one mark per window (up to 3), long when active; amber while
-            // the app starts.
-            let mark = match (starting, active) {
-                (true, _) => Some((Color::from_rgb(0.95, 0.7, 0.25), 20.0)),
-                (_, true) => Some((ACCENT, if wide { 40.0 } else { 20.0 })),
-                _ => Some((white(0.55), 7.0)).filter(|_| !windows.is_empty()),
+            // Along the panel's edge: full width when active, shorter when open, amber while the
+            // app starts; two marks for several windows.
+            let (width, color) = match (starting, active, windows.is_empty()) {
+                (true, ..) => (30.0, Color::from_rgb(1.0, 0.75, 0.45)),
+                (_, true, _) => (42.0, ACCENT),
+                (_, _, false) => (22.0, white(0.5)),
+                _ => (22.0, Color::TRANSPARENT),
             };
-            let mut marks = Row::new().spacing(3).height(3);
-            if let Some((color, w)) = mark {
-                marks = marks.push(filled(w, 3.0, color));
-                for _ in 1..windows.len().min(3) {
-                    marks = marks.push(filled(7.0, 3.0, Color { a: color.a * 0.7, ..color }));
-                }
-            }
-            let face = container(face).height(44).align_y(alignment::Vertical::Center);
-            let face = if wide { face.width(Length::Fill).clip(true) } else { face.center_x(Length::Fill) };
+            let marks = match windows.len() > 1 {
+                true => row![filled(width / 2.0 - 2.0, 3.0, color), filled(width / 2.0 - 2.0, 3.0, color)].spacing(4),
+                false => row![filled(width, 3.0, color)],
+            };
+            let face = container(icon(&handle, 34.0)).center_x(Length::Fill).center_y(45);
             let press = button(column![face, marks].align_x(alignment::Horizontal::Center))
-                .width(width as f32 - 4.0)
-                .height(52)
-                .padding(iced::Padding { top: 2.0, right: if wide { 8.0 } else { 0.0 }, bottom: 2.0, left: if wide { 8.0 } else { 0.0 } })
-                .style(task(!windows.is_empty(), active))
+                .width(TILE_W as f32 - 4.0)
+                .height(PANEL_H as f32 - 2.0)
+                .padding(0)
+                .style(move |_: &Theme, status| {
+                    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    let a = if active { 0.17 } else { 0.0 } + if hover { 0.1 } else { 0.0 };
+                    button::Style {
+                        background: Some(Background::Color(white(a))),
+                        border: Border { radius: border::radius(6.0), ..Default::default() },
+                        ..Default::default()
+                    }
+                })
                 .on_press(Message::Tile(n));
             let ids = windows.iter().map(|w| w.id).collect();
-            mouse_area(container(press).center_x(width as f32))
+            mouse_area(container(press).center_x(TILE_W as f32))
                 .on_enter(Message::Enter(n))
                 .on_exit(Message::Leave(n))
                 .on_right_press(Message::Toggle(Popup::Menu(n)))
@@ -972,14 +993,20 @@ impl App {
                 .into()
         }));
 
-        let desktop = button(container(icon(&self.icons.desktop, 20.0)).center(DESKTOP_W as f32))
-            .padding(0)
-            .style(task(false, false))
-            .on_press(Message::ShowDesktop);
-        let bar = row![container(start).center_x(TILE_W as f32), divider(), tiles, divider(), desktop]
-            .spacing(6)
-            .align_y(alignment::Vertical::Center);
-        container(bar).center(Length::Fill).style(glass(20.0)).into()
+        let side = |handle, message| {
+            button(container(icon(handle, 24.0)).center(SIDE_W as f32)).padding(0).style(flat(false)).on_press(message)
+        };
+        let bar = row![
+            container(start).center_x(TILE_W as f32),
+            divider(),
+            tiles,
+            divider(),
+            side(&self.icons.trash, Message::Launch(TRASH.into())),
+            side(&self.icons.desktop, Message::ShowDesktop),
+        ]
+        .spacing(6)
+        .align_y(alignment::Vertical::Center);
+        container(bar).center(Length::Fill).style(glass(14.0)).into()
     }
 
     /// The card above a tile: the app, and its windows to switch to or close.
@@ -1023,7 +1050,7 @@ impl App {
             let hint = text("Click to open").size(12).color(white(0.7));
             body = body.push(container(hint).height(ROW_H as f32).align_y(alignment::Vertical::Center));
         }
-        let body = container(body).padding(12).width(Length::Fill).height(Length::Fill).style(glass(20.0));
+        let body = container(body).padding(12).width(Length::Fill).height(Length::Fill).style(glass(16.0));
         // The pointer may move from the tile to its card.
         mouse_area(body).on_enter(Message::Enter(n)).on_exit(Message::Leave(n)).into()
     }
@@ -1067,51 +1094,88 @@ impl App {
             let item = button(label).width(Length::Fill).height(ROW_H as f32).padding([9, 10]).style(flat(false));
             body = body.push(item.on_press(message));
         }
-        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
+        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
     }
 
     fn top_bar(&self) -> Element<'_, Message> {
         let open = |p| self.popup.is_some_and(|(q, _)| q == p);
-        let active = self.windows.iter().find(|w| w.active);
-        let title: String = active.map_or("Iskra", |w| &w.title).chars().take(40).collect();
-        let time = button(text(format!("{}   {}", self.date, self.time)).size(13))
-            .padding([4, 12])
-            .style(flat(open(Popup::Calendar)))
-            .on_press(Message::Toggle(Popup::Calendar));
+        let middle = alignment::Vertical::Center;
+        let divider = || filled(1.0, 22.0, white(0.2));
+        let bold = Font { weight: iced::font::Weight::Semibold, ..Font::with_name("Inter") };
+
+        let mut left = row![
+            button(container(icon(&self.icons.spark, 22.0)).center(32))
+                .padding(0)
+                .style(flat(open(Popup::Launcher)))
+                .on_press(Message::Toggle(Popup::Launcher)),
+            divider(),
+        ]
+        .spacing(10)
+        .align_y(middle);
+        match self.windows.iter().find(|w| w.active) {
+            Some(w) => {
+                let name = self.app_of(w).map_or(String::new(), |a| self.apps[a].name.clone());
+                if !name.is_empty() {
+                    left = left.push(text(name.clone()).size(14).font(bold));
+                }
+                if w.label() != name {
+                    left = left.push(text(short(w.label(), 48)).size(13).color(white(0.65)));
+                }
+            }
+            None => left = left.push(text("Desktop").size(14).font(bold)),
+        }
+
+        let clock = row![text(&self.date).size(14).color(white(0.75)), text(&self.time).size(14).font(bold)].spacing(10);
+        let clock =
+            button(clock).padding([5, 14]).style(flat(open(Popup::Calendar))).on_press(Message::Toggle(Popup::Calendar));
+
+        let mut right = row![].spacing(10).align_y(middle);
+        if let Some((cpu, memory)) = self.stats {
+            let stat = |handle, value: String, width: f32| {
+                row![icon(handle, 18.0), text(value).size(13).width(width)].spacing(6).align_y(middle)
+            };
+            right = right
+                .push(stat(&self.icons.cpu, format!("{cpu}%"), 34.0))
+                .push(stat(&self.icons.memory, format!("{}.{} GB", memory / 10, memory % 10), 50.0))
+                .push(divider());
+        }
         // Green: the driver VM answers. Amber: it is starting, or starting again.
-        let mut tray = row![].spacing(12).align_y(alignment::Vertical::Center);
+        let mut tray = row![].spacing(14).align_y(middle);
         if let Some(status) = &self.drivers {
             let up = status.starts_with("up");
-            let color = if up { Color::from_rgb(0.3, 0.8, 0.45) } else { Color::from_rgb(0.95, 0.7, 0.25) };
-            let dot = container(horizontal_space()).width(8).height(8).style(move |_: &Theme| container::Style {
-                background: Some(Background::Color(color)),
-                border: Border { radius: border::radius(4.0), ..Default::default() },
-                ..Default::default()
-            });
-            tray = tray.push(
-                row![dot, text("Drivers").size(12).color(white(0.85))].spacing(6).align_y(alignment::Vertical::Center),
-            );
+            let color = if up { Color::from_rgb(0.4, 0.88, 0.62) } else { Color::from_rgb(1.0, 0.75, 0.45) };
+            tray = tray.push(row![filled(8.0, 8.0, color), text("Drivers").size(13)].spacing(6).align_y(middle));
         }
-        let tray = tray.push(icon(&self.icons.network, 17.0)).push(icon(&self.icons.volume, 17.0));
-        let tray = button(tray)
-            .padding([4, 10])
-            .style(flat(open(Popup::Settings)))
-            .on_press(Message::Toggle(Popup::Settings));
+        let tray = tray.push(icon(&self.icons.network, 20.0)).push(icon(&self.icons.volume, 20.0));
+        let tray = button(tray).padding([6, 10]).style(flat(open(Popup::Settings))).on_press(Message::Toggle(Popup::Settings));
+        let power = button(container(icon(&self.icons.power, 20.0)).center(32))
+            .padding(0)
+            .style(flat(open(Popup::Power)))
+            .on_press(Message::Toggle(Popup::Power));
+        let right = right.push(tray).push(divider()).push(power);
+
         // Equal outer parts keep the clock in the middle.
-        let side = |e: Element<'static, Message>, x| container(e).width(Length::FillPortion(1)).align_x(x);
         let bar = row![
-            side(text(title).size(13).into(), alignment::Horizontal::Left),
-            time,
-            container(tray).width(Length::FillPortion(1)).align_x(alignment::Horizontal::Right),
+            container(left).width(Length::FillPortion(1)).align_x(alignment::Horizontal::Left),
+            clock,
+            container(right).width(Length::FillPortion(1)).align_x(alignment::Horizontal::Right),
         ]
-        .align_y(alignment::Vertical::Center)
-        .padding([0, 10]);
-        container(bar)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_y(alignment::Vertical::Center)
-            .style(glass(0.0))
-            .into()
+        .align_y(middle)
+        .padding([0, 6]);
+        container(bar).width(Length::Fill).height(Length::Fill).align_y(middle).style(glass(12.0)).into()
+    }
+
+    fn power_menu(&self) -> Element<'_, Message> {
+        let item = |handle, label, message| {
+            let label = row![icon(handle, 17.0), text(label).size(13)].spacing(10).align_y(alignment::Vertical::Center);
+            button(label).width(Length::Fill).height(ROW_H as f32).padding([9, 10]).style(flat(false)).on_press(message)
+        };
+        let body = column![
+            item(&self.icons.logout, "Log out", Message::LogOut),
+            item(&self.icons.restart, "Restart", Message::Launch("shutdown -r".into())),
+            item(&self.icons.power, "Shut down", Message::Launch("shutdown".into())),
+        ];
+        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
     }
 
     fn calendar(&self) -> Element<'_, Message> {
@@ -1142,7 +1206,7 @@ impl App {
             })));
             day += 7;
         }
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
     }
 
     fn power(&self) -> Row<'_, Message> {
@@ -1261,7 +1325,7 @@ impl App {
         let count = text(format!("{} applications", self.apps.len())).size(12).color(white(0.6));
         let footer = row![count, horizontal_space(), self.power()].align_y(alignment::Vertical::Center);
         let body = column![header, rule(), middle, rule(), footer].spacing(12);
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
     }
 
     fn settings(&self) -> Element<'_, Message> {
@@ -1295,7 +1359,7 @@ impl App {
             self.power()
         ]
         .spacing(6);
-        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(20.0)).into()
+        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
     }
 }
 
@@ -1360,6 +1424,7 @@ pub fn main() -> iced::Result {
                 iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
                 Subscription::run(watch),
                 Subscription::run(watch_drivers),
+                Subscription::run(watch_stats),
                 event::listen_with(listen),
             ])
         })
