@@ -509,7 +509,12 @@ fn vcpu_loop(sh: &Shared, i: usize) -> io::Result<()> {
                 let mut r = vm.regs()?;
                 let msr = r.gpr[1] as u32;
                 if exit.info1 == 0 {
-                    let v = if sh.smp { sh.apics[i].lock().unwrap().read_msr(msr).unwrap_or(0) } else { 0 };
+                    let v = match msr {
+                        // IA32_MISC_ENABLE: fast strings on (Linux gives up `rep movs` without it).
+                        0x1A0 => 1,
+                        _ if sh.smp => sh.apics[i].lock().unwrap().read_msr(msr).unwrap_or(0),
+                        _ => 0,
+                    };
                     r.gpr[0] = v & 0xFFFF_FFFF;
                     r.gpr[2] = v >> 32;
                 } else if sh.smp {
@@ -871,6 +876,8 @@ struct Machine {
     pit_reload: u16,
     pit_lsb: Option<u8>,
     pit_since: Instant,
+    pit2: Pit2,
+    port_61: u8,
     next_tick: Option<Instant>,
     timer_pending: bool,
     // CMOS index.
@@ -1009,6 +1016,8 @@ impl Machine {
             pit_reload: 0,
             pit_lsb: None,
             pit_since: Instant::now(),
+            pit2: Pit2::default(),
+            port_61: 0,
             next_tick: None,
             timer_pending: false,
             cmos_index: 0,
@@ -1307,7 +1316,9 @@ impl Machine {
                 let ticks = self.pit_since.elapsed().as_secs_f64() * PIT_HZ;
                 (reload - ticks % reload) as u32 as u8
             }
-            0x61 => 0x20,                                // speaker/gate port: OUT2 high
+            0x42 => self.pit2.read(),
+            // Speaker/gate port: the bits written, and OUT2 (bit 5) once channel 2 has counted down.
+            0x61 => self.port_61 | (self.pit2.done() as u8) << 5,
             0x71 => match self.cmos_index & 0x7F {
                 0x0A => 0x26,                            // UIP clear
                 0x0B => 0x02,                            // 24-hour, BCD
@@ -1404,6 +1415,9 @@ impl Machine {
             }
             0x60 => self.ps2.write_data(v),
             0x64 => self.ps2.command(v),
+            0x42 => self.pit2.write(v),
+            0x61 => self.port_61 = v & 0x03,
+            0x43 if v >> 6 == 2 => self.pit2.command(v),
             0x43 => {
                 // Mode/command: channel 0, lobyte/hibyte access starts a new reload value.
                 if v >> 6 == 0 && (v >> 4) & 3 == 3 {
@@ -1422,6 +1436,63 @@ impl Machine {
             _ => {}                                      // ignored (0x80 delays, unknown devices)
         }
         Ok(())
+    }
+}
+
+/// PIT channel 2, which Linux measures the CPU's speed with, before its console works. It must
+/// count: Linux reads it until it changes, or 100,000 times, which took 12 s on Proxmox (each read
+/// leaves the guest). Counts down once (mode 0), low byte first; the gate is always open.
+#[derive(Default)]
+struct Pit2 {
+    lsb: Option<u8>,
+    /// What was loaded, and when.
+    load: Option<(u32, Instant)>,
+    /// A latched value, and whether the next read is of the high byte.
+    latch: Option<u16>,
+    high: bool,
+}
+
+impl Pit2 {
+    fn ticks(since: &Instant) -> u64 {
+        (since.elapsed().as_secs_f64() * PIT_HZ) as u64
+    }
+
+    fn count(&self) -> u16 {
+        // Past zero it goes on from 0xFFFF, as the real one does.
+        self.load.as_ref().map_or(0, |(n, since)| (*n as u64).wrapping_sub(Self::ticks(since)) as u16)
+    }
+
+    fn done(&self) -> bool {
+        self.load.as_ref().is_some_and(|(n, since)| Self::ticks(since) >= *n as u64)
+    }
+
+    fn command(&mut self, v: u8) {
+        if (v >> 4) & 3 == 0 {
+            self.latch.get_or_insert(self.count());
+        } else {
+            *self = Pit2::default();
+        }
+    }
+
+    fn write(&mut self, v: u8) {
+        match self.lsb.take() {
+            None => self.lsb = Some(v),
+            Some(lsb) => {
+                let n = u16::from_le_bytes([lsb, v]);
+                self.load = Some((if n == 0 { 0x1_0000 } else { n as u32 }, Instant::now()));
+                self.high = false;
+            }
+        }
+    }
+
+    fn read(&mut self) -> u8 {
+        let [low, high] = self.latch.unwrap_or_else(|| self.count()).to_le_bytes();
+        self.high = !self.high;
+        if self.high {
+            return low;
+        }
+        self.latch = None;
+        high
     }
 }
 

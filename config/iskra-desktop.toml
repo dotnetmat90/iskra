@@ -39,3 +39,10 @@ data = """
 let PROMPT = '${x::1B}]0;${USER}: ${PWD}${x::07}${c::0x69,bold}${SWD}${c::default} ${c::0xD3,bold}❯${c::reset} '
 iskra-info --auto
 """
+
+# Both Linux VMs run from startup: the driver VM always does, and this starts the apps VM
+# (Chromium) hidden once the desktop is up. It needs 5 GB of RAM and keeps about 2.5 GB in use;
+# with less, it starts with the first use. See iskra-vmmd.
+[[files]]
+path = "/etc/iskra/prewarm"
+data = ""

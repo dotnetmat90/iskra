@@ -11,7 +11,8 @@
 //!
 //! **Chromium's VM** starts with the first request. With /etc/iskra/prewarm it starts hidden, as
 //! soon as the desktop is up, so that it opens at once; this keeps about 2.5 GB in use and needs
-//! `PREWARM_MIN_RAM`. Off by default until it has passed a long idle test (PLAN.md R-07).
+//! `PREWARM_MIN_RAM`. The desktop image has that file: both Linux VMs run from startup (the
+//! owner's decision, 2026-12-01). It has not passed a long idle test yet (PLAN.md R-07).
 //! Either way a request only shows its window, and closing the window hides it. A VM whose page stays blank ends itself (iskra-vmm-linux --watch-blank) and
 //! is started again, at most `MAX_RESTARTS` times.
 //!
