@@ -104,7 +104,7 @@ with and without it.
 | # | Decision | Why | Revisit if |
 |---|---|---|---|
 | D1 | **Containers (standard Podman or Docker) and the main Rust toolchain run in a persistent Linux development VM** (4.1). Iskra owns the desktop, permissions and VMs | Full compatibility for the least work. No Docker port or custom engine for now | 4.1's conditions |
-| D2 | **Three VMs:** "drivers" (no user files), "apps" (Chromium) and "dev" (containers, started when needed) | A web exploit must not reach source code, keys or devices. Access to a rootful Docker engine is root in its VM | RAM cannot hold them: pause or balloon one, do not merge them silently |
+| D2 | **Three VMs:** "drivers" (no user files), "apps" (Chromium) and "dev" (containers). All start with Iskra if it has 5 GB of RAM (the owner asked for VMs at startup on 2026-12-01; "dev" was first planned to start when needed) | A web exploit must not reach source code, keys or devices. Access to a rootful Docker engine is root in its VM | RAM cannot hold them: pause or balloon one, do not merge them silently |
 | D3 | **Source code lives on the dev VM's own ext4 disk,** on a raw partition. Iskra reaches it through a small file service (9p or virtio-fs). Git and builds stay in the VM | Small-file work across a shared folder is slow; a disk image on copy-on-write RedoxFS adds write amplification | Measurements (B1, B4) say otherwise |
 | D4 | **Linux drivers in the driver VM wherever the device can be isolated** (4.7). USB Ethernet (a generic native class driver) stays as the fallback | Reuses Linux's drivers instead of rewriting them | A device cannot be isolated or reset |
 | D5 | **The firmware framebuffer shows the desktop; the RTX 3050 is an optional render and compute device** whose frames are copied back | A crash in a driver VM cannot blank the only screen | 6.3's gate passes |
@@ -604,7 +604,8 @@ publish the profile and lower the target instead of adding unsafe shortcuts.
 
 ### P4: Rust and containers
 - [ ] R-05 and R-10 closed, with Chromium's own sandbox on.
-- [ ] Standard Podman or Docker with Compose, and the `docker` wrappers (4.1).
+- [ ] Standard Podman or Docker with Compose, and the `docker` wrappers (4.1). *First step, 2026-12-01:
+      Docker in its own VM with one container that Chromium can open ([DEV-VM.md](DEV-VM.md)); no Compose, no wrappers.*
 - [ ] A pinned, reproducible dev VM image with a normal distribution, systemd, the container
       engine chosen in 4.1, rustup, mold or lld, sccache, rust-analyzer, and gdb/lldb.
       A separate data disk keeps projects and images when the system image is replaced.

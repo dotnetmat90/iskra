@@ -1,0 +1,87 @@
+#!/bin/sh
+# PID 1 of the dev VM: Docker, and the welcome app in a container (port 8080). iskra-vmmd reads
+# this console: "iskra-dev-vm: alive" every few seconds, or it starts the VM again.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+/bin/busybox --install -s 2>/dev/null
+say() { echo "[dev] $*"; }
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+# PID 1 leaves the root group, so that Docker can hand out controllers below it.
+mkdir -p /sys/fs/cgroup/init && echo 1 > /sys/fs/cgroup/init/cgroup.procs
+hostname iskra-dev
+for m in virtio_net virtio-rng ext4 bridge br_netfilter veth nf_tables nft_compat nft_chain_nat nft_nat nft_masq nft_ct \
+    xt_conntrack xt_addrtype xt_MASQUERADE xt_nat xt_tcpudp xt_set xt_mark af_packet; do
+    modprobe $m 2>/dev/null
+done
+ip link set lo up
+if [ -e /sys/class/net/eth0 ]; then
+    ip link set eth0 up
+    ip addr add 10.0.2.15/24 dev eth0
+    ip route add default via 10.0.2.2
+    say "network 10.0.2.15"
+else
+    say "no network device"
+fi
+echo "nameserver 10.0.2.3" > /etc/resolv.conf
+grep -q ^docker: /etc/group || echo "docker:x:999:" >> /etc/group
+
+# Images and containers. Without a data disk they are in memory, and gone with the VM.
+mkdir -p /data
+for _ in $(seq 20); do [ -b /dev/vdb ] && break; sleep 0.1; done
+if [ -b /dev/vdb ]; then
+    blkid /dev/vdb >/dev/null 2>&1 || { say "formatting the data disk"; mkfs.ext4 -q -L iskra-dev /dev/vdb; }
+    mount -t ext4 /dev/vdb /data && say "data disk mounted"
+fi
+grep -q ' /data ' /proc/mounts || { say "no data disk: using memory"; mount -t tmpfs -o size=50% tmpfs /data; }
+mkdir -p /data/docker /var/log
+
+# Only its Unix socket, in this VM: whoever can use it is root here.
+start_docker() {
+    rm -f /run/docker.pid /run/docker/containerd/containerd.pid
+    dockerd --data-root /data/docker --host unix:///run/docker.sock --log-level warn \
+        --log-opt max-size=1m --log-opt max-file=2 > /var/log/dockerd.log 2>&1 &
+    DOCKERD=$!
+}
+start_docker
+for _ in $(seq 240); do
+    docker info >/dev/null 2>&1 && break
+    kill -0 $DOCKERD 2>/dev/null || break
+    sleep 0.5
+done
+if ! docker info >/dev/null 2>&1; then
+    say "Docker did not start:"
+    tail -n 30 /var/log/dockerd.log
+fi
+say "Docker $(docker version --format '{{.Server.Version}}' 2>/dev/null) ($(docker info --format '{{.Driver}}, cgroup v{{.CgroupVersion}}' 2>/dev/null))"
+
+# The image came with the system; a new system may bring a new one.
+IMAGE=localhost/iskra-welcome:$(cat /opt/welcome/version)
+docker image inspect "$IMAGE" >/dev/null 2>&1 || { say "loading $IMAGE"; docker load -q < /opt/welcome/image.tar; }
+docker rm -f welcome >/dev/null 2>&1
+docker run -d --name welcome --restart unless-stopped --publish 8080:8080 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --memory 128m --pids-limit 64 --cpus 1 "$IMAGE" >/dev/null 2>/tmp/run.err || { say "docker run failed:"; cat /tmp/run.err; }
+
+ready=
+while :; do
+    if [ "$(wget -q -T 3 -O - http://127.0.0.1:8080/healthz 2>/dev/null)" = ok ]; then
+        if [ -z "$ready" ]; then
+            ready=1
+            say "the welcome app answers"
+            docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}'
+            free -m | sed -n 2p
+        fi
+    elif [ -n "$ready" ]; then
+        ready=
+        say "the welcome app does not answer"
+    fi
+    kill -0 $DOCKERD 2>/dev/null || { say "dockerd stopped; starting it again"; tail -n 5 /var/log/dockerd.log; start_docker; }
+    echo "iskra-dev-vm: alive"
+    # Often until the app is up, seldom after that.
+    sleep $([ -n "$ready" ] && echo 10 || echo 1) &
+    wait $!
+done

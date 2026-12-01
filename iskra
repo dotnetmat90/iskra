@@ -70,6 +70,19 @@ drivers() {
   cp "$work/image-$k-$i"/{vmlinuz,initramfs.img,net.img} "$REDOX/recipes/iskra/iskra-vmm/drivers/"
 }
 
+# The dev VM's system (docs/DEV-VM.md), cached like the driver VM's.
+dev_vm() {
+  local src=$ROOT/apps/iskra-vmm/linux work=$ROOT/.dev-vm v
+  [ "$ARCH" = x86_64 ] || return 0
+  v=$(find "$src/dev" "$src/mkroot.py" -type f | sort | xargs cat | sha256sum | cut -c1-16)
+  if [ ! -f "$work/image-$v/ok" ]; then
+    rm -rf "$work"/image-*
+    "$src/dev/build-image.sh" "$work" "$work/image-$v" && touch "$work/image-$v/ok"
+  fi
+  mkdir -p "$REDOX/recipes/iskra/iskra-vmm/dev"
+  cp "$work/image-$v"/{initramfs.img,system.sqfs} "$REDOX/recipes/iskra/iskra-vmm/dev/"
+}
+
 # ponytail: run/test reuse upstream `make qemu` (UEFI firmware, KVM auto-detect, devices).
 # Extra flags ride in through the QEMU variable because upstream builds QEMUFLAGS itself.
 qemu() {
@@ -104,7 +117,7 @@ check)
 setup)
   sudo apt-get update
   sudo apt-get install -y git make curl podman fuse3 uidmap qemu-system-x86 qemu-utils ovmf \
-    build-essential flex bison bc libelf-dev libssl-dev kmod zstd python3 xz-utils  # the driver VM's kernel
+    build-essential flex bison bc libelf-dev libssl-dev kmod zstd python3 xz-utils squashfs-tools  # the driver and dev VMs
   # Rootless podman needs sub-ID ranges; some images and VMs ship without them.
   if ! grep -q "^$USER:" /etc/subuid; then
     sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
@@ -118,6 +131,7 @@ fetch)
 build)
   overlay
   drivers
+  dev_vm
   cd "$REDOX"
   # ISKRA_FROM_SOURCE=1 builds the toolchain and every package from source, for hosts that cannot
   # download Redox's prebuilt ones from static.redox-os.org (it answers some datacenter IPs, e.g.

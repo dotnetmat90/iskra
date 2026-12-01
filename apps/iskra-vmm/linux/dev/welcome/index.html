@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Welcome to Iskra</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%238f8cff' d='M12 1.500c.9 6.200 3.300 9.600 10.500 10.500C15.300 12.900 12.900 16.300 12 22.500 11.100 16.300 8.700 12.900 1.500 12 8.700 11.100 11.100 7.700 12 1.500z'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --ink: #f5f3ff; --soft: #cfcaf0; --dim: #a8a3d4; --accent: #a5a2ff; --pink: #f7a3cb;
+    --peach: #ffc49b; --ok: #7ee0b0; --bad: #ff8fa3;
+    --card: rgba(30, 27, 60, .78); --line: rgba(255, 255, 255, .13);
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--ink); line-height: 1.5; position: relative;
+    font-family: Inter, system-ui, "Segoe UI", "DejaVu Sans", sans-serif;
+    background: linear-gradient(#10164a, #2b2f86 24%, #5b48a8 46%, #a657b3 66%, #ee7fa9 84%, #ffb694) fixed;
+  }
+  .scene { position: fixed; inset: auto 0 0 0; width: 100%; height: 46vh; z-index: 0; overflow: visible; }
+  main { position: relative; z-index: 1; max-width: 1060px; margin: 0 auto; padding: 24px 28px 32px; }
+  header { text-align: center; margin-bottom: 22px; }
+  .spark { width: 46px; height: 46px; display: block; margin: 0 auto 10px; }
+  .state {
+    display: inline-flex; align-items: center; gap: 9px; padding: 6px 15px; border-radius: 99px;
+    background: var(--card); border: 1px solid var(--line); font-size: 14px; color: var(--soft);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--peach); }
+  .state.up .dot { background: var(--ok); box-shadow: 0 0 0 4px rgba(126, 224, 176, .2); }
+  .state.down .dot { background: var(--bad); }
+  h1 { font-size: clamp(34px, 4.200vw, 50px); line-height: 1.12; letter-spacing: -.025em; margin: 14px 0 8px; font-weight: 750; }
+  h1 em {
+    display: inline-block; font-style: normal; color: transparent; -webkit-background-clip: text; background-clip: text;
+    background-image: linear-gradient(95deg, #b9b6ff, var(--pink) 55%, var(--peach));
+  }
+  .lead { margin: 0 auto; max-width: 900px; font-size: 17px; color: #e3dffa; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 18px 44px rgba(12, 9, 42, .34); }
+  h2 { margin: 0; font-size: 16px; font-weight: 650; }
+
+  .path { padding: 18px 22px; margin-bottom: 16px; }
+  .path ol { list-style: none; display: flex; padding: 0; margin: 12px 0 0; gap: 26px; }
+  .path li {
+    flex: 1; position: relative; padding: 10px 14px; border-radius: 12px; min-width: 0;
+    background: rgba(255, 255, 255, .055); border: 1px solid var(--line);
+  }
+  .path li:not(:last-child)::after {
+    content: ""; position: absolute; right: -18px; top: 50%; width: 8px; height: 8px; margin-top: -5px;
+    border: solid var(--accent); border-width: 2px 2px 0 0; transform: rotate(45deg);
+  }
+  .path li:last-child { background: rgba(143, 140, 255, .2); border-color: rgba(165, 162, 255, .6); }
+  .path b { display: block; font-size: 15px; }
+  .path span { font-size: 13px; color: var(--dim); }
+
+  .grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 16px; }
+  .facts, .live { padding: 18px 22px; }
+  dl { margin: 8px 0 0; }
+  dl div { display: flex; justify-content: space-between; gap: 18px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 15px; }
+  dl div:first-child { border-top: 0; }
+  dt { color: var(--dim); flex: none; }
+  dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  code { font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace; font-size: .92em; }
+  .numbers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+  .number { padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, .055); border: 1px solid var(--line); }
+  .number strong { display: block; font-size: 27px; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .number span { font-size: 13px; color: var(--dim); }
+  .meter { display: flex; justify-content: space-between; font-size: 14px; color: var(--soft); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+  progress { appearance: none; display: block; width: 100%; height: 9px; border: 0; border-radius: 9px; overflow: hidden; background: rgba(255, 255, 255, .12); }
+  progress::-webkit-progress-bar { background: transparent; }
+  progress::-webkit-progress-value { border-radius: 9px; background: linear-gradient(90deg, #8f8cff, var(--pink)); }
+  button {
+    margin-top: 14px; width: 100%; padding: 10px 18px; font: inherit; font-size: 15px; font-weight: 650;
+    color: #17133a; background: #b9b6ff; border: 0; border-radius: 11px; cursor: pointer;
+  }
+  button:hover { background: #cfcdff; }
+  button:disabled { opacity: .65; cursor: default; }
+  button:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  /* No answer: what is shown is old. */
+  .stale dl, .stale .numbers, .stale .meter, .stale progress { opacity: .4; }
+  .note { margin: 8px 0 0; min-height: 21px; font-size: 14px; color: var(--soft); text-align: center; }
+
+  @media (max-width: 860px) {
+    main { padding-top: 20px; }
+    .grid { grid-template-columns: 1fr; }
+    .path ol { flex-direction: column; }
+    .path li:not(:last-child)::after { right: auto; left: 22px; top: auto; bottom: -17px; transform: rotate(135deg); }
+  }
+  /* Once, when the page opens: this browser draws on the CPU. */
+  @media (prefers-reduced-motion: no-preference) {
+    header, .card { animation: rise .5s cubic-bezier(.2, .7, .3, 1) backwards; }
+    .path { animation-delay: .08s; } .facts { animation-delay: .14s; } .live { animation-delay: .2s; }
+    @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+  }
+</style>
+</head>
+<body>
+<svg class="scene" viewBox="0 0 1600 460" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+  <defs>
+    <linearGradient id="a" x2="0" y2="1"><stop stop-color="#8d5cb4"/><stop offset="1" stop-color="#d97fb3"/></linearGradient>
+    <linearGradient id="b" x2="0" y2="1"><stop stop-color="#4b3f95"/><stop offset="1" stop-color="#7d509f"/></linearGradient>
+    <linearGradient id="c" x2="0" y2="1"><stop stop-color="#211e5c"/><stop offset="1" stop-color="#0d0f38"/></linearGradient>
+    <radialGradient id="s"><stop stop-color="#fff3cf"/><stop offset=".3" stop-color="#ffdca8"/><stop offset=".32" stop-color="#ffc49b" stop-opacity=".55"/><stop offset="1" stop-color="#ffc49b" stop-opacity="0"/></radialGradient>
+  </defs>
+  <circle cx="1180" cy="205" r="190" fill="url(#s)"/>
+  <path fill="url(#a)" d="M0 250l120-90 90 60 150-150 130 130 90-50 170 130 200-60 190 80 150-110 120 70 190-130v330H0z"/>
+  <path fill="url(#b)" d="M0 330l170-80 130 60 190-110 200 130 190-40 230 70 210-100 280 90v110H0z"/>
+  <path fill="url(#c)" d="M0 380q260-70 560-10t560 10 480-40v120H0z"/>
+</svg>
+<main>
+  <header>
+    <svg class="spark" viewBox="0 0 24 24" aria-hidden="true">
+      <defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#b9b6ff"/><stop offset=".55" stop-color="#f7a3cb"/><stop offset="1" stop-color="#ffc49b"/></linearGradient></defs>
+      <path fill="url(#g)" d="M12 1.500c.9 6.200 3.300 9.600 10.500 10.500C15.300 12.900 12.900 16.300 12 22.500 11.100 16.300 8.700 12.900 1.500 12 8.700 11.100 11.100 7.700 12 1.500z"/>
+    </svg>
+    <div class="state" id="state" role="status"><span class="dot"></span><span id="state-text">Connecting to the container…</span></div>
+    <h1>Welcome to Iskra. <em>Docker runs here.</em></h1>
+    <p class="lead">This page comes from a .NET app in a Docker container, in a Linux virtual machine on Iskra’s own hypervisor.</p>
+  </header>
+
+  <section class="card path" aria-labelledby="path-title">
+    <h2 id="path-title">How this page reached you</h2>
+    <ol>
+      <li><b>Chromium</b><span>in the apps VM</span></li>
+      <li><b>Iskra</b><span>passes on one port, 8080</span></li>
+      <li><b>Docker</b><span>in the dev VM</span></li>
+      <li><b>.NET app</b><span>in a container</span></li>
+    </ol>
+  </section>
+
+  <div class="grid">
+    <section class="card facts" aria-labelledby="facts-title">
+      <h2 id="facts-title">Inside the container</h2>
+      <dl>
+        <div><dt>Container</dt><dd><code id="container">–</code></dd></div>
+        <div><dt>Runtime</dt><dd id="dotnet">–</dd></div>
+        <div><dt>System</dt><dd id="os">–</dd></div>
+        <div><dt>Linux kernel</dt><dd id="kernel">–</dd></div>
+        <div><dt>Processor</dt><dd id="cpu">–</dd></div>
+      </dl>
+    </section>
+    <section class="card live" aria-labelledby="live-title">
+      <h2 id="live-title">Right now</h2>
+      <div class="numbers">
+        <div class="number"><strong id="uptime">–</strong><span>running for</span></div>
+        <div class="number"><strong id="visits">–</strong><span>page visits</span></div>
+      </div>
+      <div class="meter"><span id="memory-label">Memory</span><span id="memory">–</span></div>
+      <progress id="memory-bar" max="1" value="0" aria-labelledby="memory-label"></progress>
+      <button id="ping" type="button">Ping the container</button>
+      <p class="note" id="note" role="status"></p>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const mb = bytes => (bytes / 1048576).toFixed(0) + ' MB';
+  const span = s => s < 60 ? s + ' s' : s < 3600 ? Math.floor(s / 60) + ' min'
+    : Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
+
+  async function refresh() {
+    const began = performance.now();
+    try {
+      const response = await fetch('/api/status', { signal: AbortSignal.timeout(5000) });
+      if (!response.ok) throw new Error('status ' + response.status);
+      const s = await response.json();
+      const took = performance.now() - began;
+      $('container').textContent = s.container;
+      $('dotnet').textContent = s.dotnet + ' (native)';
+      $('os').textContent = s.os;
+      $('kernel').textContent = s.kernel;
+      $('cpu').textContent = s.cpus + (s.cpus === 1 ? ' core, ' : ' cores, ') + s.arch;
+      $('uptime').textContent = span(s.uptime);
+      $('visits').textContent = s.visits;
+      $('memory').textContent = mb(s.memory) + (s.memoryLimit ? ' of ' + mb(s.memoryLimit) : '');
+      $('memory-bar').hidden = !s.memoryLimit;
+      if (s.memoryLimit) $('memory-bar').value = s.memory / s.memoryLimit;
+      document.body.classList.remove('stale');
+      $('state').className = 'state up';
+      $('state-text').textContent = 'The container is running';
+      return took;
+    } catch {
+      document.body.classList.add('stale');
+      $('note').textContent = '';
+      $('state').className = 'state down';
+      $('state-text').textContent = 'The container does not answer. Trying again…';
+      return null;
+    }
+  }
+
+  $('ping').addEventListener('click', async () => {
+    $('ping').disabled = true;
+    $('note').textContent = 'Waiting for the answer…';
+    const took = await refresh();
+    $('note').textContent = took === null ? 'No answer.' : 'Answered in ' + took.toFixed(0) + ' ms, through both VMs.';
+    $('ping').disabled = false;
+  });
+  refresh();
+  setInterval(() => document.hidden || refresh(), 5000);
+  document.addEventListener('visibilitychange', () => document.hidden || refresh());
+</script>
+</body>
+</html>

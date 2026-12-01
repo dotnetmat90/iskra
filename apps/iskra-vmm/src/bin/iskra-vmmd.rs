@@ -6,8 +6,13 @@
 //!
 //!     chromium [URL]      show the Chromium VM (one at a time); answers "started" or "running"
 //!     status              how the driver VM is doing
+//!     dev                 how the dev VM is doing
 //!
 //! **The driver VM** (driver_vm.rs) starts at once, before the desktop, and is kept running.
+//!
+//! **The dev VM** (Docker, docs/DEV-VM.md) is kept running in the same way, if there is enough
+//! memory (`PREWARM_MIN_RAM`). It is a VM of its own, so that a web page that breaks out of
+//! Chromium does not reach containers; Chromium's VM gets one port of it (8080).
 //!
 //! **Chromium's VM** starts with the first request. With /etc/iskra/prewarm it starts hidden, as
 //! soon as the desktop is up, so that it opens at once; this keeps about 2.5 GB in use and needs
@@ -45,6 +50,8 @@ const SHOW: &str = "/var/lib/iskra-vmm/chromium-show.sock";
 const PREWARM: &str = "/etc/iskra/prewarm";
 const PREWARM_MIN_RAM: u64 = 5 << 30;
 const MAX_RESTARTS: u32 = 3;
+const DEV_DELAY: Duration = Duration::from_secs(20);
+const DEV_DATA_SIZE: u64 = 1 << 30;
 /// iskra-vmm-linux's exit codes for a blank page, with its window hidden or shown.
 const EXIT_BLANK_HIDDEN: i32 = 75;
 const EXIT_BLANK_SHOWN: i32 = 76;
@@ -76,7 +83,7 @@ impl Chromium {
         let _ = fs::remove_file(SHOW);
         let log = File::create(LOG)?;
         let mut cmd = Command::new("iskra-vmm-linux");
-        cmd.args(["--chromium", "--disk", PROFILE_DISK, "--show-socket", SHOW]);
+        cmd.args(["--chromium", "--disk", PROFILE_DISK, "--show-socket", SHOW, "--connect", driver_vm::DEV_CONNECT]);
         match url {
             // A real page may well be a single colour; only the start page is checked.
             Some(u) => drop(cmd.arg(format!("iskra.url={u}"))),
@@ -179,9 +186,14 @@ fn main() -> io::Result<()> {
     let listener = UnixListener::bind(SOCKET)?;
     fs::set_permissions(SOCKET, Permissions::from_mode(0o666))?;
     eprintln!("iskra-vmmd: listening on {SOCKET}");
-    let drivers = driver_vm::Status::default();
+    let drivers = driver_vm::Status::new(&driver_vm::DRIVERS);
     let d = drivers.clone();
-    thread::Builder::new().name("driver-vm".into()).spawn(move || driver_vm::supervise(d))?;
+    thread::Builder::new()
+        .name("driver-vm".into())
+        .spawn(move || driver_vm::supervise(&driver_vm::DRIVERS, d))?;
+    let dev = driver_vm::Status::new(&driver_vm::DEV);
+    let d = dev.clone();
+    thread::Builder::new().name("dev-vm".into()).spawn(move || dev_vm(d))?;
     let chromium = Arc::new(Mutex::new(Chromium::default()));
     let c = chromium.clone();
     thread::Builder::new().name("chromium-vm".into()).spawn(move || {
@@ -206,12 +218,32 @@ fn main() -> io::Result<()> {
                     Err(e) => format!("error {e}"),
                 }
             }
+            Some("dev") => format!("dev VM: {}", dev.get()),
             Some("status") => format!("driver VM: {}", drivers.get()),
             _ => "error unknown request".to_string(),
         };
         let _ = writeln!(conn, "{reply}");
     }
     Ok(())
+}
+
+/// Keeps the dev VM running, once the desktop had time to start.
+fn dev_vm(status: driver_vm::Status) {
+    if total_ram().is_none_or(|ram| ram < PREWARM_MIN_RAM) {
+        eprintln!("iskra-vmmd: no dev VM: too little memory");
+        return;
+    }
+    sleep(DEV_DELAY);
+    if fs::metadata(driver_vm::DEV_DATA).is_err() {
+        let made = fs::create_dir_all(STATE)
+            .and_then(|()| OpenOptions::new().create(true).write(true).open(driver_vm::DEV_DATA))
+            .and_then(|f| f.set_len(DEV_DATA_SIZE)); // zeros: the guest formats it
+        if let Err(e) = made {
+            eprintln!("iskra-vmmd: the dev VM's data disk: {e}");
+            let _ = fs::remove_file(driver_vm::DEV_DATA);
+        }
+    }
+    driver_vm::supervise(&driver_vm::DEV, status);
 }
 
 fn valid_url(u: &str) -> bool {

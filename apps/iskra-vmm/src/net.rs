@@ -9,15 +9,24 @@
 //! connection is joined to a `TcpStream` to the real destination, opened on a thread. DNS
 //! queries to .3 are forwarded to Iskra's resolver (/etc/net/dns). Other UDP (QUIC) and ICMP
 //! are dropped, so browsers fall back to TCP.
+//!
+//! **Ports between VMs** (`Ports`): a connection to the gateway on a given port goes to a Unix
+//! socket, and connections to such a socket go to a port of the guest. Two VMMs sharing a socket
+//! give one VM exactly one port of the other, with nothing open on Iskra's own network.
 
 use std::{
     collections::{HashMap, VecDeque},
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::Duration,
@@ -54,11 +63,114 @@ pub const GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 const GATEWAY_MAC: [u8; 6] = [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02];
 const GATEWAY: Ipv4Address = Ipv4Address::new(10, 0, 2, 2);
 const DNS: Ipv4Address = Ipv4Address::new(10, 0, 2, 3);
+const GUEST: Ipv4Address = Ipv4Address::new(10, 0, 2, 15);
+/// How long the guest may take to answer a connection made to it.
+const GUEST_ANSWER: Duration = Duration::from_secs(10);
+/// Connections that may wait for the guest's network to come up.
+const MAX_WAITING: usize = 32;
 /// Legacy virtio-net header without mergeable buffers.
 const HDR_LEN: usize = 10;
 const VIRTIO_NET_F_MAC: u32 = 1 << 5;
 const MAX_FLOWS: usize = 512;
 const TCP_BUF: usize = 256 * 1024;
+
+/// Ports shared with other VMs. Outlives `Net`, which is made anew when the guest resets its
+/// network device.
+#[derive(Clone, Default)]
+pub struct Ports {
+    /// The gateway's port -> the Unix socket it leads to.
+    connect: Vec<(u16, PathBuf)>,
+    /// The guest's port, and the connections for it that were accepted.
+    listen: Option<(u16, Arc<Mutex<VecDeque<UnixStream>>>)>,
+}
+
+impl Ports {
+    pub fn connect(&mut self, port: u16, socket: &str) {
+        self.connect.push((port, socket.into()));
+    }
+
+    /// Accepts connections on `socket`, which only root can use, for the guest's `port`.
+    pub fn listen(&mut self, port: u16, socket: &str) -> std::io::Result<()> {
+        let _ = std::fs::remove_file(socket);
+        let listener = UnixListener::bind(socket)?;
+        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        self.listen = Some((port, queue.clone()));
+        thread::Builder::new().name("port".into()).spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else {
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
+                let mut queue = queue.lock().unwrap();
+                if queue.len() < MAX_WAITING {
+                    queue.push_back(conn); // else it is closed
+                }
+            }
+        })?;
+        Ok(())
+    }
+}
+
+/// The other end of a guest's connection, before it is open.
+enum Target {
+    Tcp(SocketAddr),
+    Socket(PathBuf),
+    Accepted(UnixStream),
+}
+
+enum Conn {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl Conn {
+    fn open(target: Target) -> std::io::Result<Conn> {
+        let unix = |s: UnixStream| {
+            // Never blocks, so that its threads notice when the connection ends.
+            s.set_nonblocking(true)?;
+            Ok(Conn::Unix(s))
+        };
+        match target {
+            Target::Tcp(addr) => TcpStream::connect_timeout(&addr, Duration::from_secs(15)).map(Conn::Tcp),
+            Target::Socket(path) => unix(UnixStream::connect(path)?),
+            Target::Accepted(s) => unix(s),
+        }
+    }
+    fn try_clone(&self) -> std::io::Result<Conn> {
+        match self {
+            Conn::Tcp(s) => s.try_clone().map(Conn::Tcp),
+            Conn::Unix(s) => s.try_clone().map(Conn::Unix),
+        }
+    }
+    fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
+        match self {
+            Conn::Tcp(s) => s.shutdown(how),
+            Conn::Unix(s) => s.shutdown(how),
+        }
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Tcp(s) => s.read(buf),
+            Conn::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Conn::Tcp(s) => s.write(buf),
+            Conn::Unix(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// Frames between the guest and smoltcp.
 #[derive(Default)]
@@ -104,7 +216,7 @@ impl Device for Wire {
 /// Events from the host-side threads.
 enum Host {
     /// Connected; a handle to shut the connection down when the flow ends.
-    Opened(u64, TcpStream),
+    Opened(u64, Conn),
     Failed(u64),
     Data(u64, Vec<u8>),
     Eof(u64),
@@ -119,7 +231,9 @@ struct Flow {
     /// Tells the host threads to stop (the flow is gone).
     closed: Arc<AtomicBool>,
     /// The real connection, to shut it down (and wake its reader) when the flow ends.
-    host: Option<TcpStream>,
+    host: Option<Conn>,
+    /// For a connection to the guest: when it must have answered.
+    answer_by: Option<std::time::Instant>,
     /// Bytes from the destination not yet accepted by the guest's window.
     to_guest: VecDeque<u8>,
     host_eof: bool,
@@ -128,6 +242,7 @@ struct Flow {
 }
 
 pub struct Net {
+    ports: Ports,
     wire: Wire,
     iface: Interface,
     sockets: SocketSet<'static>,
@@ -144,7 +259,7 @@ pub struct Net {
 }
 
 impl Net {
-    pub fn new() -> Self {
+    pub fn new(ports: Ports) -> Self {
         let mut wire = Wire::default();
         let start = std::time::Instant::now();
         let config = Config::new(HardwareAddress::Ethernet(EthernetAddress(GATEWAY_MAC)));
@@ -166,6 +281,7 @@ impl Net {
             .and_then(|s| s.lines().next().and_then(|l| l.trim().parse().ok()))
             .unwrap_or(Ipv4Addr::new(9, 9, 9, 9));
         Net {
+            ports,
             wire,
             iface,
             sockets,
@@ -205,10 +321,35 @@ impl Net {
         if sock.listen(IpListenEndpoint { addr: Some(IpAddress::Ipv4(dst)), port: dport }).is_err() {
             return;
         }
+        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(dst.octets()), dport));
+        let shared = self.ports.connect.iter().find(|(port, _)| dst == GATEWAY && *port == dport);
+        let target = shared.map_or(Target::Tcp(addr), |(_, path)| Target::Socket(path.clone()));
+        dlog!("SYN from guest port {} to {addr}", key.1);
+        let id = self.add_flow(sock, target, None);
+        self.keys.insert(key, id);
+    }
+
+    /// Opens a connection to the guest for each one accepted on the shared socket.
+    fn open_accepted(&mut self) {
+        let Some((port, queue)) = self.ports.listen.clone() else { return };
+        while self.flows.len() < MAX_FLOWS {
+            let Some(conn) = queue.lock().unwrap().pop_front() else { return };
+            let mut sock =
+                tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUF]), tcp::SocketBuffer::new(vec![0; TCP_BUF]));
+            sock.set_nagle_enabled(false);
+            let from = (IpAddress::Ipv4(GATEWAY), 40_000 + (self.next_id % 20_000) as u16);
+            if let Err(e) = sock.connect(self.iface.context(), (IpAddress::Ipv4(GUEST), port), from) {
+                eprintln!("[iskra-vmm-linux] net: connecting to the guest's port {port}: {e}");
+                continue;
+            }
+            self.add_flow(sock, Target::Accepted(conn), Some(std::time::Instant::now() + GUEST_ANSWER));
+        }
+    }
+
+    fn add_flow(&mut self, sock: tcp::Socket<'static>, target: Target, answer_by: Option<std::time::Instant>) -> u64 {
         let handle = self.sockets.add(sock);
         let id = self.next_id;
         self.next_id += 1;
-        self.keys.insert(key, id);
         let (to_host, from_guest) = mpsc::channel::<Vec<u8>>();
         let closed = Arc::new(AtomicBool::new(false));
         self.flows.insert(
@@ -218,6 +359,7 @@ impl Net {
                 to_host: Some(to_host),
                 closed: closed.clone(),
                 host: None,
+                answer_by,
                 to_guest: VecDeque::new(),
                 host_eof: false,
                 guest_eof: false,
@@ -225,14 +367,14 @@ impl Net {
             },
         );
         let tx = self.events_tx.clone();
-        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(dst.octets()), dport));
-        dlog!("#{id} SYN from guest port {} to {addr}", key.1);
-        thread::spawn(move || host_connection(id, addr, tx, from_guest, closed));
+        thread::spawn(move || host_connection(id, target, tx, from_guest, closed));
+        id
     }
 
     /// Move data between the guest's connections and the real ones; returns frames for the guest
     /// waiting in `pending_frames()`.
     pub fn poll(&mut self) {
+        self.open_accepted();
         loop {
             match self.events.try_recv() {
                 Ok(Host::Opened(id, s)) => match { dlog!("#{id} connected"); self.flows.get_mut(&id) } {
@@ -297,7 +439,8 @@ impl Net {
         let buf = &mut self.buf;
         for (&id, f) in self.flows.iter_mut() {
             let s = self.sockets.get_mut::<tcp::Socket>(f.handle);
-            if f.failed {
+            let waiting = matches!(s.state(), tcp::State::SynSent);
+            if f.failed || waiting && f.answer_by.is_some_and(|t| std::time::Instant::now() > t) {
                 s.abort();
                 done.push(id);
                 continue;
@@ -313,7 +456,7 @@ impl Net {
                         }
                     }
                 }
-                let opened = !matches!(s.state(), tcp::State::Listen | tcp::State::SynReceived);
+                let opened = !matches!(s.state(), tcp::State::Listen | tcp::State::SynSent | tcp::State::SynReceived);
                 if opened && !s.may_recv() && !f.guest_eof {
                     dlog!("#{id} guest EOF (state {})", s.state());
                     f.guest_eof = true;
@@ -370,11 +513,17 @@ impl Net {
 /// which includes SYN-SENT, and `connect` can return before the handshake has finished. So a
 /// 0-byte read before any data arrived means "not connected yet" (retried for up to 20 s), not
 /// end of stream. The socket stays non-blocking; WouldBlock is waited out on both sides.
-fn host_connection(id: u64, addr: SocketAddr, tx: Sender<Host>, from_guest: Receiver<Vec<u8>>, closed: Arc<AtomicBool>) {
-    let s = match TcpStream::connect_timeout(&addr, Duration::from_secs(15)) {
+fn host_connection(id: u64, target: Target, tx: Sender<Host>, from_guest: Receiver<Vec<u8>>, closed: Arc<AtomicBool>) {
+    let name = match &target {
+        Target::Tcp(addr) => addr.to_string(),
+        Target::Socket(path) => path.display().to_string(),
+        Target::Accepted(_) => "accepted connection".to_string(),
+    };
+    let tcp = matches!(target, Target::Tcp(_));
+    let s = match Conn::open(target) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("[iskra-vmm-linux] net: connect {addr}: {e}");
+            eprintln!("[iskra-vmm-linux] net: connect {name}: {e}");
             let _ = tx.send(Host::Failed(id));
             return;
         }
@@ -416,14 +565,21 @@ fn host_connection(id: u64, addr: SocketAddr, tx: Sender<Host>, from_guest: Rece
                 }
             }
         }
-        let _ = writer.shutdown(Shutdown::Write); // the guest closed its side
+        // The guest closed its side. If the other end cannot be told that alone, end it all soon.
+        if writer.shutdown(Shutdown::Write).is_err() && !tcp {
+            thread::sleep(Duration::from_secs(2));
+            let _ = wtx.send(Host::Eof(id));
+            wclosed.store(true, Ordering::Relaxed);
+        }
     });
     let mut buf = vec![0u8; 64 * 1024];
     let started = std::time::Instant::now();
     let mut got_data = false;
+    // Unix sockets never block here: look less often while nothing comes.
+    let mut pause = 1;
     while !closed.load(Ordering::Relaxed) {
         match reader.read(&mut buf) {
-            Ok(0) if !got_data && started.elapsed() < Duration::from_secs(20) => {
+            Ok(0) if tcp && !got_data && started.elapsed() < Duration::from_secs(20) => {
                 thread::sleep(Duration::from_millis(5)); // still connecting
             }
             Ok(0) => {
@@ -432,13 +588,15 @@ fn host_connection(id: u64, addr: SocketAddr, tx: Sender<Host>, from_guest: Rece
             }
             Ok(n) => {
                 got_data = true;
+                pause = 1;
                 if tx.send(Host::Data(id, buf[..n].to_vec())).is_err() {
                     break;
                 }
             }
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut) => {
                 if e.kind() == ErrorKind::WouldBlock {
-                    thread::sleep(Duration::from_millis(2));
+                    thread::sleep(Duration::from_millis(if tcp { 2 } else { pause }));
+                    pause = (pause * 2).min(16);
                 }
             }
             Err(e) => {
@@ -479,11 +637,12 @@ fn is_foreign_udp(frame: &[u8]) -> bool {
 /// The virtio-net device: queue 0 receive, queue 1 transmit.
 pub struct VirtioNet {
     pub net: Net,
+    ports: Ports,
 }
 
 impl VirtioNet {
-    pub fn new() -> Self {
-        VirtioNet { net: Net::new() }
+    pub fn new(ports: Ports) -> Self {
+        VirtioNet { net: Net::new(ports.clone()), ports }
     }
 
     /// Give waiting frames to the guest's receive buffers.
@@ -541,7 +700,7 @@ impl Backend for VirtioNet {
         self.deliver(vm, queues)
     }
     fn reset(&mut self) {
-        self.net = Net::new();
+        self.net = Net::new(self.ports.clone());
     }
 }
 

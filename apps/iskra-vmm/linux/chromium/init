@@ -40,6 +40,8 @@ if [ -b /dev/vda ]; then
 fi
 # The VM is switched off, not shut down: drop the previous run's profile lock.
 rm -f "$PROFILE"/Singleton*
+# The dev VM's welcome app (docs/DEV-VM.md): the VMM passes on this one port of the gateway.
+grep -q docker.iskra /etc/hosts 2>/dev/null || echo "10.0.2.2 docker.iskra" >> /etc/hosts
 URL=$(sed -n 's/.*iskra.url=\([^ ]*\).*/\1/p' /proc/cmdline)
 # Screen size from the VMM (it fits the Iskra desktop): Chromium fills it.
 SCREEN=$(sed -n 's/.*iskra.screen=\([0-9]*x[0-9]*\).*/\1/p' /proc/cmdline)

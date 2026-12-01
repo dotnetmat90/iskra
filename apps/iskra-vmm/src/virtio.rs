@@ -333,6 +333,12 @@ pub struct Block {
 }
 
 impl Block {
+    /// Opens it so that the guest cannot write to it, whatever the file's mode.
+    pub fn open_read_only(path: &str) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let sectors = file.metadata()?.len() / 512;
+        Ok(Block { file, sectors, read_only: true })
+    }
     pub fn open(path: &str) -> std::io::Result<Self> {
         let (file, read_only) = match std::fs::OpenOptions::new().read(true).write(true).open(path) {
             Ok(f) => (f, false),

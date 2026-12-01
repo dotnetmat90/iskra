@@ -1,0 +1,17 @@
+# The welcome app: a .NET 10 web app, compiled to one native program on a 12 MB base image.
+FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
+RUN apk add --no-cache clang build-base zlib-dev
+WORKDIR /src
+COPY welcome.csproj ./
+RUN dotnet restore -r linux-musl-x64
+COPY Program.cs index.html ./
+RUN dotnet publish -c Release -r linux-musl-x64 --no-restore -o /out && rm -f /out/*.dbg /out/*.json
+
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-alpine
+WORKDIR /app
+COPY --from=build /out/ ./
+ENV DOTNET_EnableDiagnostics=0
+EXPOSE 8080
+# The base image's own user, not root.
+USER $APP_UID
+ENTRYPOINT ["./welcome"]

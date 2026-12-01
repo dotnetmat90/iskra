@@ -45,6 +45,12 @@ if [ -f "${COOKBOOK_RECIPE}/drivers/vmlinuz" ]; then
     cp "${COOKBOOK_RECIPE}"/drivers/* "${SHARE}/drivers/"
 fi
 
+# The dev VM with Docker (docs/DEV-VM.md), built by ./iskra; iskra-vmmd starts it.
+if [ -f "${COOKBOOK_RECIPE}/dev/system.sqfs" ]; then
+    mkdir -p "${SHARE}/dev"
+    cp "${COOKBOOK_RECIPE}"/dev/* "${SHARE}/dev/"
+fi
+
 # Chromium as a desktop app: the panel/command bar entry runs iskra-chromium, which asks the
 # root service iskra-vmmd (started by init) to start the VM.
 mkdir -p "${COOKBOOK_STAGE}/usr/share/applications" "${COOKBOOK_STAGE}/usr/lib/init.d"

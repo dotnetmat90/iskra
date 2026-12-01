@@ -21,6 +21,11 @@
   code { font-family: "DejaVu Sans Mono", monospace; font-size: 13px; word-break: break-all; }
   input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 8px; border: 1px solid #555a78;
     background: #14151f; color: #fff; font-size: 15px; }
+  .docker { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 18px;
+    margin-bottom: 14px; border-radius: 12px; text-decoration: none; color: #fff; font-size: 15px;
+    background: linear-gradient(95deg, #5a55d6, #a657b3 70%, #d9709f); border: 1px solid rgba(255,255,255,.25); }
+  .docker:hover, .docker:focus-visible { filter: brightness(1.12); }
+  .docker small { color: #efeafc; font-size: 13px; }
   canvas { width: 100%; height: 90px; display: block; }
   #fps, .ok { color: #2fbf71; font-weight: bold; }
   .bad { color: #e5484d; font-weight: bold; }
@@ -37,6 +42,10 @@
     <span class="layer"><b>iskra-vmm-linux</b></span><span class="arrow">&rarr;</span>
     <span class="layer"><b>Iskra</b> kernel hypervisor (Intel VT-x or AMD SVM)</span>
   </div>
+  <a class="docker" href="http://docker.iskra:8080/">
+    <span><b>Docker on Iskra</b><br><small>A .NET app in a container, in the dev VM</small></span>
+    <span><span id="docker">checking…</span> &nbsp;Open &rarr;</span>
+  </a>
   <div class="grid">
     <div class="card"><h2>Browser</h2><code id="ua"></code></div>
     <div class="card"><h2>Guest</h2><div id="guest"></div></div>
@@ -54,6 +63,11 @@
   </div>
 </main>
 <script>
+  // Only whether it answers: a page from a file may not read more.
+  const docker = () => fetch('http://docker.iskra:8080/healthz', { mode: 'no-cors', cache: 'no-store' })
+    .then(() => document.getElementById('docker').textContent = 'running')
+    .catch(() => { document.getElementById('docker').textContent = 'starting…'; setTimeout(docker, 3000); });
+  docker();
   document.getElementById('ua').textContent = navigator.userAgent;
   document.getElementById('guest').innerHTML =
     'Cores: ' + navigator.hardwareConcurrency + '<br>Screen: ' + screen.width + '&times;' + screen.height +

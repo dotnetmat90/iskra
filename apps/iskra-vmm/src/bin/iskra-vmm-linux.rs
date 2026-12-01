@@ -29,7 +29,8 @@
 //! `iskra.url=https://...` as an extra kernel argument to open another page.
 //!
 //! Virtio devices (virtio.rs, net.rs): network with a user-mode NAT at 00:02.0 (`--no-net` to
-//! leave it out), entropy at 00:03.0, and a disk image at 00:04.0 with `--disk FILE`.
+//! leave it out), entropy at 00:03.0, and up to two disk images at 00:04.0 and 00:05.0 with
+//! `--disk FILE` (or `--disk-ro FILE`, which the guest cannot write to).
 //!
 //! SMP: `--cpus N` (1-16; `--chromium` defaults to up to 4, one fewer than the host has) runs
 //! one thread per vCPU, each with an x2APIC (apic.rs), the others started by Linux with INIT/SIPI
@@ -38,7 +39,11 @@
 //! `--headless` has no screen (no window, no framebuffer) and puts the initramfs right after the
 //! kernel, so a small guest needs little RAM: the driver VM (docs/DRIVER-VM.md).
 //!
-//! Usage: iskra-vmm-linux [--ram MIB] [--cpus N] [--chromium] [--headless] [--disk FILE] [--no-net]
+//! `--connect PORT=SOCKET` and `--listen PORT=SOCKET` share one port between two VMs through a Unix
+//! socket (net.rs): Chromium's VM reaches the dev VM's port 8080 this way (docs/DEV-VM.md).
+//!
+//! Usage: iskra-vmm-linux [--ram MIB] [--cpus N] [--chromium] [--headless] [--disk FILE]
+//!        [--disk-ro FILE] [--connect PORT=SOCKET] [--listen PORT=SOCKET] [--no-net]
 //!        [--pass BB:DD.F] [bzImage] [initramfs] [extra kernel arguments...]
 
 use std::{
@@ -58,7 +63,7 @@ use std::{
 
 use iskra_vmm::{
     apic::{self, Ipi, Lapic, Start},
-    net::VirtioNet,
+    net::{Ports, VirtioNet},
     virtio::{Block, Entropy, VirtioPci},
     EXIT_CPUID, EXIT_HLT, EXIT_INTR, EXIT_IO, EXIT_MSR, EXIT_NPF, EXIT_SHUTDOWN, EXIT_VMMCALL, EXIT_XSETBV,
     RFLAGS_IF, Regs, Seg, Vm,
@@ -102,6 +107,8 @@ const CMDLINE: &str = "console=tty0 console=ttyS0 earlyprintk=serial,ttyS0,11520
     tsc=reliable no_timer_check lpj=4000000 \
     i8042.nopnp mitigations=off nopti panic=-1";
 
+const DISK_IRQS: [u8; 2] = [9, 5];
+
 const PIT_HZ: f64 = 1_193_182.0;
 /// MP floating pointer and configuration table (SMP), in the BIOS area Linux scans.
 const MP_TABLE_AT: u32 = 0xF_0000;
@@ -138,9 +145,33 @@ fn main() -> io::Result<()> {
         cpus_arg = Some(v.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--cpus wants 1-16"))?);
         args.drain(i..i + 2);
     }
-    let mut disk = None;
-    if let Some(i) = args.iter().position(|a| a == "--disk") {
-        disk = Some(args.get(i + 1).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--disk wants a path"))?);
+    let usage = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
+    // --disk PATH and --disk-ro PATH (which the guest cannot write to): vda, vdb in this order.
+    let mut disks = Vec::new();
+    while let Some(i) = args.iter().position(|a| a == "--disk" || a == "--disk-ro") {
+        let path = args.get(i + 1).cloned().ok_or_else(|| usage("--disk wants a path"))?;
+        disks.push((path, args[i] == "--disk-ro"));
+        args.drain(i..i + 2);
+    }
+    if disks.len() > DISK_IRQS.len() {
+        return Err(usage("at most two disks"));
+    }
+    if disks.len() > 1 && pass.is_some() {
+        return Err(usage("--pass needs the second disk's interrupt (IRQ 5)"));
+    }
+    // Ports shared with another VM through a Unix socket (net.rs): --connect PORT=SOCKET leads
+    // from the guest's gateway to the socket, --listen PORT=SOCKET from the socket to the guest.
+    let mut ports = Ports::default();
+    while let Some(i) = args.iter().position(|a| a == "--connect" || a == "--listen") {
+        let value = args.get(i + 1).and_then(|v| v.split_once('='));
+        let (port, socket) = value
+            .and_then(|(port, socket)| Some((port.parse::<u16>().ok()?, socket)))
+            .ok_or_else(|| usage("--connect and --listen want PORT=SOCKET"))?;
+        if args[i] == "--connect" {
+            ports.connect(port, socket);
+        } else {
+            ports.listen(port, socket)?;
+        }
         args.drain(i..i + 2);
     }
     let no_net = match args.iter().position(|a| a == "--no-net") {
@@ -281,23 +312,27 @@ fn main() -> io::Result<()> {
 
     let mut m = Machine::new();
     m.device = device;
-    // Virtio devices: 00:02.0 network (IRQ 11), 00:03.0 entropy (IRQ 10), 00:04.0 disk (IRQ 9).
+    // Virtio devices: 00:02.0 network (IRQ 11), 00:03.0 entropy (IRQ 10), 00:04.0 and 00:05.0
+    // disks (IRQs 9 and 5).
     if !no_net {
-        m.virtio.push(VirtioPci::new(Box::new(VirtioNet::new()), 0xC000, 11));
+        m.virtio.push(VirtioPci::new(Box::new(VirtioNet::new(ports)), 0xC000, 11));
     } else {
         m.virtio.push(VirtioPci::new(Box::new(Entropy::new()), 0xC000, 11)); // keeps slot numbering
     }
     m.virtio.push(VirtioPci::new(Box::new(Entropy::new()), 0xC040, 10));
-    if let Some(path) = &disk {
-        match Block::open(path) {
-            Ok(b) => m.virtio.push(VirtioPci::new(Box::new(b), 0xC080, 9)),
-            Err(e) => eprintln!("[iskra-vmm-linux] --disk {path}: {e}"),
+    for (n, ((path, read_only), irq)) in disks.iter().zip(DISK_IRQS).enumerate() {
+        let disk = if *read_only { Block::open_read_only(path) } else { Block::open(path) };
+        match disk {
+            Ok(b) => m.virtio.push(VirtioPci::new(Box::new(b), 0xC080 + 0x40 * n as u16, irq)),
+            // The next disk must not take this one's name.
+            Err(e) => return Err(io::Error::new(e.kind(), format!("disk {path}: {e}"))),
         }
     }
     // Nothing outside the guest can interrupt it, so nothing has to be polled while it is idle.
     let quiet = headless && no_net && m.device.is_none();
     let shared = Arc::new(Shared {
         quiet,
+        headless: headless && m.device.is_none(),
         machine: Mutex::new(m),
         apics: (0..ncpus).map(|i| Mutex::new(Lapic::new(i, i == 0))).collect(),
         wake: (0..ncpus).map(|_| Condvar::new()).collect(),
@@ -339,6 +374,8 @@ struct Shared {
     smp: bool,
     /// No network and no passed-through device: poll rarely while the guest is idle.
     quiet: bool,
+    /// No screen, so also no input.
+    headless: bool,
     ram: u64,
     start: Instant,
     exits: AtomicU64,
@@ -388,6 +425,8 @@ impl Shared {
 
 /// How long threads sleep at most while a `quiet` guest is idle.
 const QUIET_POLL: Duration = Duration::from_millis(50);
+/// How often an idle guest without a screen, but with a network, is looked after.
+const HEADLESS_POLL: Duration = Duration::from_millis(5);
 
 /// The device and timer thread.
 fn ticker(sh: Arc<Shared>, mem: Arc<Vm>, input: Receiver<u8>, ui: Receiver<Ui>) {
@@ -396,8 +435,14 @@ fn ticker(sh: Arc<Shared>, mem: Arc<Vm>, input: Receiver<u8>, ui: Receiver<Ui>) 
     let mut pit_on = true;
     loop {
         // A halted vCPU wakes for its own APIC timer (vcpu_loop), so this thread is not needed then.
-        let idle = sh.quiet && !pit_on && sh.stats.iter().all(|st| st[2].load(Ordering::Relaxed) == 1);
-        sleep(if idle { QUIET_POLL } else { Duration::from_millis(1) });
+        let idle = sh.headless && !pit_on && sh.stats.iter().all(|st| st[2].load(Ordering::Relaxed) == 1);
+        // The guest's own traffic is handled as it leaves the guest; with a network, this delay is
+        // only for what comes from outside while the guest is idle.
+        sleep(match (idle, sh.quiet) {
+            (true, true) => QUIET_POLL,
+            (true, false) => HEADLESS_POLL,
+            _ => Duration::from_millis(1),
+        });
         if debug && Instant::now() >= next_report {
             next_report = Instant::now() + Duration::from_secs(5);
             for i in 0..sh.ncpus as usize {
@@ -575,7 +620,7 @@ fn vcpu_loop(sh: &Shared, i: usize) -> io::Result<()> {
                     if a.check_timer(now) {
                         break;
                     }
-                    let most = if sh.quiet { QUIET_POLL } else { Duration::from_millis(10) };
+                    let most = if sh.headless { QUIET_POLL } else { Duration::from_millis(10) };
                     let wait = a.next_timer().map_or(most, |t| {
                         let micros = t.saturating_sub(now) as u128 * 1000 / TSC_KHZ.load(Ordering::Relaxed).max(1) as u128;
                         Duration::from_micros(micros.min(most.as_micros()) as u64)
