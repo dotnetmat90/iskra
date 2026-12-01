@@ -180,7 +180,11 @@ pub fn title_bar(key: &TitleKey, font: Option<&fontdue::Font>) -> MemoryRenderBu
 
 /// The shadow and outline around a w*h window, as four strips (offset from the window's corner,
 /// buffer). Most of the middle is left out: it would only cost memory.
-pub fn shadow(w: i32, h: i32, active: bool) -> Vec<((i32, i32), MemoryRenderBuffer)> {
+///
+/// `panel`: around a glass panel with this corner radius instead. Nothing is drawn inside it,
+/// since the glass shows what is behind, and it draws its own outline.
+pub fn shadow(w: i32, h: i32, active: bool, panel: Option<f32>) -> Vec<((i32, i32), MemoryRenderBuffer)> {
+    let radius = panel.unwrap_or(RADIUS);
     let m = SHADOW;
     let (strength, line) = if active { (0.5, 0.2) } else { (0.28, 0.12) };
     let strip = |x0: i32, y0: i32, sw: i32, sh: i32| {
@@ -189,9 +193,13 @@ pub fn shadow(w: i32, h: i32, active: bool) -> Vec<((i32, i32), MemoryRenderBuff
             for x in 0..sw {
                 let (px, py) = ((x0 + x) as f32 + 0.5, (y0 + y) as f32 + 0.5);
                 // Moved down a little: the light comes from above.
-                let d = sd_rrect(px, py, (0.0, 6.0, w as f32, h as f32), RADIUS).max(0.0) / (m - 6) as f32;
-                c.blend(x, y, 0, strength * (1.0 - d).max(0.0).powi(2));
-                let edge = sd_rrect(px, py, (0.0, 0.0, w as f32, h as f32), RADIUS);
+                let d = sd_rrect(px, py, (0.0, 6.0, w as f32, h as f32), radius).max(0.0) / (m - 6) as f32;
+                let edge = sd_rrect(px, py, (0.0, 0.0, w as f32, h as f32), radius);
+                let outside = if panel.is_some() { (edge + 0.5).clamp(0.0, 1.0) } else { 1.0 };
+                c.blend(x, y, 0, outside * strength * (1.0 - d).max(0.0).powi(2));
+                if panel.is_some() {
+                    continue;
+                }
                 // Behind the stepped cut of the corners (see `corner_rows`): their smooth edge.
                 c.blend(x, y, HEADER, (0.5 - edge).clamp(0.0, 1.0));
                 c.blend(x, y, 0xffffff, line * (1.0 - (edge - 0.5).abs()).clamp(0.0, 1.0));
@@ -201,10 +209,10 @@ pub fn shadow(w: i32, h: i32, active: bool) -> Vec<((i32, i32), MemoryRenderBuff
     };
     vec![
         // The top strip includes the rounded corners, which the title bar leaves open.
-        strip(-m, -m, w + 2 * m, m + RADIUS as i32),
-        strip(-m, RADIUS as i32, m, h - 2 * RADIUS as i32),
-        strip(w, RADIUS as i32, m, h - 2 * RADIUS as i32),
-        strip(-m, h - RADIUS as i32, w + 2 * m, m + RADIUS as i32),
+        strip(-m, -m, w + 2 * m, m + radius as i32),
+        strip(-m, radius as i32, m, h - 2 * radius as i32),
+        strip(w, radius as i32, m, h - 2 * radius as i32),
+        strip(-m, h - radius as i32, w + 2 * m, m + radius as i32),
     ]
 }
 

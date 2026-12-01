@@ -4,6 +4,7 @@
 //!     upper layers drawn on top. Glass is only blurred again when the scene behind it changed.
 //! A `Screen` (an Orbital window, or the display itself) then shows the changed part of `frame`.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::{BorrowedFd, RawFd};
 use std::time::{Duration, Instant};
@@ -185,10 +186,36 @@ impl Painter {
         alpha: f32, out: &mut Vec<SceneElement>,
     ) {
         if st.shadow.as_ref().map(|(k, _)| k) != Some(&key) {
-            st.shadow = Some((key, decor::shadow(key.0, key.1, key.2)));
+            st.shadow = Some((key, decor::shadow(key.0, key.1, key.2, None)));
         }
         for ((x, sy), strip) in &st.shadow.as_ref().unwrap().1 {
             out.extend(self.memory(r, strip, (left + x, top + sy), alpha));
+        }
+    }
+
+    /// The shadows of the floating glass panels, on the windows behind them.
+    fn panel_shadows(&self, output: &Output, r: &mut PixmanRenderer, out: &mut Vec<SceneElement>) {
+        type Cache = RefCell<Option<((i32, i32), Vec<((i32, i32), MemoryRenderBuffer)>)>>;
+        let map = layer_map_for_output(output);
+        for which in [Layer::Overlay, Layer::Top] {
+            for layer in map.layers_on(which).rev() {
+                let Some(geo) = map.layer_geometry(layer) else { continue };
+                let Some(radius) = glass_radius(layer.namespace()).filter(|r| *r > 0.0) else { continue };
+                let size = (geo.size.w, geo.size.h);
+                if size.0.min(size.1) < 2 * radius as i32 {
+                    continue;
+                }
+                layer.user_data().insert_if_missing(Instant::now);
+                let alpha = progress(*layer.user_data().get::<Instant>().unwrap());
+                layer.user_data().insert_if_missing(|| Cache::new(None));
+                let mut cache = layer.user_data().get::<Cache>().unwrap().borrow_mut();
+                if cache.as_ref().map(|(s, _)| *s) != Some(size) {
+                    *cache = Some((size, decor::shadow(size.0, size.1, true, Some(radius))));
+                }
+                for ((x, y), strip) in &cache.as_ref().unwrap().1 {
+                    out.extend(self.memory(r, strip, (geo.loc.x + x, geo.loc.y + y), alpha));
+                }
+            }
         }
     }
 
@@ -207,15 +234,19 @@ impl Painter {
             let rect = geo.to_physical(1);
             out.extend(layer.render_elements::<SceneElement>(r, rect.loc, Scale::from(1.0), alpha));
             if let Some(glass) = glass.as_deref_mut() {
-                // The radii iskra-desktop gives its surfaces.
-                let radius = match layer.namespace() {
-                    "iskra-topbar" => 0.0,
-                    n if n.starts_with("iskra-") => 20.0,
-                    _ => continue,
-                };
+                let Some(radius) = glass_radius(layer.namespace()) else { continue };
                 glass.push(Glass { rect, radius, alpha });
             }
         }
+    }
+}
+
+/// The radii iskra-desktop gives its surfaces; None: not glass.
+fn glass_radius(namespace: &str) -> Option<f32> {
+    match namespace {
+        "iskra-topbar" => Some(0.0),
+        n if n.starts_with("iskra-") => Some(20.0),
+        _ => None,
     }
 }
 
@@ -307,6 +338,9 @@ pub fn init(
         }
         if std::mem::take(&mut state.dirty)
             || state.space.elements().any(|w| win(w).opened.is_some_and(|o| progress(o) < 1.0))
+            || layer_map_for_output(&output)
+                .layers()
+                .any(|l| l.user_data().get::<Instant>().is_some_and(|o| progress(*o) < 1.0))
         {
             settle = SETTLE;
         }
@@ -322,6 +356,7 @@ pub fn init(
         // Pass 1: the scene.
         let focused = state.focused_window();
         let mut elements = Vec::new();
+        painter.panel_shadows(&output, &mut renderer, &mut elements);
         for window in state.space.elements().rev() {
             painter.window(state, &mut renderer, window, focused.as_ref() == Some(window), &mut elements);
         }

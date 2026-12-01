@@ -2,7 +2,7 @@
 //! foreign-toplevel protocol can list windows but not focus, minimise or close them.)
 //!
 //! Requests are lines; every reply ends with an empty line.
-//!   list            "super <n>" (n grows with each tap of Super), then one line per window:
+//!   list            "super <n>" (n grows with each tap of Super), "screen <w> <h>", then a line per window:
 //!                   id, active (0/1), minimised (0/1), app id, title, separated by tabs
 //!   wait <n>        the same list after a line "gen <n>", once its number is not <n> any more
 //!   activate <id>   focus and show      minimize <id>      close <id>
@@ -98,7 +98,7 @@ impl Comp {
             let focused = self.focused_window();
             let mut windows: Vec<_> = self.all_windows().filter(|w| win(w).opened.is_some()).collect();
             windows.sort_by_key(|w| win(w).id); // the taskbar keeps its order
-            let mut out = format!("super {}\n", self.super_taps);
+            let mut out = format!("super {}\nscreen {} {}\n", self.super_taps, self.screen.0, self.screen.1);
             for w in windows {
                 let (title, app) = names(w);
                 let clean = |s: String| s.replace(['\t', '\n', '\r'], " ");
