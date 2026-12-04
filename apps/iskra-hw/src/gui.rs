@@ -1,0 +1,149 @@
+//! The Drivers window, as Ubuntu's "Additional Drivers": the GPUs, and for NVIDIA a choice of
+//! NVIDIA's driver or the open one. Applying runs `pkexec iskra-hw apply --nvidia ...` (the same
+//! as the CLI and iskra-agent), then offers a restart.
+
+use cosmic::app::Task;
+use cosmic::iced::{Length, Size};
+use cosmic::widget::{self, button, settings, text};
+use cosmic::{executor, Core, Element};
+use iskra_hw::{self as hw, Gpu, Nvidia};
+use std::process::Command;
+
+pub fn run() {
+    let s = cosmic::app::Settings::default().size(Size::new(720., 560.));
+    if let Err(e) = cosmic::app::run::<Ui>(s, ()) {
+        eprintln!("iskra-hw: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Msg {
+    Choose(Nvidia),
+    Apply,
+    Done(Result<bool, String>),
+    Reboot,
+}
+
+struct Ui {
+    core: Core,
+    gpus: Vec<Gpu>,
+    /// The driver in effect now, and the one picked.
+    current: Option<Nvidia>,
+    picked: Option<Nvidia>,
+    busy: bool,
+    result: Option<Result<bool, String>>,
+}
+
+impl cosmic::Application for Ui {
+    type Executor = executor::Default;
+    type Flags = ();
+    type Message = Msg;
+    const APP_ID: &'static str = "org.iskra.Drivers";
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(core: Core, _: ()) -> (Self, Task<Msg>) {
+        let gpus = hw::detect();
+        let current = super::current(&gpus);
+        (Ui { core, gpus, current, picked: current, busy: false, result: None }, Task::none())
+    }
+
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::Choose(c) => self.picked = Some(c),
+            Msg::Apply => {
+                let Some(c) = self.picked else { return Task::none() };
+                self.busy = true;
+                self.result = None;
+                let arg = if c == Nvidia::Proprietary { "proprietary" } else { "open" };
+                let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let r = Command::new("pkexec")
+                        .args(["iskra-hw", "apply", "--nvidia", arg])
+                        .output()
+                        .map_err(|e| format!("pkexec: {e}"))
+                        .and_then(|o| {
+                            let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+                            match (o.status.success(), v["error"].as_str()) {
+                                (true, _) => Ok(v["reboot"].as_bool().unwrap_or(false)),
+                                (false, Some(e)) => Err(e.to_string()),
+                                (false, None) => Err("not authorized".into()),
+                            }
+                        });
+                    let _ = tx.send(r);
+                });
+                return cosmic::task::future(async move { Msg::Done(rx.await.unwrap_or(Err("stopped".into()))) });
+            }
+            Msg::Done(r) => {
+                self.busy = false;
+                if r.is_ok() {
+                    self.current = self.picked;
+                }
+                self.result = Some(r);
+            }
+            Msg::Reboot => {
+                let _ = Command::new("systemctl").arg("reboot").spawn();
+            }
+        }
+        Task::none()
+    }
+
+    fn view(&self) -> Element<'_, Msg> {
+        let sp = cosmic::theme::spacing();
+        let mut page = widget::Column::new().spacing(sp.space_m).push(text::title2("Drivers"));
+
+        let mut list = settings::section().title("Graphics");
+        for g in &self.gpus {
+            let role = if hw::hybrid(&self.gpus) { if g.boot_vga { " · runs the desktop" } else { " · for apps you choose" } } else { "" };
+            list = list.add(settings::item::builder(g.label()).description(format!(
+                "Driver in use: {}{role}",
+                g.driver.as_deref().unwrap_or("none")
+            )).control(widget::Space::new().width(1)));
+        }
+        page = page.push(list);
+
+        if hw::default_nvidia(&self.gpus).is_some() {
+            let turing = self.gpus.iter().any(Gpu::nvidia_turing_plus);
+            let mut nv = settings::section().title("NVIDIA");
+            let prop = settings::item::builder("NVIDIA driver (nvidia-open, proprietary)").description(if turing {
+                "Recommended. Best performance and power saving, CUDA and NVENC. Graphics libraries by NVIDIA."
+            } else {
+                "Not available: NVIDIA's current driver supports GeForce GTX 16xx / RTX 20xx (Turing) and newer."
+            });
+            nv = if turing { nv.add(prop.radio(Nvidia::Proprietary, self.picked, Msg::Choose)) } else { nv.add(prop.control(widget::Space::new().width(1))) };
+            nv = nv.add(
+                settings::item::builder("Open-source driver (Nouveau + NVK, Mesa)")
+                    .description("Fully open. Slower on older cards; no CUDA.")
+                    .radio(Nvidia::Open, self.picked, Msg::Choose),
+            );
+            page = page.push(nv);
+            let label = if self.busy { "Applying…" } else { "Apply changes" };
+            let can = !self.busy && self.picked != self.current;
+            page = page.push(button::suggested(label).on_press_maybe(can.then_some(Msg::Apply)));
+        } else {
+            page = page.push(text::body("AMD and Intel graphics use the open-source Mesa drivers, which are built in. There is nothing to choose."));
+        }
+        if hw::hybrid(&self.gpus) {
+            page = page.push(text::body("To run an app on the discrete GPU, right-click it in the taskbar: \"Run on discrete GPU\"."));
+        }
+        match &self.result {
+            Some(Ok(true)) => {
+                page = page.push(text::heading("Done. Restart to use the new driver.")).push(button::standard("Restart now").on_press(Msg::Reboot))
+            }
+            Some(Ok(false)) => page = page.push(text::heading("Done. Nothing else to do.")),
+            Some(Err(e)) => page = page.push(text::heading(format!("⚠ {e}"))),
+            None => {}
+        }
+        widget::container(widget::scrollable(page).id(widget::Id::new("drivers")))
+            .padding(sp.space_l)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}

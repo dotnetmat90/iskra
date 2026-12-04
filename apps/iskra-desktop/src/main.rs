@@ -1706,6 +1706,10 @@ impl App {
         if let Some(a) = tile.app {
             let label = if windows.is_empty() { "Open" } else { "New window" };
             out.push((&self.icons.add, label, Message::Launch(self.apps[a].exec.clone())));
+            // A laptop with two GPUs (iskra-hw.service, docs/GPU.md): PRIME offload.
+            if std::path::Path::new("/run/iskra-hw/dgpu").exists() {
+                out.push((&self.icons.add, "Run on discrete GPU", Message::Launch(format!("iskra-hw run-dgpu {}", self.apps[a].exec))));
+            }
         }
         if !hidden.is_empty() {
             out.push((&self.icons.window, "Restore", Message::Activate(hidden)));

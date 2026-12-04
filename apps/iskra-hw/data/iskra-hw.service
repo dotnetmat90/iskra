@@ -1,0 +1,12 @@
+[Unit]
+Description=Iskra graphics drivers for this PC's GPUs (docs/GPU.md)
+After=local-fs.target
+Before=greetd.service display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/iskra-hw boot
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=multi-user.target

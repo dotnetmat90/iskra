@@ -1,0 +1,24 @@
+[package]
+name = "iskra-hw"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra Linux: graphics drivers (AMD, NVIDIA, Intel) chosen from the PCI IDs, at install and boot, and the Drivers window"
+license = "MIT"
+
+[lib]
+name = "iskra_hw"
+path = "src/lib.rs"
+
+[[bin]]
+name = "iskra-hw"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cosmic = { git = "https://github.com/pop-os/libcosmic.git", package = "libcosmic", default-features = false, features = ["winit", "tokio", "wgpu", "wayland"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

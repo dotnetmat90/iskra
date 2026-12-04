@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Drivers
+Name[pl]=Sterowniki
+Comment=Graphics drivers: NVIDIA's or the open-source one
+Comment[pl]=Sterowniki grafiki: NVIDIA lub otwarte
+Exec=iskra-hw
+Icon=jockey
+Keywords=nvidia;amd;intel;gpu;graphics;driver;nouveau;additional;
+Categories=Settings;System;

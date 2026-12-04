@@ -45,7 +45,11 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("window_action", "Act on a window by id: activate (focus, restoring it if minimized), minimize, restore, close, maximize, unmaximize, fullscreen, unfullscreen.",
             json!({"id": int("Window id from list_windows"), "action": {"type": "string", "enum": ["activate", "minimize", "restore", "close", "maximize", "unmaximize", "fullscreen", "unfullscreen"]}}), vec!["id", "action"]),
         ("list_apps", "Installed apps that can be launched (name and command).", json!({}), vec![]),
-        ("launch_app", "Start an app by its name from list_apps (or a command line).", json!({"name": s("App name, e.g. Chromium"), "command": s("Or a command line to run")}), vec![]),
+        ("launch_app", "Start an app by its name from list_apps (or a command line). dgpu: on the discrete GPU of a laptop with two (see gpu_info's hybrid), for games and 3D.",
+            json!({"name": s("App name, e.g. Chromium"), "command": s("Or a command line to run"), "dgpu": {"type": "boolean"}}), vec![]),
+        ("gpu_info", "The GPUs (vendor, model, PCI ID, kernel driver in use), whether apps can run on a discrete GPU (hybrid), and for NVIDIA the driver chosen, the recommended one and whether NVIDIA's own can be used.", json!({}), vec![]),
+        ("gpu_driver", "Switch the NVIDIA driver: proprietary (NVIDIA's, Turing/GTX 16xx and newer) or open (nouveau + NVK). Installs and removes packages; asks the user for their password. Ask the user first; then offer to reboot when it says reboot.",
+            json!({"nvidia": {"type": "string", "enum": ["proprietary", "open"]}}), vec!["nvidia"]),
         ("open", "Open a URL in the browser or a file/folder in its app (xdg-open).", json!({"target": s("URL or absolute path")}), vec!["target"]),
         ("screenshot", "Take a screenshot of the whole screen, or of one window by id. Returns the image.",
             json!({"window_id": int("Optional window id"), "save_to": s("Optional file to also save the PNG to, or a folder ending in / (~/ is the home folder)")}), vec![]),
@@ -252,6 +256,7 @@ impl Daemon {
                     }
                     _ => return Err("give name or command".into()),
                 };
+                let command = if p.get("dgpu").and_then(Value::as_bool) == Some(true) { format!("iskra-hw run-dgpu {}", shell_quote(&command)) } else { command };
                 spawn(&command)?;
                 Ok(json!({"started": command}))
             }
@@ -359,6 +364,15 @@ impl Daemon {
             }
             // iskra-snap (docs/ROLLBACK.md): reading needs no rights, changing the system asks
             // for the user's password through polkit.
+            "gpu_info" => serde_json::from_str(&run("iskra-hw", &["detect"])?).map_err(|e| e.to_string()),
+            "gpu_driver" => {
+                let out = Command::new("pkexec").args(["iskra-hw", "apply", "--nvidia", need("nvidia")?]).stdin(Stdio::null()).output().map_err(|e| format!("pkexec: {e}"))?;
+                let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| "not authorized".to_string())?;
+                match v.get("error").and_then(Value::as_str) {
+                    Some(e) => Err(e.to_string()),
+                    None => Ok(v),
+                }
+            }
             "snapshots" => snap(&["list"], false),
             "snapshot_create" => snap(&["create", "--desc", st("description").unwrap_or("by the assistant")], true),
             "snapshot_diff" => snap(&["diff", &int("id").ok_or("missing id")?.to_string()], false),
