@@ -1,0 +1,20 @@
+[package]
+name = "iskra-pdf"
+version = "0.1.0"
+edition = "2024"
+description = "Iskra PDF: a PDF viewer in Rust (hayro)"
+license = "MIT"
+
+[lib]
+name = "iskra_pdf"
+path = "src/render.rs"
+
+[dependencies]
+hayro = "0.9"
+serde_json = "1"
+cosmic = { git = "https://github.com/pop-os/libcosmic.git", package = "libcosmic", default-features = false, features = ["winit", "tokio", "wgpu", "wayland"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

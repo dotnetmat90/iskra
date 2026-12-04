@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Photos
+GenericName=Image viewer
+Comment=View, rotate and share pictures; slideshows
+Exec=iskra-photos %f
+Icon=image-viewer
+Categories=Graphics;Viewer;Photography;
+Keywords=photo;picture;image;viewer;slideshow;zdjęcia;obraz;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/tiff;image/bmp;image/vnd.microsoft.icon;image/svg+xml;
+StartupNotify=true
+StartupWMClass=org.iskra.Photos

@@ -1,0 +1,9 @@
+[Unit]
+Description=Snapshot /home (iskra-snap)
+ConditionPathIsMountPoint=/.snapshots
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/iskra-snap create --home
+Nice=19
+IOSchedulingClass=idle

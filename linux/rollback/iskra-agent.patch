@@ -1,0 +1,52 @@
+--- a/apps/iskra-agent/src/main.rs
++++ b/apps/iskra-agent/src/main.rs
+@@ -62,6 +62,14 @@
+         ("dictate", "Record speech from the microphone and return it as text (Whisper, on this machine).",
+             json!({"seconds": int("Longest recording, default 15; it stops at silence"), "keep_fillers": {"type": "boolean"}}), vec![]),
+         ("session", "Log out, restart or shut down. Ask the user first.", json!({"action": {"type": "string", "enum": ["logout", "reboot", "poweroff"]}}), vec!["action"]),
++        ("snapshots", "System snapshots (taken before every update) and hourly /home snapshots: id, when, kind, description, packages, which one is running.", json!({}), vec![]),
++        ("snapshot_create", "Snapshot the system now, e.g. before a risky change. Kept until deleted. Asks the user for their password.",
++            json!({"description": s("What it is for")}), vec![]),
++        ("snapshot_diff", "Packages added, removed and changed since a system snapshot.", json!({"id": int("Snapshot id")}), vec!["id"]),
++        ("snapshot_rollback", "Make a system snapshot the system again from the next boot (the current one is kept as a snapshot). Ask the user first; then offer to reboot.",
++            json!({"id": int("Snapshot id")}), vec!["id"]),
++        ("snapshot_restore", "Copy a file or folder under /home back from an hourly /home snapshot (what is there now is kept as path.~1~).",
++            json!({"id": int("/home snapshot id"), "path": s("Absolute path under /home")}), vec!["id", "path"]),
+     ]
+ }
+ 
+@@ -274,6 +282,13 @@
+                 session(need("action")?);
+                 ok()
+             }
++            // iskra-snap (docs/ROLLBACK.md): reading needs no rights, changing the system asks
++            // for the user's password through polkit.
++            "snapshots" => snap(&["list"], false),
++            "snapshot_create" => snap(&["create", "--desc", st("description").unwrap_or("by the assistant")], true),
++            "snapshot_diff" => snap(&["diff", &int("id").ok_or("missing id")?.to_string()], false),
++            "snapshot_rollback" => snap(&["rollback", &int("id").ok_or("missing id")?.to_string()], true),
++            "snapshot_restore" => snap(&["restore", &int("id").ok_or("missing id")?.to_string(), need("path")?], false),
+             _ => Err(format!("unknown tool {name}")),
+         }
+     }
+@@ -291,6 +306,20 @@
+     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+ }
+ 
++fn snap(args: &[&str], root: bool) -> Result<Value, String> {
++    let mut all = if root { vec!["iskra-snap"] } else { vec![] };
++    all.extend_from_slice(args);
++    all.push("--json");
++    let out = Command::new(if root { "pkexec" } else { "iskra-snap" }).args(&all).stdin(Stdio::null()).output()
++        .map_err(|e| format!("iskra-snap: {e}"))?;
++    let v: Value = serde_json::from_slice(&out.stdout)
++        .map_err(|_| format!("iskra-snap: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
++    match v.get("error").and_then(Value::as_str) {
++        Some(e) => Err(e.to_string()),
++        None => Ok(v),
++    }
++}
++
+ fn spawn(command: &str) -> Result<(), String> {
+     Command::new("sh").args(["-c", command]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+         .process_group(0).spawn().map(drop).map_err(|e| e.to_string())

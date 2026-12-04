@@ -1,0 +1,401 @@
+//! iskra-history: a history of the windows you worked in, with Back/Forward and restore.
+//!
+//!   iskra-history daemon             records; serves $XDG_RUNTIME_DIR/iskra-history.sock (JSON lines,
+//!                                    {"tool": ..., "params": {...}} like iskra-agent)
+//!   iskra-history show               the timeline overlay
+//!   iskra-history back | forward     one step through the focus history
+//!   iskra-history <tool> [k=v ...]   history_list, history_restore id=, history_delete id=, history_pause on=
+//!
+//! State: ~/.local/state/iskra/history/ (history.json, thumbs/, paused);
+//! privacy deny list: ~/.config/iskra/history-deny. See docs/LINUX-HISTORY.md.
+
+mod capture;
+mod history;
+mod overlay;
+mod probe;
+mod wl;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use history::{Entry, Focus, History, Plan};
+use serde_json::{json, Map, Value};
+
+const MAX_ENTRIES: usize = 2000;
+const THUMB: (u32, u32) = (480, 300);
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
+}
+
+fn runtime() -> PathBuf {
+    PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into()))
+}
+
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state")).join("iskra/history")
+}
+
+fn deny_file() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("iskra/history-deny")
+}
+
+pub fn thumb_path(id: u64) -> PathBuf {
+    state_dir().join(format!("thumbs/{id}.png"))
+}
+
+/// The tools for AI agents: name, description, JSON Schema properties, required.
+pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
+    let int = |d: &str| json!({"type": "integer", "description": d});
+    let s = |d: &str| json!({"type": "string", "description": d});
+    vec![
+        ("history_list", "The user's window history, newest first: id, time and until (ms since epoch), app_id, title, workspace, open (still open), saved (pid, argv, cwd, file, url, command) and thumb (PNG path).",
+            json!({"since": int("Only entries seen since this time (ms since epoch)"), "app": s("Only this app (substring of app_id)"), "query": s("Search titles and app ids"), "limit": int("At most this many, default 50")}), vec![]),
+        ("history_back", "Go back to the previous window in the history (activates it, or reopens it with its file, folder, URL or directory).", json!({}), vec![]),
+        ("history_forward", "Go forward again after history_back.", json!({}), vec![]),
+        ("history_restore", "Bring back one history entry by id: activate its window, or relaunch the app with its saved state.", json!({"id": int("Entry id from history_list")}), vec!["id"]),
+        ("history_delete", "Remove one entry (and its thumbnail) from the history.", json!({"id": int("Entry id")}), vec!["id"]),
+        ("history_pause", "Pause (on=true) or resume (on=false) recording; without on, says whether it is paused.", json!({"on": {"type": "boolean"}}), vec![]),
+    ]
+}
+
+struct Launch {
+    entry: u64,
+    app_id: String,
+    deadline: u64,
+}
+
+struct Daemon {
+    wl: Arc<wl::Shared>,
+    h: Mutex<History>,
+    launches: Mutex<Vec<Launch>>,
+}
+
+impl Daemon {
+    fn save(&self, h: &History) {
+        let dir = state_dir();
+        let tmp = dir.join("history.json.new");
+        if std::fs::write(&tmp, serde_json::to_vec(&h.entries).unwrap()).is_ok() {
+            let _ = std::fs::rename(&tmp, dir.join("history.json"));
+        }
+    }
+
+    /// After a commit: the new entry and the one before it (just left, maybe changed) get
+    /// their state and a thumbnail, off the Wayland thread.
+    fn committed(self: &Arc<Self>, (id, evicted): (Option<u64>, Vec<u64>)) {
+        for e in evicted {
+            let _ = std::fs::remove_file(thumb_path(e));
+        }
+        let Some(id) = id else { return };
+        let ids: Vec<u64> = {
+            let h = self.h.lock().unwrap();
+            let i = h.entries.iter().position(|e| e.id == id).unwrap_or(0);
+            h.entries[i.saturating_sub(1)..=i].iter().map(|e| e.id).collect()
+        };
+        let d = self.clone();
+        std::thread::spawn(move || {
+            for id in ids {
+                d.refresh(id);
+            }
+            let h = d.h.lock().unwrap();
+            d.save(&h);
+        });
+    }
+
+    fn refresh(&self, id: u64) {
+        let Some(e) = self.h.lock().unwrap().get(id).cloned() else { return };
+        let open = self.wl.windows.lock().unwrap().iter().any(|w| w.identifier == e.window && w.app_id == e.app_id);
+        if !open {
+            return;
+        }
+        let saved = probe::probe(&e.app_id, &e.title);
+        let thumb = capture::thumbnail(&e.window, THUMB.0, THUMB.1)
+            .map_err(|err| eprintln!("iskra-history: thumbnail of {}: {err}", e.app_id))
+            .ok()
+            .is_some_and(|png| std::fs::write(thumb_path(id), png).is_ok());
+        let mut h = self.h.lock().unwrap();
+        if let Some(e) = h.get_mut(id) {
+            // Keep what we knew when a probe finds less (the window's process went away).
+            if saved.pid.is_some() || e.saved.argv.is_empty() {
+                e.saved = saved;
+            }
+            e.thumb |= thumb;
+        }
+    }
+
+    /// The window list changed (on the Wayland thread).
+    fn changed(self: &Arc<Self>, old: &[wl::Win], new: &[wl::Win]) {
+        let t = now();
+        let focus = |w: &wl::Win| Focus {
+            window: w.identifier.clone(),
+            app_id: w.app_id.clone(),
+            title: w.title.clone(),
+            workspace: w.workspace.clone(),
+            maximized: w.maximized,
+            fullscreen: w.fullscreen,
+        };
+        for w in new.iter().filter(|w| !old.iter().any(|o| o.identifier == w.identifier)) {
+            self.adopt(w);
+        }
+        let mut h = self.h.lock().unwrap();
+        for w in new {
+            if old.iter().any(|o| o.identifier == w.identifier && o != w) {
+                h.update(&focus(w));
+            }
+        }
+        let was = old.iter().find(|w| w.active).map(|w| &w.identifier);
+        let is = new.iter().find(|w| w.active);
+        if was != is.map(|w| &w.identifier) {
+            let done = h.focus(t, is.map(focus));
+            drop(h);
+            self.committed(done);
+        }
+    }
+
+    /// A new window: is it one we relaunched? Then it takes the entry's place, workspace and state.
+    fn adopt(&self, w: &wl::Win) {
+        let t = now();
+        let mut launches = self.launches.lock().unwrap();
+        launches.retain(|l| l.deadline > t);
+        let Some(i) = launches.iter().position(|l| l.app_id == w.app_id) else { return };
+        let l = launches.remove(i);
+        let mut h = self.h.lock().unwrap();
+        h.relaunched(l.entry, &w.identifier);
+        self.save(&h);
+        let Some(e) = h.get(l.entry).cloned() else { return };
+        drop(h);
+        let wl = self.wl.clone();
+        let id = w.identifier.clone();
+        // From another thread: we are inside the Wayland dispatch here.
+        std::thread::spawn(move || {
+            if !e.workspace.is_empty() {
+                let _ = wl.move_to(&id, &e.workspace);
+            }
+            if e.fullscreen {
+                let _ = wl.act(&id, "fullscreen");
+            } else if e.maximized {
+                let _ = wl.act(&id, "maximize");
+            }
+            let _ = wl.act(&id, "activate");
+        });
+    }
+
+    /// Bring an entry back: activate its window, or relaunch it.
+    fn bring(&self, e: &Entry) -> Result<Value, String> {
+        let windows = self.wl.windows.lock().unwrap().clone();
+        match history::plan(e, |w, a| windows.iter().any(|x| x.identifier == w && x.app_id == a)) {
+            Plan::Activate(id) => {
+                let w = windows.iter().find(|w| w.identifier == id).unwrap();
+                if e.maximized && !w.maximized && !w.fullscreen {
+                    self.wl.act(&id, "maximize")?;
+                }
+                self.wl.act(&id, "activate")?;
+                Ok(json!({"id": e.id, "activated": e.title}))
+            }
+            Plan::Launch { argv, cwd } => {
+                let mut cmd = Command::new(&argv[0]);
+                cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+                if let Some(c) = cwd.as_ref().filter(|c| Path::new(c).is_dir()) {
+                    cmd.current_dir(c);
+                }
+                let mut child = cmd.spawn().map_err(|err| format!("{}: {err}", argv[0]))?;
+                std::thread::spawn(move || child.wait());
+                self.launches.lock().unwrap().push(Launch { entry: e.id, app_id: e.app_id.clone(), deadline: now() + 20_000 });
+                Ok(json!({"id": e.id, "launched": argv, "cwd": cwd}))
+            }
+            Plan::Cannot(why) => Err(why),
+        }
+    }
+
+    fn call(&self, name: &str, p: &Map<String, Value>) -> Result<Value, String> {
+        let int = |k: &str| p.get(k).and_then(Value::as_u64);
+        let st = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default();
+        match name {
+            "history_list" => {
+                let h = self.h.lock().unwrap();
+                let windows = self.wl.windows.lock().unwrap().clone();
+                let list: Vec<Value> = h
+                    .list(int("since").unwrap_or(0), st("app"), st("query"))
+                    .into_iter()
+                    .take(int("limit").unwrap_or(50) as usize)
+                    .map(|e| {
+                        let open = windows.iter().any(|w| w.identifier == e.window && w.app_id == e.app_id);
+                        let mut v = json!({"id": e.id, "time": e.time, "until": e.until, "app_id": e.app_id, "title": e.title,
+                                           "workspace": e.workspace, "maximized": e.maximized, "open": open, "saved": e.saved});
+                        if e.thumb {
+                            v["thumb"] = json!(thumb_path(e.id));
+                        }
+                        v
+                    })
+                    .collect();
+                Ok(json!({"paused": h.paused, "entries": list}))
+            }
+            "history_back" | "history_forward" => {
+                let dir = if name == "history_back" { -1 } else { 1 };
+                let e = self.h.lock().unwrap().step(now(), dir);
+                match e {
+                    Some(e) => self.bring(&e),
+                    None => Err(format!("nothing to go {}", if dir < 0 { "back to" } else { "forward to" })),
+                }
+            }
+            "history_restore" => {
+                let id = int("id").ok_or("id?")?;
+                let e = self.h.lock().unwrap().get(id).cloned().ok_or(format!("no entry {id}"))?;
+                self.h.lock().unwrap().going_to(id);
+                self.bring(&e)
+            }
+            "history_delete" => {
+                let id = int("id").ok_or("id?")?;
+                let mut h = self.h.lock().unwrap();
+                if !h.delete(id) {
+                    return Err(format!("no entry {id}"));
+                }
+                let _ = std::fs::remove_file(thumb_path(id));
+                self.save(&h);
+                Ok(json!({"deleted": id}))
+            }
+            "history_pause" => {
+                let mut h = self.h.lock().unwrap();
+                if let Some(on) = p.get("on").and_then(Value::as_bool) {
+                    h.paused = on;
+                    h.focus(now(), None);
+                    let flag = state_dir().join("paused");
+                    let _ = if on { std::fs::write(flag, "") } else { std::fs::remove_file(flag) };
+                }
+                Ok(json!({"paused": h.paused}))
+            }
+            _ => Err(format!("unknown tool {name}")),
+        }
+    }
+}
+
+fn load_deny() -> Vec<String> {
+    let f = deny_file();
+    if !f.exists() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(&f, history::DEFAULT_DENY);
+    }
+    history::parse_deny(&std::fs::read_to_string(&f).unwrap_or_else(|_| history::DEFAULT_DENY.into()))
+}
+
+fn serve() {
+    let dir = state_dir();
+    std::fs::create_dir_all(dir.join("thumbs")).expect("state dir");
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let entries: Vec<Entry> =
+        std::fs::read(dir.join("history.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut h = History::new(entries, MAX_ENTRIES);
+    h.deny = load_deny();
+    h.paused = dir.join("paused").exists();
+    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]) });
+    {
+        let d2 = d.clone();
+        let wl = d.wl.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = wl::run(wl, Box::new(move |old, new| d2.changed(old, new))) {
+                eprintln!("iskra-history: wayland: {e}");
+                std::process::exit(1);
+            }
+        });
+    }
+    // The ticker: commits a focus once it has lasted a second; reloads the deny list when edited.
+    {
+        let d = d.clone();
+        std::thread::spawn(move || {
+            let mtime = || std::fs::metadata(deny_file()).and_then(|m| m.modified()).ok();
+            let mut seen = mtime();
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                if mtime() != seen {
+                    seen = mtime();
+                    d.h.lock().unwrap().deny = load_deny();
+                }
+                let done = d.h.lock().unwrap().tick(now());
+                d.committed(done);
+            }
+        });
+    }
+    let path = runtime().join("iskra-history.sock");
+    let _ = std::fs::remove_file(&path);
+    let l = UnixListener::bind(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    for conn in l.incoming().flatten() {
+        let d = d.clone();
+        std::thread::spawn(move || {
+            let Ok(mut out) = conn.try_clone() else { return };
+            for line in BufReader::new(conn).lines() {
+                let Ok(line) = line else { return };
+                let req: Value = serde_json::from_str(&line).unwrap_or_default();
+                let params = req["params"].as_object().cloned().unwrap_or_default();
+                let reply = match d.call(req["tool"].as_str().unwrap_or_default(), &params) {
+                    Ok(v) => json!({"ok": v}),
+                    Err(e) => json!({"error": e}),
+                };
+                if out.write_all(format!("{reply}\n").as_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// One call to the daemon.
+pub fn call(tool: &str, params: Value) -> Result<Value, String> {
+    let mut conn =
+        UnixStream::connect(runtime().join("iskra-history.sock")).map_err(|e| format!("iskra-history daemon: {e}"))?;
+    conn.write_all(format!("{}\n", json!({"tool": tool, "params": params})).as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(conn).read_line(&mut line).map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    match reply.get("error") {
+        Some(e) => Err(e.as_str().unwrap_or("error").to_string()),
+        None => Ok(reply["ok"].clone()),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let tool = match args.first().map(String::as_str) {
+        Some("daemon") => return serve(),
+        Some("show") => return overlay::run(),
+        Some("tools") => {
+            let list: Vec<Value> = tools()
+                .into_iter()
+                .map(|(n, d, props, req)| json!({"name": n, "description": d, "input_schema": {"type": "object", "properties": props, "required": req}}))
+                .collect();
+            return println!("{}", serde_json::to_string_pretty(&list).unwrap());
+        }
+        Some("back") => "history_back".to_string(),
+        Some("forward") => "history_forward".to_string(),
+        Some("list") => "history_list".to_string(),
+        Some(t) if t.starts_with("history_") => t.to_string(),
+        Some(t) => format!("history_{t}"),
+        None => {
+            eprintln!("usage: iskra-history daemon | show | back | forward | list | tools | <tool> [key=value ...]");
+            std::process::exit(2);
+        }
+    };
+    let mut params = Map::new();
+    for kv in &args[1..] {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, "true"));
+        let v = serde_json::from_str::<Value>(v).ok().filter(|v| !v.is_string()).unwrap_or_else(|| json!(v));
+        params.insert(k.to_string(), v);
+    }
+    match call(&tool, Value::Object(params)) {
+        Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap()),
+        Err(e) => {
+            eprintln!("iskra-history: {e}");
+            std::process::exit(1);
+        }
+    }
+}

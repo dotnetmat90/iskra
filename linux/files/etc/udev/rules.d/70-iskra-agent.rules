@@ -1,0 +1,2 @@
+# iskra-agent's virtual pointer (pointer_click etc.) for members of iskra-agent.
+KERNEL=="uinput", GROUP="iskra-agent", MODE="0660", OPTIONS+="static_node=uinput"

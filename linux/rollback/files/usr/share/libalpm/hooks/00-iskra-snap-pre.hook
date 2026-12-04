@@ -1,0 +1,16 @@
+# Before any pacman transaction: a read-only snapshot of the system with a boot entry of its own
+# (apps/iskra-snap). If the snapshot cannot be taken, the update does not run.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Taking a snapshot of the system (iskra-snap)...
+When = PreTransaction
+Exec = /usr/bin/iskra-snap create --pre-pacman
+Depends = btrfs-progs
+NeedsTargets
+AbortOnFail

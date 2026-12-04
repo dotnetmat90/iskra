@@ -1,0 +1,17 @@
+{
+    Launcher: "iskra-agent super",
+    AppLibrary: "iskra-agent super",
+    // Alt+Tab: COSMIC's switcher (cosmic-launcher, started on first use).
+    WindowSwitcher: "cosmic-launcher alt-tab",
+    WindowSwitcherPrevious: "cosmic-launcher shift-alt-tab",
+    // Super+Tab and the taskbar's task view: every window and desktop.
+    WorkspaceOverview: "cosmic-workspaces",
+    Terminal: "cosmic-term",
+    WebBrowser: "chromium",
+    HomeFolder: "cosmic-files",
+    Screenshot: "iskra-agent screenshot save_to=~/Pictures/",
+    VolumeRaise: "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+",
+    VolumeLower: "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-",
+    Mute: "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    LogOut: "loginctl terminate-session ''",
+}

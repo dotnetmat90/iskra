@@ -1,5 +1,5 @@
 (
-    base: "#24223FC0",
+    base: "#24223FFF",
     component: (
         base: "#393756FF",
         hover: "#4D4B67FF",

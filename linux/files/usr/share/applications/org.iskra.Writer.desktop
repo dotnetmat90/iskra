@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Writer
+GenericName=Word processor
+Comment=Write and edit documents (.docx, Markdown, text) and export PDF
+Exec=iskra-writer %f
+Icon=accessories-text-editor
+Categories=Office;WordProcessor;
+Keywords=word;docx;document;writer;pdf;edytor;tekst;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;text/markdown;
+StartupNotify=true
+StartupWMClass=org.iskra.Writer

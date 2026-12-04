@@ -1,0 +1,20 @@
+[package]
+name = "iskra-run"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra Run: Windows .exe and .msi apps on Iskra Linux with one click (Wine underneath)"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+pelite = { version = "0.10", default-features = false, features = ["std", "mmap"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png", "bmp"] }
+sha2 = "0.10"
+rustix = { version = "1", features = ["fs"] }
+cosmic = { git = "https://github.com/pop-os/libcosmic", package = "libcosmic", default-features = false, features = ["winit", "tokio", "wgpu"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

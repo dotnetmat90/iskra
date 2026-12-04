@@ -1,5 +1,6 @@
 //! Icons, as SVG: apps from the Iskra icon theme (Papirus, recipes/iskra-icons), Iskra's own
-//! drawings for the others (MIT), and white symbols from Lucide (ISC, icons/LICENSE-lucide).
+//! drawings for the others (MIT), and white symbols: from Lucide (ISC, icons/LICENSE-lucide), and
+//! Iskra's own in its style (wifi, bluetooth, moon, bell-off, sun; MIT).
 
 /// A 48 px app icon: a soft shadow, a rounded tile with light from above, and `art` on it.
 /// `defs` are more gradients for the art.
@@ -36,7 +37,7 @@ pub enum Kind {
 pub fn kind(name: &str) -> Kind {
     let n = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if has(&["term", "console", ": /"]) {
+    if has(&["term", "console", ": /", "foot"]) {
         Kind::Terminal
     } else if has(&["chrom", "browser", "netsurf", "linux vm"]) {
         Kind::Web
@@ -45,6 +46,7 @@ pub fn kind(name: &str) -> Kind {
     } else if has(&["file"]) {
         Kind::Files
     } else if has(&["edit"]) {
+        // ponytail: not "writer": apps() keeps one app per main kind, so Iskra Writer would vanish.
         Kind::Editor
     } else {
         Kind::Other
@@ -70,7 +72,7 @@ pub fn for_app(name: &str) -> Vec<u8> {
 fn drawn(name: &str) -> Vec<u8> {
     let n = name.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
-    if has(&["term", "console", ": /"]) {
+    if has(&["term", "console", ": /", "foot"]) {
         // A terminal window with a prompt.
         app("#5a6275", "#262a35", &fade("a", "#1b2029", "#0c0f14"), r##"<rect x="9" y="12" width="30" height="25" rx="4" fill="#000" fill-opacity=".3"/><rect x="9" y="11" width="30" height="25" rx="4" fill="url(#a)"/><path d="M9 17v-2a4 4 0 014-4h22a4 4 0 014 4v2z" fill="#3a4252"/><circle cx="13" cy="14" r="1.200" fill="#ff6b6b"/><circle cx="17" cy="14" r="1.200" fill="#ffd166"/><circle cx="21" cy="14" r="1.200" fill="#4cd787"/><path d="M14 22l4.500 4-4.500 4" fill="none" stroke="#4cd787" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 31h8" stroke="#e8edf5" stroke-width="2.400" stroke-linecap="round"/>"##)
     } else if has(&["chrom", "browser", "netsurf", "web", "linux vm"]) {
@@ -82,7 +84,7 @@ fn drawn(name: &str) -> Vec<u8> {
     } else if has(&["file"]) {
         // A folder with a sheet of paper in it.
         app("#4a5f86", "#26344f", &(fade("a", "#2f9fe0", "#1b73b8") + &fade("b", "#8adcff", "#35a5e6")), r##"<path d="M9 35V15a3 3 0 013-3h8l3.500 4H36a3 3 0 013 3v16z" fill="#000" fill-opacity=".25" transform="translate(0 1.500)"/><path d="M9 34V14.500a3 3 0 013-3h8l3.500 3.500H36a3 3 0 013 3v16z" fill="url(#a)"/><rect x="13" y="17.500" width="22" height="14" rx="1.500" fill="#f5f9ff"/><path d="M16 20h12" stroke="#b5c4d8" stroke-width="1.200"/><rect x="8" y="22" width="32" height="15" rx="3" fill="url(#b)"/><path d="M10.500 22.600h27" stroke="#fff" stroke-opacity=".7"/>"##)
-    } else if has(&["edit", "text"]) {
+    } else if has(&["edit", "text", "writer"]) {
         // A page and a pencil.
         app("#4fd796", "#17875a", &(fade("a", "#ffffff", "#dfe9f2") + &fade("b", "#ffd86b", "#f2a33a")), r##"<rect x="12" y="11" width="22" height="28" rx="3" fill="#000" fill-opacity=".22"/><rect x="12" y="10" width="22" height="28" rx="3" fill="url(#a)"/><path d="M16 16h14M16 20.500h14M16 25h10M16 29.500h7" stroke="#8fa3b8" stroke-width="1.700" stroke-linecap="round"/><g transform="rotate(45 32 29)"><rect x="29.500" y="16" width="5" height="17" fill="url(#b)"/><path d="M29.500 33h5l-2.500 5z" fill="#f6d9b0"/><path d="M31 36h2l-1 2z" fill="#333a46"/><rect x="29.500" y="13" width="5" height="3.500" rx="1" fill="#f0717f"/></g>"##)
     } else if has(&["calc"]) {
@@ -116,15 +118,18 @@ symbols! {
     add: "plus",
     window: "app-window",
     desktop: "monitor",
-    star: "star",
-    grid: "layout-grid",
     globe: "globe",
     tools: "wrench",
     sliders: "sliders-horizontal",
     user: "user",
-    cpu: "cpu",
-    memory: "memory-stick",
-    trash: "trash-2",
     sparkles: "sparkles",
     send: "send",
+    search: "search",
+    bell: "bell",
+    layers: "layers",
+    wifi: "wifi",
+    bluetooth: "bluetooth",
+    moon: "moon",
+    bell_off: "bell-off",
+    sun: "sun",
 }

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra PDF
+GenericName=PDF viewer
+Comment=Read PDF documents: search, outline, dark mode
+Exec=iskra-pdf %f
+Icon=document-viewer
+Categories=Office;Viewer;Graphics;
+Keywords=pdf;document;viewer;reader;
+MimeType=application/pdf;
+StartupNotify=true
+StartupWMClass=org.iskra.PDF

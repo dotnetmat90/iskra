@@ -1,0 +1,30 @@
+[package]
+name = "iskra-writer"
+version = "0.1.0"
+edition = "2024"
+description = "Iskra Writer: a word processor and PDF editor in Rust (Iskra Suite)"
+license = "MIT"
+
+[dependencies]
+cosmic-text = "0.19"
+tiny-skia = "0.11"
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+hayro = "0.9"
+lopdf = "0.47"
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+spellbook = "0.4"
+hypher = { version = "0.1", default-features = false, features = ["alloc", "polish", "english", "german", "french", "spanish", "czech", "slovak", "ukrainian", "russian", "italian"] }
+unicode-segmentation = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["multi-window", "tokio", "winit", "surface-message"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["wayland"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

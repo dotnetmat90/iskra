@@ -4,20 +4,14 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// The dock's height, its corners' radius, and its tint: a colour and how opaque it is (%).
+    /// The taskbar's height, and its tint: a colour and how opaque it is (%).
     pub size: u32,
-    pub radius: u32,
     pub opacity: u32,
     pub color: u32,
-    /// Blur what is behind the dock and the top bar.
+    /// Blur what is behind the taskbar and the popups.
     pub blur: bool,
-    /// Away from the screen's edges.
-    pub floating: bool,
-    /// As wide as the screen.
-    pub wide: bool,
-    /// The top bar's opacity (%), and whether it shows CPU and memory use.
-    pub top_opacity: u32,
-    pub stats: bool,
+    /// The top bar: the active app, CPU and memory use, and what uses them.
+    pub top_bar: bool,
 }
 
 /// Tints to choose from.
@@ -26,15 +20,11 @@ pub const COLORS: [u32; 6] = [0x22213e, 0x14151f, 0x1d3350, 0x3d2350, 0x4d2440, 
 impl Default for Config {
     fn default() -> Self {
         Config {
-            size: 50,
-            radius: 14,
+            size: 48,
             opacity: 80,
             color: COLORS[0],
             blur: true,
-            floating: true,
-            wide: false,
-            top_opacity: 80,
-            stats: true,
+            top_bar: true,
         }
     }
 }
@@ -53,15 +43,11 @@ impl Config {
             let number = |old: u32, min: u32, max: u32| value.parse::<u32>().map_or(old, |n| n.clamp(min, max));
             let flag = value == "1";
             match key {
-                "size" => c.size = number(c.size, 40, 88),
-                "radius" => c.radius = number(c.radius, 0, 28),
+                "size" => c.size = number(c.size, 32, 88),
                 "opacity" => c.opacity = number(c.opacity, 0, 100),
                 "color" => c.color = u32::from_str_radix(value, 16).map_or(c.color, |n| n & 0xff_ffff),
                 "blur" => c.blur = flag,
-                "floating" => c.floating = flag,
-                "wide" => c.wide = flag,
-                "top_opacity" => c.top_opacity = number(c.top_opacity, 0, 100),
-                "stats" => c.stats = flag,
+                "top_bar" => c.top_bar = flag,
                 _ => {}
             }
         }
@@ -74,9 +60,8 @@ impl Config {
 
     fn text(&self) -> String {
         format!(
-            "size={}\nradius={}\nopacity={}\ncolor={:06x}\nblur={}\nfloating={}\nwide={}\ntop_opacity={}\nstats={}\n",
-            self.size, self.radius, self.opacity, self.color, self.blur as u8, self.floating as u8, self.wide as u8,
-            self.top_opacity, self.stats as u8
+            "size={}\nopacity={}\ncolor={:06x}\nblur={}\ntop_bar={}\n",
+            self.size, self.opacity, self.color, self.blur as u8, self.top_bar as u8
         )
     }
 
@@ -100,9 +85,9 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_damage() {
-        let c = Config { size: 64, color: 0x3d2350, wide: true, stats: false, ..Config::default() };
+        let c = Config { size: 64, color: 0x3d2350, top_bar: false, ..Config::default() };
         assert_eq!(Config::parse(&c.text()), c);
-        let damaged = Config::parse("size=9999\nradius=x\ncolor=zz\n???\nopacity=-4");
+        let damaged = Config::parse("size=9999\nwide=x\ncolor=zz\n???\nopacity=-4");
         assert_eq!(damaged, Config { size: 88, ..Config::default() });
     }
 }

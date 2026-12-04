@@ -1,0 +1,21 @@
+(
+    config: {
+        [
+            (
+                connector: "Virtual-1",
+                make: "Red Hat, Inc.",
+                model: "QEMU Monitor",
+            ),
+        ]: [
+            (
+                mode: ((2560, 1600), None),
+                vrr: r#false,
+                scale: 2.0,
+                transform: Normal,
+                position: (0, 0),
+                enabled: r#true,
+                xwayland_primary: true,
+            ),
+        ],
+    },
+)

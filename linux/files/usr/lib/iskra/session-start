@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs once cosmic-comp ($ISKRA_COMP) is up: the agent API (which also serves the panel), the
+# window history (iskra-history), the wallpaper, the desktop's icons (~/Desktop, with New file
+# and New folder on its right click), notifications (cosmic-notifications), the panel. Each is started again if it
+# crashes, while the compositor runs. As on Redox, the session ends when the panel stops by
+# itself (Log out); iskra-session then stops cosmic-comp. A crash of cosmic-comp ends the
+# session, and greetd shows its login.
+export ISKRA_COMP_SOCKET="$XDG_RUNTIME_DIR/iskra-comp.sock"
+up() { kill -0 "$ISKRA_COMP" 2>/dev/null; }
+keep() { while up; do "$@"; rc=$?; up && echo "session-start: $1 stopped ($rc), starting it again"; sleep 1; done; }
+keep iskra-agent daemon &
+keep iskra-history daemon &
+keep cosmic-bg &
+mkdir -p "$HOME/Desktop"
+keep cosmic-files-applet &
+keep cosmic-notifications &
+# Alt+Tab's switcher (system_actions' WindowSwitcher asks this one).
+keep cosmic-launcher &
+sleep 0.5
+while up; do
+    iskra-desktop && break
+    echo "session-start: iskra-desktop crashed ($?), starting it again"
+    sleep 1
+done

@@ -4,8 +4,13 @@
 //! tint. Windows are listed and controlled through iskra-comp's control socket (its control.rs).
 
 mod ai;
+#[cfg(target_os = "linux")]
+mod blur;
 mod config;
 mod icons;
+mod procs;
+mod quick;
+mod runner;
 
 use config::Config;
 
@@ -26,12 +31,8 @@ use iced::widget::{
 use iced::window::Id;
 use iced::{alignment, border, keyboard, Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
 
-/// The panel's padding, and its buttons after the apps: AI, trash and "show desktop".
-const PAD: u32 = 6;
-const SIDE_BUTTONS: u32 = 3;
-/// What a divider needs, with the row's spacing.
-const DIVIDER: u32 = 13;
-const TRASH: &str = "cosmic-files --trash";
+/// Every window and desktop at a glance.
+const TASK_VIEW: &str = "cosmic-workspaces";
 /// The card and the menu of an app in the panel.
 const CARD_W: u32 = 300;
 const MENU_W: u32 = 230;
@@ -41,12 +42,33 @@ const CARD_ROWS: usize = 8;
 const PINNED: [Kind; 5] = [Kind::Files, Kind::Web, Kind::Terminal, Kind::Editor, Kind::Settings];
 /// How long an app may take to open its window before the dock stops waiting for it.
 const STARTING: Duration = Duration::from_secs(45);
-const TOP_H: u32 = 40;
-const TOP_RADIUS: u32 = 12;
-const GAP: i32 = 8;
+/// The taskbar's start button and search box, before the apps.
+const START_W: u32 = 48;
+const SEARCH_W: u32 = 300;
+/// The corners of popups and cards.
+const POPUP_R: u32 = 8;
+/// The top bar, as macOS has it: the active app, CPU and memory, and the busiest processes.
+const TOP_H: u32 = 28;
+/// The processes list under the top bar's numbers.
+const PROCS: usize = 8;
 const ACCENT: Color = Color::from_rgb(0.561, 0.549, 1.0); // #8f8cff, from the wallpaper's dusk
+#[cfg(target_os = "redox")]
 const VOLUME: &str = "/scheme/audio/volume";
-const COLUMNS: usize = 5;
+/// A pinned tile in the start menu.
+const TILE: f32 = 100.0;
+const SETTINGS: &str = "cosmic-settings";
+const USER_SETTINGS: &str = "cosmic-settings users";
+/// Linux's `shutdown` waits a minute; Redox's acts at once.
+#[cfg(target_os = "redox")]
+const POWEROFF: &str = "shutdown";
+#[cfg(target_os = "redox")]
+const REBOOT: &str = "shutdown -r";
+#[cfg(not(target_os = "redox"))]
+const POWEROFF: &str = "systemctl poweroff";
+#[cfg(not(target_os = "redox"))]
+const REBOOT: &str = "systemctl reboot";
+#[cfg(not(target_os = "redox"))]
+const SCREENSHOT: &str = "iskra-agent screenshot save_to=~/Pictures/";
 
 use icons::Kind;
 
@@ -74,6 +96,8 @@ impl Window {
 struct AppEntry {
     name: String,
     exec: String,
+    /// The .desktop file's Keywords (";"-separated), for the search.
+    keywords: String,
     icon: svg::Handle,
     kind: Kind,
 }
@@ -87,36 +111,18 @@ struct Tile {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Popup {
     Launcher,
+    /// The search bar (the taskbar's search box), as KDE's KRunner.
+    Runner,
     Calendar,
     Settings,
     Power,
+    /// The top bar's list of what uses the CPU and memory.
+    Processes,
     Ai,
     /// The panel's own settings.
     Panel,
     /// The right-click menu of a tile.
     Menu(usize),
-}
-
-/// The launcher's sections.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Section {
-    Favorites,
-    All,
-    Internet,
-    Utilities,
-    System,
-}
-
-impl Section {
-    fn has(self, kind: Kind) -> bool {
-        match self {
-            Section::Favorites => PINNED.contains(&kind),
-            Section::All => true,
-            Section::Internet => kind == Kind::Web,
-            Section::Utilities => matches!(kind, Kind::Files | Kind::Editor | Kind::Other),
-            Section::System => matches!(kind, Kind::Terminal | Kind::Settings),
-        }
-    }
 }
 
 /// The AI panel: the chat, what is being written, and the key.
@@ -128,6 +134,8 @@ struct Chat {
     field: text_input::Id,
     list: iced::id::Id,
     turns: Vec<ai::Turn>,
+    /// What the API gets: the turns with their thinking and tool calls.
+    history: ai::History,
     note: Option<String>,
     busy: bool,
     /// Counts the questions; answers to older ones are ignored.
@@ -137,11 +145,12 @@ struct Chat {
 struct App {
     config: Config,
     chat: Chat,
+    /// iskra-voice is listening (Super+H): a sign in the bar, which stops it when clicked.
+    listening: bool,
     /// As in the compositor's list; more means Settings wants the panel's settings open.
     panel_settings: Option<u32>,
     /// The screen's size, from the compositor.
     screen: (u32, u32),
-    section: Section,
     /// The tile under the pointer, and the tile whose card is open. Each change of the first
     /// starts a delay; only the delay started last (`hover_gen`) opens or closes the card.
     hover: Option<usize>,
@@ -149,8 +158,9 @@ struct App {
     hover_gen: u64,
     /// The tile that was clicked: no card until the pointer has left it.
     clicked: Option<usize>,
-    /// CPU use in % and memory use in tenths of a GiB.
-    stats: Option<(u64, u64)>,
+    /// CPU and memory use, the busiest processes, and the last minute of CPU use (oldest first).
+    stats: Option<Stats>,
+    cpu_history: Vec<u8>,
     /// What "show desktop" minimised.
     hidden: Vec<u64>,
     panel: Id,
@@ -158,16 +168,25 @@ struct App {
     popup: Option<(Popup, Id)>,
     search: text_input::Id,
     query: String,
+    /// What the query finds (runner.rs), the highlighted row, and the file names it searches.
+    hits: Vec<runner::Hit>,
+    pick: usize,
+    files: Vec<String>,
     time: String,
     date: String,
     volume: Option<u8>,
+    /// The action centre's toggles (None: no such device), the backlight, and night light's tint.
+    wifi: Option<bool>,
+    bluetooth: Option<bool>,
+    dnd: bool,
+    brightness: Option<(String, u8)>,
+    night: Option<Id>,
     /// What iskra-vmmd says about the driver VM; None without iskra-vmmd.
     drivers: Option<String>,
     apps: Vec<AppEntry>,
     windows: Vec<Window>,
     /// Commands started from here whose window has not opened yet.
     starting: Vec<(String, Instant)>,
-    dock_w: u32,
     dock_h: u32,
     control: Control,
     super_taps: Option<u32>,
@@ -188,22 +207,27 @@ struct Icons {
     add: svg::Handle,
     window: svg::Handle,
     desktop: svg::Handle,
-    star: svg::Handle,
-    grid: svg::Handle,
     globe: svg::Handle,
     tools: svg::Handle,
     sliders: svg::Handle,
     user: svg::Handle,
-    cpu: svg::Handle,
-    memory: svg::Handle,
-    trash: svg::Handle,
     sparkles: svg::Handle,
     send: svg::Handle,
+    search: svg::Handle,
+    bell: svg::Handle,
+    layers: svg::Handle,
+    wifi: svg::Handle,
+    bluetooth: svg::Handle,
+    moon: svg::Handle,
+    bell_off: svg::Handle,
+    sun: svg::Handle,
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    /// From the launcher's search: the AI panel opens with this question.
+    AskAi(String),
     Tile(usize),
     Changed(Option<u32>, (u32, u32), u32, Vec<Window>),
     /// A new setting: shown at once; `Saved` when the pointer lets go of it.
@@ -227,8 +251,9 @@ enum Message {
     Activate(Vec<u64>),
     Minimize(Vec<u64>),
     ShowDesktop,
-    Stats(u64, u64),
-    Section(Section),
+    Stats(Stats),
+    /// End these processes (SIGTERM).
+    End(Vec<u32>),
     Toggle(Popup),
     Focused(Id),
     Unfocused(Id),
@@ -236,10 +261,27 @@ enum Message {
     Query(String),
     Launch(String),
     LaunchFirst,
+    /// Move the highlight in the search results (arrow keys).
+    Pick(i32),
+    Run(runner::Run),
     CloseWindows(Vec<u64>),
     Volume(u8),
+    Wifi(bool),
+    Bluetooth(bool),
+    Dnd(bool),
+    Night(bool),
+    Brightness(u8),
     Drivers(Option<String>),
     LogOut,
+    /// A surface got its size: blur what is behind its glass (Linux).
+    Sized(Id, iced::Size),
+}
+
+/// Destroys a layer surface, and before it what blurs behind it.
+fn destroy(id: Id) -> Task<Message> {
+    #[cfg(target_os = "linux")]
+    blur::forget(id);
+    destroy_layer_surface(id)
 }
 
 fn white(a: f32) -> Color {
@@ -315,6 +357,15 @@ fn task(open: bool, active: bool) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
+/// A taskbar button: square, lit when its popup is open.
+fn square(lit: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let a = if lit { 0.14 } else { 0.0 } + if hover { 0.08 } else { 0.0 };
+        button::Style { background: Some(Background::Color(white(a))), text_color: white(0.95), ..Default::default() }
+    }
+}
+
 /// Tells when the pointer is over `content`, which belongs to tile `n`. iced's mouse_area only
 /// looks at moves: it misses the pointer leaving the surface (see `Message::Left`), and then does
 /// not say that it is back either, so every move counts as entering.
@@ -323,6 +374,13 @@ fn hovered<'a>(content: container::Container<'a, Message>, n: usize) -> iced::wi
 }
 
 /// At most `n` characters of `s`.
+/// Whether iskra-voice is recording: its pid file names a live iskra-voice.
+fn listening() -> bool {
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return false };
+    let Ok(pid) = std::fs::read_to_string(std::path::Path::new(&dir).join("iskra-voice.pid")) else { return false };
+    std::fs::read(format!("/proc/{}/cmdline", pid.trim())).is_ok_and(|c| String::from_utf8_lossy(&c).contains("iskra-voice"))
+}
+
 fn short(s: &str, n: usize) -> String {
     match s.chars().count() > n {
         true => s.chars().take(n - 1).chain(['…']).collect(),
@@ -355,13 +413,16 @@ fn icon<'a>(handle: &svg::Handle, size: f32) -> Element<'a, Message> {
 /// Launchable apps: orbutils' /usr/share/ui/apps and .desktop files (as in the Orbital shell).
 fn apps() -> Vec<AppEntry> {
     let mut out: Vec<AppEntry> = Vec::new();
-    for dir in ["/usr/share/ui/apps", "/usr/share/applications"] {
+    // The user's own first (Iskra Run puts Windows apps there).
+    let local = std::env::var("HOME").map(|h| format!("{h}/.local/share/applications")).unwrap_or_default();
+    for dir in [local.as_str(), "/usr/share/ui/apps", "/usr/share/applications"] {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(s) = std::fs::read_to_string(entry.path()) else { continue };
-            let (mut name, mut exec, mut hidden) = (None, None, false);
+            let (mut name, mut exec, mut hidden, mut keywords) = (None, None, false, String::new());
             for line in s.lines() {
                 match line.split_once('=') {
                     Some(("name" | "Name", v)) if name.is_none() => name = Some(v.to_string()),
+                    Some(("Keywords", v)) => keywords = v.to_string(),
                     Some(("binary", v)) => exec = Some(v.to_string()),
                     Some(("Exec", v)) if exec.is_none() => {
                         let words: Vec<_> = v.split_whitespace().filter(|w| !w.starts_with('%')).collect();
@@ -378,7 +439,7 @@ fn apps() -> Vec<AppEntry> {
                 if !out.iter().any(|a| a.name == name) {
                     let icon = svg::Handle::from_memory(icons::for_app(&name));
                     let kind = icons::kind(&name);
-                    out.push(AppEntry { name, exec, icon, kind });
+                    out.push(AppEntry { name, exec, keywords, icon, kind });
                 }
             }
         }
@@ -450,8 +511,27 @@ fn clock() -> (String, String) {
     )
 }
 
+#[cfg(target_os = "redox")]
 fn volume() -> Option<u8> {
     std::fs::read_to_string(VOLUME).ok()?.trim().parse().ok()
+}
+
+#[cfg(target_os = "redox")]
+fn set_volume(v: u8) {
+    let _ = std::fs::write(VOLUME, v.to_string());
+}
+
+/// On Linux: PipeWire's default output, through wpctl ("Volume: 0.40").
+#[cfg(not(target_os = "redox"))]
+fn volume() -> Option<u8> {
+    let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
+    let v: f32 = String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1)?.parse().ok()?;
+    Some((v * 100.0).round().min(100.0) as u8)
+}
+
+#[cfg(not(target_os = "redox"))]
+fn set_volume(v: u8) {
+    let _ = Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v}%")]).status();
 }
 
 /// Connection to iskra-comp's control socket, made again when it fails.
@@ -577,39 +657,65 @@ fn watch_drivers() -> impl iced::futures::Stream<Item = Message> {
 
 /// (busy, total) CPU time since boot, of all CPUs.
 fn cpu_time() -> Option<(u64, u64)> {
-    let stat = std::fs::read_to_string("/scheme/sys/stat").ok()?;
+    // Same layout on both: "cpu user nice system idle ...".
+    let stat = std::fs::read_to_string(if cfg!(target_os = "redox") { "/scheme/sys/stat" } else { "/proc/stat" }).ok()?;
     let mut n = stat.lines().next()?.strip_prefix("cpu")?.split_whitespace().map_while(|n| n.parse::<u64>().ok());
     let busy = n.next()? + n.next()? + n.next()?; // user, nice, kernel
     Some((busy, busy + n.next()?))
 }
 
-fn memory_used() -> Option<u64> {
-    let stat = libredox::Fd::open("/scheme/memory", libredox::flag::O_PATH, 0).ok()?.statvfs().ok()?;
-    Some((stat.f_blocks as u64 - stat.f_bfree as u64) * stat.f_bsize as u64)
+/// Memory used and in all, in bytes.
+#[cfg(not(target_os = "redox"))]
+fn memory() -> Option<(u64, u64)> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = |key: &str| info.lines().find(|l| l.starts_with(key))?.split_whitespace().nth(1)?.parse::<u64>().ok();
+    let total = kb("MemTotal:")?;
+    Some(((total - kb("MemAvailable:")?) * 1024, total * 1024))
 }
 
-/// Measures CPU and memory use now and then, and wakes the shell only when the numbers it shows
-/// change.
+#[cfg(target_os = "redox")]
+fn memory() -> Option<(u64, u64)> {
+    let stat = libredox::Fd::open("/scheme/memory", libredox::flag::O_PATH, 0).ok()?.statvfs().ok()?;
+    let (blocks, size) = (stat.f_blocks as u64, stat.f_bsize as u64);
+    Some(((blocks - stat.f_bfree as u64) * size, blocks * size))
+}
+
+/// What the top bar shows: CPU use (%), memory used and in all (tenths of a GiB), and the
+/// busiest processes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stats {
+    cpu: u8,
+    used: u64,
+    total: u64,
+    top: Vec<procs::Proc>,
+}
+
+/// Measures CPU, memory and processes every 2 s, and wakes the shell only when what it shows
+/// changes.
 fn watch_stats() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(1, |mut out| async move {
         std::thread::spawn(move || {
-            let (mut last, mut shown) = (cpu_time(), None);
+            let (mut last, mut before, mut shown) = (cpu_time(), procs::sample(), None);
             loop {
-                std::thread::sleep(Duration::from_secs(5));
-                let now = cpu_time();
-                if let (Some((b0, t0)), Some((b1, t1)), Some(memory)) = (last, now, memory_used()) {
-                    let total = t1.saturating_sub(t0).max(1);
-                    let cpu = (b1.saturating_sub(b0) * 100 / total).min(100);
-                    let next = (cpu, memory * 10 / (1 << 30));
-                    if shown != Some(next) {
-                        match out.try_send(Message::Stats(next.0, next.1)) {
+                std::thread::sleep(Duration::from_secs(2));
+                let (now, sample) = (cpu_time(), procs::sample());
+                if let (Some((b0, t0)), Some((b1, t1)), Some((used, total))) = (last, now, memory()) {
+                    let ticks = t1.saturating_sub(t0).max(1);
+                    let next = Stats {
+                        cpu: (b1.saturating_sub(b0) * 100 / ticks).min(100) as u8,
+                        used: used * 10 / (1 << 30),
+                        total: total * 10 / (1 << 30),
+                        top: procs::top(&before, &sample, ticks, PROCS),
+                    };
+                    if shown.as_ref() != Some(&next) {
+                        match out.try_send(Message::Stats(next.clone())) {
                             Ok(()) => shown = Some(next),
                             Err(err) if err.is_disconnected() => return,
                             Err(_) => {} // full: sent again next time
                         }
                     }
                 }
-                last = now;
+                (last, before) = (now, sample);
             }
         });
         std::future::pending::<()>().await;
@@ -631,6 +737,7 @@ impl App {
         let key = ai::key();
         let mut app = App {
             config: Config::load(),
+            listening: false,
             chat: Chat {
                 new_key: key.is_none().then(String::new),
                 key,
@@ -638,32 +745,40 @@ impl App {
                 field: text_input::Id::unique(),
                 list: iced::id::Id::unique(),
                 turns: Vec::new(),
+                history: Default::default(),
                 note: None,
                 busy: false,
                 question: 0,
             },
             panel_settings: None,
             screen: (1280, 800),
-            section: Section::All,
             hover: None,
             card: None,
             hover_gen: 0,
             clicked: None,
             stats: None,
+            cpu_history: Vec::new(),
             hidden: Vec::new(),
             panel,
             top,
             popup: None,
             search: text_input::Id::unique(),
             query: String::new(),
+            hits: Vec::new(),
+            pick: 0,
+            files: Vec::new(),
             time,
             date,
             volume: volume(),
+            wifi: None,
+            bluetooth: None,
+            dnd: false,
+            brightness: None,
+            night: None,
             drivers: None,
             apps: apps(),
             windows: Vec::new(),
             starting: Vec::new(),
-            dock_w: 0,
             dock_h: 0,
             control: Control::default(),
             super_taps: None,
@@ -680,20 +795,23 @@ impl App {
                 add: load(icons::add()),
                 window: load(icons::window()),
                 desktop: load(icons::desktop()),
-                star: load(icons::star()),
-                grid: load(icons::grid()),
                 globe: load(icons::globe()),
                 tools: load(icons::tools()),
                 sliders: load(icons::sliders()),
                 user: load(icons::user()),
-                cpu: load(icons::cpu()),
-                memory: load(icons::memory()),
-                trash: load(icons::trash()),
                 sparkles: load(icons::sparkles()),
                 send: load(icons::send()),
+                search: load(icons::search()),
+                bell: load(icons::bell()),
+                layers: load(icons::layers()),
+                wifi: load(icons::wifi()),
+                bluetooth: load(icons::bluetooth()),
+                moon: load(icons::moon()),
+                bell_off: load(icons::bell_off()),
+                sun: load(icons::sun()),
             },
         };
-        (app.dock_w, app.dock_h) = (app.dock_width(), app.config.size);
+        app.dock_h = app.config.size;
         // The compositor starts with the default wallpaper; it does not know who logged in.
         let home = std::env::var("HOME").unwrap_or_default();
         for file in ["background.png", "background.jpg"].map(|f| format!("{home}/{f}")) {
@@ -706,52 +824,47 @@ impl App {
         (app, open)
     }
 
-    /// Makes the dock's and the top bar's surfaces, as configured.
+    /// The top bar's height, 0 without it.
+    fn top_h(&self) -> u32 {
+        if self.config.top_bar { TOP_H } else { 0 }
+    }
+
+    /// Makes the taskbar (the screen's bottom edge, flat), and the top bar if wanted.
     fn make_panels(&self) -> Task<Message> {
         let c = &self.config;
-        let gap = if c.floating { GAP } else { 0 };
-        let radius = if c.floating { c.radius } else { 0 };
-        let dock = get_layer_surface(SctkLayerSurfaceSettings {
-            id: self.panel,
-            layer: Layer::Top,
-            namespace: c.namespace("iskra-panel", radius),
-            // Only the bottom edge: centred, as wide as its icons.
-            anchor: if c.wide { Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT } else { Anchor::BOTTOM },
-            margin: IcedMargin { top: 0, right: gap, bottom: gap, left: gap },
-            size: Some(((!c.wide).then_some(self.dock_w), Some(c.size))),
-            exclusive_zone: c.size as i32,
-            ..Default::default()
-        });
         let top = get_layer_surface(SctkLayerSurfaceSettings {
             id: self.top,
             layer: Layer::Top,
-            namespace: c.namespace("iskra-topbar", if c.floating { TOP_RADIUS } else { 0 }),
+            namespace: c.namespace("iskra-topbar", 0),
             anchor: Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-            margin: IcedMargin { top: gap, right: gap, bottom: 0, left: gap },
             size: Some((None, Some(TOP_H))),
             exclusive_zone: TOP_H as i32,
             ..Default::default()
         });
-        Task::batch([top, dock])
+        let bar = get_layer_surface(SctkLayerSurfaceSettings {
+            id: self.panel,
+            layer: Layer::Top,
+            namespace: c.namespace("iskra-panel", 0),
+            anchor: Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            size: Some((None, Some(c.size))),
+            exclusive_zone: c.size as i32,
+            ..Default::default()
+        });
+        if c.top_bar { Task::batch([top, bar]) } else { bar }
     }
 
-    /// Replaces both surfaces: their place, the space they reserve and their blur are fixed when
-    /// they are made.
+    /// Replaces the bars: the space they reserve and their blur are fixed when they are made.
     fn remake_panels(&mut self) -> Task<Message> {
         let old = [self.panel, self.top];
         (self.panel, self.top) = (Id::unique(), Id::unique());
-        self.dock_w = self.dock_width();
-        // The new ones first, so that the screen is never without them.
-        self.make_panels().chain(Task::batch(old.map(destroy_layer_surface)))
+        self.dock_h = self.config.size;
+        // The new ones first, so that the screen is never without them. (Destroying a top bar
+        // that was never made does nothing.)
+        self.make_panels().chain(Task::batch(old.map(destroy)))
     }
 
     fn tile_w(&self) -> u32 {
-        self.config.size - 2
-    }
-
-    /// The buttons after the apps.
-    fn side_w(&self) -> u32 {
-        self.config.size * 4 / 5
+        self.config.size
     }
 
     /// The compositor's state changed (sent by `watch`).
@@ -769,7 +882,7 @@ impl App {
         // Cards and menus show their tile by its number, which may mean another app now.
         let same = self.windows.iter().map(|w| w.id).eq(windows.iter().map(|w| w.id));
         self.windows = windows;
-        let mut resize = self.resize_dock();
+        let mut resize = Task::none();
         if !same {
             resize = Task::batch([resize, self.close_card()]);
             if matches!(self.popup, Some((Popup::Menu(_), _))) {
@@ -805,17 +918,10 @@ impl App {
         }
     }
 
-    fn dock_width(&self) -> u32 {
-        // Launcher and divider, apps, divider, and the other buttons with the space between them.
-        let after = DIVIDER + SIDE_BUTTONS * self.side_w() + (SIDE_BUTTONS - 1) * 6;
-        2 * PAD + self.tile_w() + DIVIDER + self.tiles().len() as u32 * self.tile_w() + after
-    }
-
     /// Where something `w` wide starts, centred above tile `n` but on the screen.
     fn above_tile(&self, n: usize, w: u32) -> i32 {
-        let left = (self.screen.0 as i32 - self.dock_w as i32) / 2 + (PAD + DIVIDER + (n as u32 + 1) * self.tile_w()) as i32;
-        let middle = left + self.tile_w() as i32 / 2;
-        (middle - w as i32 / 2).min(self.screen.0 as i32 - w as i32 - GAP).max(GAP)
+        let middle = (START_W + SEARCH_W + START_W + n as u32 * self.tile_w() + self.tile_w() / 2) as i32;
+        (middle - w as i32 / 2).min(self.screen.0 as i32 - w as i32).max(0)
     }
 
     fn request_each(&mut self, what: &str, ids: &[u64]) {
@@ -838,7 +944,7 @@ impl App {
     }
 
     fn close_card(&mut self) -> Task<Message> {
-        self.card.take().map_or_else(Task::none, |(_, id)| destroy_layer_surface(id))
+        self.card.take().map_or_else(Task::none, |(_, id)| destroy(id))
     }
 
     /// Opens, moves or closes the card, to match the tile under the pointer.
@@ -861,7 +967,7 @@ impl App {
             namespace: "iskra-card".into(),
             keyboard_interactivity: KeyboardInteractivity::None,
             anchor: Anchor::BOTTOM | Anchor::LEFT,
-            margin: IcedMargin { top: 0, right: 0, bottom: GAP, left: self.above_tile(n, CARD_W) },
+            margin: IcedMargin { top: 0, right: 0, bottom: 0, left: self.above_tile(n, CARD_W) },
             size: Some((Some(CARD_W), Some(66 + rows * ROW_H))),
             ..Default::default()
         }))
@@ -878,12 +984,11 @@ impl App {
     }
 
     fn resize_dock(&mut self) -> Task<Message> {
-        let size = (self.dock_width(), self.config.size);
-        if size == (self.dock_w, self.dock_h) {
+        if self.config.size == self.dock_h {
             return Task::none();
         }
-        (self.dock_w, self.dock_h) = size;
-        set_size(self.panel, (!self.config.wide).then_some(size.0), Some(size.1))
+        self.dock_h = self.config.size;
+        set_size(self.panel, None, Some(self.dock_h))
     }
 
     /// An icon in the dock was clicked: start the app, or show or hide its windows.
@@ -916,7 +1021,23 @@ impl App {
 
     fn close_popup(&mut self) -> Task<Message> {
         self.query.clear();
-        self.popup.take().map_or_else(Task::none, |(_, id)| destroy_layer_surface(id))
+        self.hits.clear();
+        self.popup.take().map_or_else(Task::none, |(_, id)| destroy(id))
+    }
+
+    /// The corners of the glass on the surface `id`, if it is ours and blurred.
+    fn glass_radius(&self, id: Id) -> Option<u32> {
+        let c = &self.config;
+        if !c.blur {
+            return None;
+        }
+        if id == self.panel || id == self.top {
+            Some(0)
+        } else if self.card.is_some_and(|(_, card)| card == id) || self.popup.is_some_and(|(_, popup)| popup == id) {
+            Some(if self.popup.is_some_and(|(p, popup)| p == Popup::Settings && popup == id) { 0 } else { POPUP_R })
+        } else {
+            None
+        }
     }
 
     fn toggle(&mut self, popup: Popup) -> Task<Message> {
@@ -929,27 +1050,40 @@ impl App {
         }
         let id = Id::unique();
         self.popup = Some((popup, id));
-        let mut left = GAP;
+        let mut left = 0;
         let (namespace, side, size) = match popup {
             Popup::Launcher => {
                 self.apps = apps();
-                self.section = Section::All;
-                // Only the bottom edge: centred, above the panel.
-                ("iskra-launcher", Anchor::BOTTOM, (820, 560))
+                // Above the start button.
+                self.files = search_files();
+                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (650, self.screen.1.saturating_sub(self.config.size + self.top_h()).clamp(400, 640)))
             }
-            // Only the top edge: centred, under the clock.
-            Popup::Calendar => ("iskra-calendar", Anchor::TOP, (320, 330)),
+            // Above the search box; it grows upwards with the results.
+            Popup::Runner => {
+                self.apps = apps();
+                self.files = search_files();
+                left = START_W as i32;
+                ("iskra-runner", Anchor::BOTTOM | Anchor::LEFT, (RUNNER_W, runner_height(&[])))
+            }
+            // The tray's popups: the bottom right corner, above the clock.
+            Popup::Calendar => ("iskra-calendar", Anchor::BOTTOM | Anchor::RIGHT, (320, 330)),
+            // The action centre: the right edge, from top to taskbar (no height: it stretches).
             Popup::Settings => {
                 self.volume = volume();
-                ("iskra-settings", Anchor::TOP | Anchor::RIGHT, (400, 250))
+                (self.wifi, self.bluetooth, self.dnd, self.brightness) =
+                    (quick::wifi(), quick::bluetooth(), quick::dnd(), quick::brightness());
+                ("iskra-action-centre", Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT, (360, 0))
             }
-            // The right side, between the bars.
+            // The right side, the screen's height.
             Popup::Ai => {
-                let height = self.screen.1.saturating_sub(TOP_H + self.config.size + 5 * GAP as u32).clamp(320, 860);
-                ("iskra-ai", Anchor::TOP | Anchor::RIGHT, (440, height))
+                let height = self.screen.1.saturating_sub(self.config.size + self.top_h()).clamp(320, 860);
+                ("iskra-ai", Anchor::BOTTOM | Anchor::RIGHT, (440, height))
             }
-            Popup::Panel => ("iskra-panel-settings", Anchor::BOTTOM, (460, 452)),
-            Popup::Power => ("iskra-power", Anchor::TOP | Anchor::RIGHT, (190, 16 + 3 * ROW_H)),
+            Popup::Panel => ("iskra-panel-settings", Anchor::BOTTOM | Anchor::RIGHT, (460, 330)),
+            // Under the top bar's numbers.
+            Popup::Processes => ("iskra-processes", Anchor::TOP | Anchor::RIGHT, (400, 110 + PROCS as u32 * (ROW_H + 4))),
+            // The start button's other menu (its right click).
+            Popup::Power => ("iskra-power", Anchor::BOTTOM | Anchor::LEFT, (190, 16 + 3 * ROW_H)),
             Popup::Menu(n) => {
                 left = self.above_tile(n, MENU_W);
                 let rows = self.menu_items(n).len() as u32;
@@ -962,8 +1096,8 @@ impl App {
             namespace: namespace.into(),
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
             anchor: side,
-            margin: IcedMargin { top: GAP, right: GAP, bottom: GAP, left },
-            size: Some((Some(size.0), Some(size.1))),
+            margin: IcedMargin { top: 0, right: 0, bottom: 0, left },
+            size: Some((Some(size.0), (size.1 > 0).then_some(size.1))),
             ..Default::default()
         }))
     }
@@ -984,6 +1118,7 @@ impl App {
         match message {
             Message::Tick => {
                 (self.time, self.date) = clock();
+                self.listening = listening();
                 self.starting.retain(|(_, since)| since.elapsed() < STARTING);
             }
             Message::Tile(n) => return self.tile_clicked(n),
@@ -1041,6 +1176,8 @@ impl App {
             Message::NewChat => {
                 self.chat.question += 1;
                 self.chat.turns.clear();
+                // A new one: an answer still coming writes to the old one.
+                self.chat.history = Default::default();
                 (self.chat.note, self.chat.busy) = (None, false);
                 return text_input::focus(self.chat.field.clone());
             }
@@ -1086,14 +1223,22 @@ impl App {
                     self.hidden = shown;
                 }
             }
-            Message::Stats(cpu, memory) => self.stats = Some((cpu, memory)),
-            Message::Section(section) => {
-                self.section = section;
-                self.query.clear();
+            Message::Stats(stats) => {
+                // 30 samples of 2 s.
+                self.cpu_history.push(stats.cpu);
+                if self.cpu_history.len() > 30 {
+                    self.cpu_history.remove(0);
+                }
+                self.stats = Some(stats);
+            }
+            Message::End(pids) => {
+                for pid in pids {
+                    let _ = Command::new("kill").arg(pid.to_string()).status();
+                }
             }
             Message::Toggle(popup) => return self.toggle(popup),
             // Only now can the new surface's search field take the focus.
-            Message::Focused(id) if self.popup == Some((Popup::Launcher, id)) => {
+            Message::Focused(id) if matches!(self.popup, Some((Popup::Launcher | Popup::Runner, p)) if p == id) => {
                 return text_input::focus(self.search.clone());
             }
             Message::Focused(id) if self.popup == Some((Popup::Ai, id)) => {
@@ -1104,13 +1249,43 @@ impl App {
             Message::Unfocused(id) if self.popup.is_some_and(|(_, p)| p == id) => return self.close_popup(),
             Message::Focused(_) | Message::Unfocused(_) => {}
             Message::ClosePopup => return self.close_popup(),
-            Message::Query(q) => self.query = q,
-            Message::Launch(exec) => return self.launch(&exec),
-            Message::LaunchFirst => {
-                let first = self.found().next().map(|a| a.exec.clone());
-                if let Some(exec) = first {
-                    return self.launch(&exec);
+            #[cfg(target_os = "linux")]
+            Message::Sized(id, size) => {
+                if let Some(r) = self.glass_radius(id) {
+                    let (w, h) = (size.width.round() as i32, size.height.round() as i32);
+                    return iced::window::run_with_handle(id, move |handle| blur::set(id, handle, w, h, r as i32))
+                        .discard();
                 }
+            }
+            #[cfg(not(target_os = "linux"))]
+            Message::Sized(..) => {}
+            Message::Query(q) => {
+                self.query = q;
+                self.hits = self.search();
+                self.pick = runner::best(&self.hits);
+                if let Some((Popup::Runner, id)) = self.popup {
+                    // The compositor takes the keyboard from a layer surface it reconfigures: give it back.
+                    let size = set_size(id, Some(RUNNER_W), Some(runner_height(&self.hits)));
+                    return Task::batch([size, text_input::focus(self.search.clone())]);
+                }
+            }
+            Message::Launch(exec) => return self.launch(&exec),
+            // Enter runs the highlighted result.
+            Message::LaunchFirst => {
+                if let Some(hit) = self.hits.get(self.pick) {
+                    return self.update(Message::Run(hit.run.clone()));
+                }
+            }
+            Message::Pick(step) if !self.hits.is_empty() => {
+                self.pick = (self.pick as i32 + step).rem_euclid(self.hits.len() as i32) as usize;
+            }
+            Message::Pick(_) => {}
+            Message::Run(run) => return self.run(run),
+            Message::AskAi(question) => {
+                self.query.clear();
+                self.chat.input = question;
+                let open = self.toggle(Popup::Ai);
+                return Task::batch([open, self.ask()]);
             }
             Message::CloseWindows(ids) => {
                 self.request_each("close", &ids);
@@ -1123,104 +1298,280 @@ impl App {
             Message::LogOut => return iced::exit(),
             Message::Volume(v) => {
                 self.volume = Some(v);
-                let _ = std::fs::write(VOLUME, v.to_string());
+                set_volume(v);
+            }
+            Message::Wifi(on) => {
+                quick::set_wifi(on);
+                self.wifi = quick::wifi();
+            }
+            Message::Bluetooth(on) => {
+                quick::set_bluetooth(on);
+                self.bluetooth = quick::bluetooth();
+            }
+            Message::Dnd(on) => {
+                quick::set_dnd(on);
+                self.dnd = on;
+            }
+            Message::Night(on) => return self.set_night(on),
+            Message::Brightness(b) => {
+                if let Some((name, value)) = &mut self.brightness {
+                    *value = b;
+                    quick::set_brightness(name, b);
+                }
             }
         }
         Task::none()
     }
 
-    fn found(&self) -> impl Iterator<Item = &AppEntry> {
-        let q = self.query.to_lowercase();
-        // A search looks in every section.
-        self.apps.iter().filter(move |a| match q.is_empty() {
-            true => self.section.has(a.kind),
-            false => a.name.to_lowercase().contains(&q),
-        })
+    /// The query's results (runner.rs): apps, windows, the calculator, actions, settings, files,
+    /// the web and the AI.
+    fn search(&self) -> Vec<runner::Hit> {
+        let apps: Vec<runner::App> =
+            self.apps.iter().map(|a| runner::App { name: &a.name, exec: &a.exec, keywords: &a.keywords }).collect();
+        let names: Vec<String> =
+            self.windows.iter().map(|w| self.app_of(w).map_or(w.app.clone(), |i| self.apps[i].name.clone())).collect();
+        let windows: Vec<runner::Window> = self
+            .windows
+            .iter()
+            .zip(&names)
+            .map(|(w, name)| runner::Window { id: w.id, app: name, title: &w.title })
+            .collect();
+        #[allow(unused_mut)]
+        let mut hits = runner::search(&self.query, &apps, &windows, &self.files, cfg!(not(target_os = "redox")));
+        // Redox: no xdg-open, clipboard tool or screenshot tool (yet).
+        #[cfg(target_os = "redox")]
+        hits.retain(|h| !matches!(h.run, runner::Run::Open(_) | runner::Run::Copy(_) | runner::Run::Session("screenshot")));
+        hits
+    }
+
+    fn run(&mut self, run: runner::Run) -> Task<Message> {
+        use runner::Run;
+        match run {
+            Run::Launch(exec) => self.launch(&exec),
+            Run::Activate(id) => {
+                self.control.request(&format!("activate {id}"));
+                self.close_popup()
+            }
+            // "!": through sh -c (start_apps).
+            Run::Open(target) => self.launch(&format!("!xdg-open {}", quote(&target))),
+            Run::Shell(cmd) => self.launch(&format!("!{cmd}")),
+            Run::Copy(text) => self.launch(&format!("!iskra-agent clipboard_set text={}", quote(&text))),
+            Run::Session("logout") => self.update(Message::LogOut),
+            Run::Session("reboot") => self.launch(REBOOT),
+            Run::Session("poweroff") => self.launch(POWEROFF),
+            #[cfg(not(target_os = "redox"))]
+            Run::Session("screenshot") => {
+                // After the launcher has gone from the screen.
+                let close = self.close_popup();
+                let _ = writeln!(self.launcher_in, "!sleep 0.3; {SCREENSHOT}");
+                close
+            }
+            Run::Session(_) => Task::none(),
+            Run::Ask(question) => self.update(Message::AskAi(question)),
+        }
     }
 
     fn view(&self, id: Id) -> Element<'_, Message> {
         match self.popup {
             Some((Popup::Launcher, p)) if p == id => self.launcher(),
+            Some((Popup::Runner, p)) if p == id => self.runner(),
             Some((Popup::Settings, p)) if p == id => self.settings(),
             Some((Popup::Calendar, p)) if p == id => self.calendar(),
             Some((Popup::Power, p)) if p == id => self.power_menu(),
+            Some((Popup::Processes, p)) if p == id => self.processes(),
             Some((Popup::Ai, p)) if p == id => self.ai(),
             Some((Popup::Panel, p)) if p == id => self.panel_options(),
             Some((Popup::Menu(n), p)) if p == id => self.menu(n),
             _ if self.card.is_some_and(|(_, c)| c == id) => self.card(),
             _ if id == self.panel => self.panel(),
             _ if id == self.top => self.top_bar(),
+            _ if self.night == Some(id) => container(horizontal_space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_: &Theme| container::Style { background: Some(Background::Color(Color::from_rgba(1.0, 0.55, 0.1, 0.16))), ..Default::default() })
+                .into(),
             _ => horizontal_space().into(),
         }
     }
 
-    fn panel(&self) -> Element<'_, Message> {
-        let open = self.popup.is_some_and(|(p, _)| p == Popup::Launcher);
-        let (size, tile_w, side_w) = (self.config.size as f32, self.tile_w() as f32, self.side_w() as f32);
-        let start = button(container(icon(&self.icons.spark, size * 0.56)).center(side_w))
+    /// The top bar, as macOS has it: Iskra's mark and the active app on the left; on the right
+    /// the last minute of CPU use, CPU, memory and the busiest process, which open the list.
+    fn top_bar(&self) -> Element<'_, Message> {
+        let middle = alignment::Vertical::Center;
+        let bold = Font { weight: iced::font::Weight::Semibold, ..Font::with_name("Inter") };
+        let open = |p| self.popup.is_some_and(|(q, _)| q == p);
+        let mark = button(container(icon(&self.icons.spark, 15.0)).center_x(36).center_y(TOP_H as f32))
             .padding(0)
-            .style(flat(open))
+            .style(square(open(Popup::Launcher)))
             .on_press(Message::Toggle(Popup::Launcher));
-        let divider = || filled(1.0, size * 0.52, white(0.2));
+        let mut left = row![mark].spacing(8).align_y(middle);
+        match self.windows.iter().find(|w| w.active) {
+            Some(w) => {
+                let name = self.app_of(w).map_or(String::new(), |a| self.apps[a].name.clone());
+                if !name.is_empty() {
+                    left = left.push(text(name.clone()).size(13).font(bold));
+                }
+                if w.label() != name {
+                    left = left.push(text(short(w.label(), 60)).size(12).color(white(0.6)));
+                }
+            }
+            None => left = left.push(text("Desktop").size(13).font(bold)),
+        }
+
+        let mut right = row![].align_y(middle);
+        if let Some(st) = &self.stats {
+            let graph = Row::with_children(self.cpu_history.iter().map(|&c| {
+                let h = (c as f32 / 100.0 * 16.0).max(1.0);
+                container(filled(2.0, h, ACCENT)).height(16).align_y(alignment::Vertical::Bottom).into()
+            }))
+            .spacing(1);
+            let gb = |t: u64| format!("{}.{}", t / 10, t % 10);
+            let mut stats = row![
+                graph,
+                text(format!("CPU {}%", st.cpu)).size(12),
+                text(format!("RAM {} / {} GB", gb(st.used), gb(st.total))).size(12)
+            ]
+            .spacing(10)
+            .align_y(middle);
+            if let Some(p) = st.top.first().filter(|p| p.cpu > 0) {
+                stats = stats.push(text(format!("{} {}%", short(&p.name, 18), p.cpu)).size(12).color(white(0.65)));
+            }
+            let stats = button(container(stats).padding([0, 10]).center_y(TOP_H as f32)).padding(0).style(square(open(Popup::Processes)));
+            right = right.push(stats.on_press(Message::Toggle(Popup::Processes)));
+        }
+        let bar = row![left, horizontal_space(), right].align_y(middle).padding([0, 4]);
+        let c = &self.config;
+        container(bar).width(Length::Fill).height(Length::Fill).style(tinted(0.0, c.color, c.opacity)).into()
+    }
+
+    /// What uses the CPU and memory now, busiest first. End stops all of a name's processes;
+    /// the session's own have none.
+    fn processes(&self) -> Element<'_, Message> {
+        let middle = alignment::Vertical::Center;
+        let head = |s: &'static str, w: f32| text(s).size(11).color(white(0.55)).width(w);
+        let mut body = column![
+            text("Processes").size(15),
+            row![text("Name").size(11).color(white(0.55)).width(Length::Fill), head("CPU", 48.0), head("Memory", 70.0), horizontal_space().width(58)]
+                .align_y(middle),
+        ]
+        .spacing(4);
+        for p in self.stats.iter().flat_map(|s| &s.top) {
+            let name = if p.pids.len() > 1 { format!("{} ({})", p.name, p.pids.len()) } else { p.name.clone() };
+            let memory = if p.mib >= 1024 { format!("{:.1} GB", p.mib as f32 / 1024.0) } else { format!("{} MB", p.mib) };
+            let own = ["cosmic-comp", "iskra-desktop", "iskra-session", "session-start", "systemd", "iskra-agent"];
+            let end: Element<'_, Message> = if own.contains(&p.name.as_str()) {
+                horizontal_space().width(58).into()
+            } else {
+                button(text("End").size(12)).width(58).padding([4, 12]).style(flat(false)).on_press(Message::End(p.pids.clone())).into()
+            };
+            let line = row![
+                text(short(&name, 30)).size(13).width(Length::Fill),
+                text(format!("{}%", p.cpu)).size(13).width(48),
+                text(memory).size(13).width(70),
+                end
+            ];
+            body = body.push(line.height(ROW_H as f32).align_y(middle));
+        }
+        container(body).padding(14).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
+    }
+
+    /// The taskbar, left to right: start, search, task view, the apps; then the tray, the clock,
+    /// notifications and a strip that shows the desktop.
+    fn panel(&self) -> Element<'_, Message> {
+        let open = |p| self.popup.is_some_and(|(q, _)| q == p);
+        let middle = alignment::Vertical::Center;
+        let (size, tile_w) = (self.config.size as f32, self.tile_w() as f32);
+        let wide = |handle, icon_size: f32, w: f32, lit: bool, message| {
+            button(container(icon(handle, icon_size)).center_x(w).center_y(size)).padding(0).style(square(lit)).on_press(message)
+        };
+
+        let start = mouse_area(wide(&self.icons.spark, 24.0, START_W as f32, open(Popup::Launcher), Message::Toggle(Popup::Launcher)))
+            .on_right_press(Message::Toggle(Popup::Power));
+        // Looks like a field; the runner has the real one.
+        let hint = row![icon(&self.icons.search, 16.0), text("Search apps, files and settings").size(13).color(white(0.6))]
+            .spacing(10)
+            .align_y(middle);
+        let search = button(container(hint).padding([0, 12]).center_y(Length::Fill))
+            .width(SEARCH_W as f32 - 8.0)
+            .height(size - 12.0)
+            .padding(0)
+            .style(move |_: &Theme, status| {
+                let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: Some(Background::Color(white(if hover { 0.14 } else { 0.09 }))),
+                    border: Border { color: white(0.16), width: 1.0, radius: border::radius(2.0) },
+                    text_color: white(0.95),
+                    ..Default::default()
+                }
+            })
+            .on_press(Message::Toggle(Popup::Runner));
+        let search = container(search).center_x(SEARCH_W as f32).center_y(size);
+        let task_view = wide(&self.icons.layers, 20.0, START_W as f32, false, Message::Launch(TASK_VIEW.into()));
 
         let tiles = Row::with_children(self.tiles().iter().enumerate().map(|(n, tile)| {
             let (handle, _, windows) = self.describe(tile);
             let active = windows.iter().any(|w| w.active);
             let starting = tile.app.is_some_and(|a| self.starting.iter().any(|(e, _)| *e == self.apps[a].exec));
-            // Along the panel's edge: full width when active, shorter when open, amber while the
-            // app starts; two marks for several windows.
+            // Along the bottom edge: the whole tile when focused, shorter when open, amber while
+            // the app starts.
             let (width, color) = match (starting, active, windows.is_empty()) {
-                (true, ..) => (tile_w * 0.6, Color::from_rgb(1.0, 0.75, 0.45)),
-                (_, true, _) => (tile_w - 6.0, ACCENT),
-                (_, _, false) => (tile_w * 0.45, white(0.5)),
-                _ => (tile_w * 0.45, Color::TRANSPARENT),
+                (true, ..) => (tile_w * 0.5, Color::from_rgb(1.0, 0.75, 0.45)),
+                (_, true, _) => (tile_w, ACCENT),
+                (_, _, false) => (tile_w * 0.6, ACCENT),
+                _ => (0.0, Color::TRANSPARENT),
             };
-            let marks = match windows.len() > 1 {
-                true => row![filled(width / 2.0 - 2.0, 3.0, color), filled(width / 2.0 - 2.0, 3.0, color)].spacing(4),
-                false => row![filled(width, 3.0, color)],
-            };
-            let face = container(icon(&handle, size * 0.68)).center_x(Length::Fill).center_y(size - 5.0);
-            let press = button(column![face, marks].align_x(alignment::Horizontal::Center))
-                .width(tile_w - 4.0)
-                .height(size - 2.0)
+            let face = container(icon(&handle, size * 0.5)).center_x(tile_w).center_y(size - 2.0);
+            let press = button(column![face, filled(width, 2.0, color)].align_x(alignment::Horizontal::Center))
+                .width(tile_w)
+                .height(size)
                 .padding(0)
                 .style(move |_: &Theme, status| {
                     let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    let a = if active { 0.17 } else { 0.0 } + if hover { 0.1 } else { 0.0 };
-                    button::Style {
-                        background: Some(Background::Color(white(a))),
-                        border: Border { radius: border::radius(6.0), ..Default::default() },
-                        ..Default::default()
-                    }
+                    let a = if active { 0.14 } else { 0.0 } + if hover { 0.08 } else { 0.0 };
+                    button::Style { background: Some(Background::Color(white(a))), ..Default::default() }
                 })
                 .on_press(Message::Tile(n));
             let ids = windows.iter().map(|w| w.id).collect();
-            hovered(container(press).center_x(tile_w), n)
+            hovered(container(press), n)
                 .on_right_press(Message::Toggle(Popup::Menu(n)))
                 .on_middle_press(Message::CloseWindows(ids))
                 .into()
         }));
 
-        let chatting = self.popup.is_some_and(|(p, _)| p == Popup::Ai);
-        let side = |handle, lit, message| {
-            let face = container(icon(handle, size * 0.48)).center(side_w);
-            button(face).padding(0).style(flat(lit)).on_press(message)
-        };
-        let bar = row![
-            container(start).center_x(tile_w),
-            divider(),
-            tiles,
-            divider(),
-            side(&self.icons.sparkles, chatting, Message::Toggle(Popup::Ai)),
-            side(&self.icons.trash, false, Message::Launch(TRASH.into())),
-            side(&self.icons.desktop, false, Message::ShowDesktop),
-        ]
-        .spacing(6)
-        .align_y(alignment::Vertical::Center);
+        let mut right = row![].align_y(middle);
+        if self.listening {
+            let red = Color::from_rgb(1.0, 0.42, 0.45);
+            let sign = row![filled(8.0, 8.0, red), text("Listening").size(12)].spacing(6).align_y(middle);
+            let sign = button(container(sign).padding([0, 10]).center_y(size)).padding(0).style(square(true));
+            right = right.push(sign.on_press(Message::Launch("iskra-voice toggle".into())));
+        }
+        right = right.push(wide(&self.icons.sparkles, 18.0, 40.0, open(Popup::Ai), Message::Toggle(Popup::Ai)));
+        // Green: the driver VM answers. Amber: it is starting, or starting again.
+        let mut tray = row![].spacing(12).align_y(middle);
+        if let Some(status) = &self.drivers {
+            let color = if status.starts_with("up") { Color::from_rgb(0.4, 0.88, 0.62) } else { Color::from_rgb(1.0, 0.75, 0.45) };
+            tray = tray.push(filled(8.0, 8.0, color));
+        }
+        let tray = tray.push(icon(&self.icons.network, 17.0)).push(icon(&self.icons.volume, 17.0));
+        let tray = button(container(tray).padding([0, 10]).center_y(size)).padding(0).style(square(open(Popup::Settings)));
+        let clock = column![text(&self.time).size(12), text(&self.date).size(12)].align_x(alignment::Horizontal::Right);
+        let clock = button(container(clock).padding([0, 10]).center_y(size)).padding(0).style(square(open(Popup::Calendar)));
+        let strip = button(horizontal_space()).width(7).height(size).padding(0).style(|_: &Theme, status| button::Style {
+            background: Some(Background::Color(white(if matches!(status, button::Status::Hovered) { 0.16 } else { 0.0 }))),
+            border: Border { color: white(0.25), width: 0.0, radius: border::radius(0.0) },
+            ..Default::default()
+        });
+        let right = right
+            .push(tray.on_press(Message::Toggle(Popup::Settings)))
+            .push(clock.on_press(Message::Toggle(Popup::Calendar)))
+            .push(wide(&self.icons.bell, 18.0, 44.0, open(Popup::Settings), Message::Toggle(Popup::Settings)))
+            .push(filled(1.0, size * 0.6, white(0.25)))
+            .push(strip.on_press(Message::ShowDesktop));
+
+        let bar = row![start, search, task_view, tiles, horizontal_space(), right].align_y(middle);
         let c = &self.config;
-        let radius = if c.floating { c.radius as f32 } else { 0.0 };
-        let bar = container(bar).center(Length::Fill).style(tinted(radius, c.color, c.opacity));
-        // Where no app is (they have their own menus): the panel's settings.
+        let bar = container(bar).width(Length::Fill).height(Length::Fill).style(tinted(0.0, c.color, c.opacity));
+        // Where no app is (they have their own menus): the taskbar's settings.
         mouse_area(bar).on_right_press(Message::Toggle(Popup::Panel)).into()
     }
 
@@ -1265,7 +1616,7 @@ impl App {
             let hint = text("Click to open").size(12).color(white(0.7));
             body = body.push(container(hint).height(ROW_H as f32).align_y(alignment::Vertical::Center));
         }
-        let body = container(body).padding(12).width(Length::Fill).height(Length::Fill).style(glass(16.0));
+        let body = container(body).padding(12).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32));
         // The pointer may move from the tile to its card.
         hovered(body, n).into()
     }
@@ -1309,82 +1660,7 @@ impl App {
             let item = button(label).width(Length::Fill).height(ROW_H as f32).padding([9, 10]).style(flat(false));
             body = body.push(item.on_press(message));
         }
-        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
-    }
-
-    fn top_bar(&self) -> Element<'_, Message> {
-        let open = |p| self.popup.is_some_and(|(q, _)| q == p);
-        let middle = alignment::Vertical::Center;
-        let divider = || filled(1.0, 22.0, white(0.2));
-        let bold = Font { weight: iced::font::Weight::Semibold, ..Font::with_name("Inter") };
-
-        let mut left = row![
-            button(container(icon(&self.icons.spark, 22.0)).center(32))
-                .padding(0)
-                .style(flat(open(Popup::Launcher)))
-                .on_press(Message::Toggle(Popup::Launcher)),
-            divider(),
-        ]
-        .spacing(10)
-        .align_y(middle);
-        match self.windows.iter().find(|w| w.active) {
-            Some(w) => {
-                let name = self.app_of(w).map_or(String::new(), |a| self.apps[a].name.clone());
-                if !name.is_empty() {
-                    left = left.push(text(name.clone()).size(14).font(bold));
-                }
-                if w.label() != name {
-                    left = left.push(text(short(w.label(), 48)).size(13).color(white(0.65)));
-                }
-            }
-            None => left = left.push(text("Desktop").size(14).font(bold)),
-        }
-
-        let clock = row![text(&self.date).size(14).color(white(0.75)), text(&self.time).size(14).font(bold)].spacing(10);
-        let clock =
-            button(clock).padding([5, 14]).style(flat(open(Popup::Calendar))).on_press(Message::Toggle(Popup::Calendar));
-
-        let mut right = row![].spacing(10).align_y(middle);
-        if let Some((cpu, memory)) = self.stats.filter(|_| self.config.stats) {
-            let stat = |handle, value: String, width: f32| {
-                row![icon(handle, 18.0), text(value).size(13).width(width)].spacing(6).align_y(middle)
-            };
-            right = right
-                .push(stat(&self.icons.cpu, format!("{cpu}%"), 34.0))
-                .push(stat(&self.icons.memory, format!("{}.{} GB", memory / 10, memory % 10), 50.0))
-                .push(divider());
-        }
-        // Green: the driver VM answers. Amber: it is starting, or starting again.
-        let mut tray = row![].spacing(14).align_y(middle);
-        if let Some(status) = &self.drivers {
-            let up = status.starts_with("up");
-            let color = if up { Color::from_rgb(0.4, 0.88, 0.62) } else { Color::from_rgb(1.0, 0.75, 0.45) };
-            tray = tray.push(row![filled(8.0, 8.0, color), text("Drivers").size(13)].spacing(6).align_y(middle));
-        }
-        let tray = tray.push(icon(&self.icons.network, 20.0)).push(icon(&self.icons.volume, 20.0));
-        let tray = button(tray).padding([6, 10]).style(flat(open(Popup::Settings))).on_press(Message::Toggle(Popup::Settings));
-        let power = button(container(icon(&self.icons.power, 20.0)).center(32))
-            .padding(0)
-            .style(flat(open(Popup::Power)))
-            .on_press(Message::Toggle(Popup::Power));
-        let chat = button(row![icon(&self.icons.sparkles, 18.0), text("AI").size(13)].spacing(6).align_y(middle))
-            .padding([6, 10])
-            .style(flat(open(Popup::Ai)))
-            .on_press(Message::Toggle(Popup::Ai));
-        let right = right.push(chat).push(tray).push(divider()).push(power);
-
-        // Equal outer parts keep the clock in the middle.
-        let bar = row![
-            container(left).width(Length::FillPortion(1)).align_x(alignment::Horizontal::Left),
-            clock,
-            container(right).width(Length::FillPortion(1)).align_x(alignment::Horizontal::Right),
-        ]
-        .align_y(middle)
-        .padding([0, 6]);
-        let c = &self.config;
-        let radius = if c.floating { TOP_RADIUS as f32 } else { 0.0 };
-        let bar = container(bar).width(Length::Fill).height(Length::Fill).align_y(middle);
-        mouse_area(bar.style(tinted(radius, c.color, c.top_opacity))).on_right_press(Message::Toggle(Popup::Panel)).into()
+        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
     /// The panel's settings. Sliders and switches change it at once.
@@ -1429,29 +1705,16 @@ impl App {
             .style(task(true, false))
             .on_press(Message::Switch(Config::default()));
         let body = column![
-            row![text("Panel").size(17), horizontal_space(), reset].align_y(middle),
-            heading("Dock"),
-            line("Size", format!("{} px", c.size), slide(40, 88, c.size, |c, size| Config { size, ..c })),
-            line("Corners", format!("{} px", c.radius), slide(0, 28, c.radius, |c, radius| Config { radius, ..c })),
+            row![text("Taskbar").size(17), horizontal_space(), reset].align_y(middle),
+            heading("Taskbar"),
+            line("Height", format!("{} px", c.size), slide(32, 88, c.size, |c, size| Config { size, ..c })),
             line("Background", format!("{}%", c.opacity), slide(0, 100, c.opacity, |c, opacity| Config { opacity, ..c })),
-            switch("As wide as the screen", c.wide, |c, wide| Config { wide, ..c }),
-            heading("Top bar"),
-            line(
-                "Background",
-                format!("{}%", c.top_opacity),
-                slide(0, 100, c.top_opacity, |c, top_opacity| Config { top_opacity, ..c })
-            ),
-            switch("Show CPU and memory", c.stats, |c, stats| Config { stats, ..c }),
-            heading("Both"),
             row![text("Colour").size(13).width(120), colors].spacing(12).height(32).align_y(middle),
-            row![
-                switch("Blur behind them", c.blur, |c, blur| Config { blur, ..c }),
-                switch("Away from the edges", c.floating, |c, floating| Config { floating, ..c })
-            ]
-            .spacing(24),
+            switch("Blur behind it", c.blur, |c, blur| Config { blur, ..c }),
+            switch("Top bar with CPU, memory and processes", c.top_bar, |c, top_bar| Config { top_bar, ..c }),
         ]
         .spacing(8);
-        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
     /// Sends what is written to the model.
@@ -1463,9 +1726,9 @@ impl App {
         chat.note = None;
         chat.busy = true;
         chat.question += 1;
-        chat.turns.push(ai::Turn { user: true, text: question });
+        chat.turns.push(ai::Turn { user: true, text: question.clone() });
         let id = chat.question;
-        let answer = Task::run(ai::ask(key, chat.turns.clone()), move |event| Message::Ai(id, event));
+        let answer = Task::run(ai::ask(key, chat.history.clone(), question), move |event| Message::Ai(id, event));
         // Where the answer goes.
         chat.turns.push(ai::Turn { user: false, text: String::new() });
         Task::batch([answer, scrollable::snap_to(chat.list.clone(), scrollable::RelativeOffset::END)])
@@ -1545,7 +1808,7 @@ impl App {
                 .push(buttons)
                 .push(text("The key is kept on this computer, in ~/.config/iskra/ai-key, which only your user can read. It is only sent to Anthropic.").size(12).color(white(0.6)))
                 .push_maybe(note);
-            return container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into();
+            return container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into();
         }
 
         let mut list = Column::new().spacing(10).width(Length::Fill);
@@ -1582,7 +1845,7 @@ impl App {
             .push(scrollable(list).id(chat.list.clone()).height(Length::Fill))
             .push_maybe(note)
             .push(row![input, send].spacing(8).align_y(middle));
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
     fn power_menu(&self) -> Element<'_, Message> {
@@ -1592,10 +1855,10 @@ impl App {
         };
         let body = column![
             item(&self.icons.logout, "Log out", Message::LogOut),
-            item(&self.icons.restart, "Restart", Message::Launch("shutdown -r".into())),
-            item(&self.icons.power, "Shut down", Message::Launch("shutdown".into())),
+            item(&self.icons.restart, "Restart", Message::Launch(REBOOT.into())),
+            item(&self.icons.power, "Shut down", Message::Launch(POWEROFF.into())),
         ];
-        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
     fn calendar(&self) -> Element<'_, Message> {
@@ -1626,160 +1889,278 @@ impl App {
             })));
             day += 7;
         }
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
-    fn power(&self) -> Row<'_, Message> {
-        let item = |handle, label, message| {
-            button(row![icon(handle, 17.0), text(label).size(13)].spacing(8).align_y(alignment::Vertical::Center))
-                .padding([8, 12])
-                .style(flat(false))
-                .on_press(message)
-        };
-        row![
-            item(&self.icons.logout, "Log out", Message::LogOut),
-            item(&self.icons.restart, "Restart", Message::Launch("shutdown -r".into())),
-            item(&self.icons.power, "Shut down", Message::Launch("shutdown".into()))
-        ]
-        .spacing(4)
-    }
-
+    /// The start menu: a rail (you, settings, power), every app from A to Z, and pinned tiles.
     fn launcher(&self) -> Element<'_, Message> {
-        let search = text_input("Search applications", &self.query)
+        let middle = alignment::Vertical::Center;
+        let search = text_input("Type to search", &self.query)
+            .id(self.search.clone())
+            .on_input(Message::Query)
+            .on_submit(Message::LaunchFirst)
+            .size(14)
+            .padding([8, 10])
+            .style(|theme, status| {
+                let focused = matches!(status, text_input::Status::Focused);
+                let mut style = text_input::default(theme, status);
+                style.background = Background::Color(white(0.07));
+                style.border = Border { color: if focused { ACCENT } else { white(0.14) }, width: 1.0, radius: border::radius(4.0) };
+                style
+            });
+
+        // The rail: the person at the bottom, as the other menus have it.
+        let rail_button = |handle, message| {
+            button(container(icon(handle, 18.0)).center(44)).padding(0).style(square(false)).on_press(message)
+        };
+        let rail = column![
+            vertical_space(),
+            rail_button(&self.icons.user, Message::Launch(USER_SETTINGS.into())),
+            rail_button(&self.icons.sliders, Message::Launch(SETTINGS.into())),
+            rail_button(&self.icons.power, Message::Toggle(Popup::Power)),
+        ]
+        .width(44)
+        .height(Length::Fill);
+
+        // A to Z, under their first letters; a search shows what every runner finds.
+        let list: Element<'_, Message> = if self.query.trim().is_empty() {
+            let mut sorted: Vec<&AppEntry> = self.apps.iter().collect();
+            sorted.sort_by_key(|a| a.name.to_lowercase());
+            let mut list = Column::new().spacing(1);
+            let mut last = None;
+            for a in sorted {
+                let letter = a.name.chars().next().filter(|c| c.is_alphabetic()).map_or('#', |c| c.to_ascii_uppercase());
+                if last != Some(letter) {
+                    last = Some(letter);
+                    list = list.push(container(text(letter.to_string()).size(13).color(ACCENT)).padding([6, 10]));
+                }
+                let row = row![icon(&a.icon, 26.0), text(short(&a.name, 30)).size(13)].spacing(10).align_y(middle);
+                list = list.push(
+                    button(row).width(Length::Fill).padding([5, 10]).style(square(false)).on_press(Message::Launch(a.exec.clone())),
+                );
+            }
+            scrollable(list).height(Length::Fill).into()
+        } else {
+            self.results()
+        };
+        let apps = column![search, list].spacing(10).width(260).height(Length::Fill);
+
+        // Pinned: rounded squares, three to a row.
+        let pinned: Vec<&AppEntry> = PINNED.iter().filter_map(|k| self.apps.iter().find(|a| a.kind == *k)).collect();
+        let mut tiles = Column::new().spacing(6);
+        for three in pinned.chunks(3) {
+            let mut line = Row::new().spacing(6);
+            for a in three {
+                let face = column![icon(&a.icon, 40.0), text(short(&a.name, 14)).size(12)]
+                    .spacing(8)
+                    .align_x(alignment::Horizontal::Center);
+                let tile = button(container(face).center(Length::Fill))
+                    .width(TILE)
+                    .height(TILE)
+                    .padding(0)
+                    .style(|_: &Theme, status| {
+                        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(Color { a: if hover { 0.34 } else { 0.2 }, ..ACCENT })),
+                            border: Border { color: white(if hover { 0.3 } else { 0.08 }), width: 1.0, radius: border::radius(6.0) },
+                            text_color: white(0.95),
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::Launch(a.exec.clone()));
+                line = line.push(tile);
+            }
+            tiles = tiles.push(line);
+        }
+        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
+        let pinned = column![
+            text(format!("Good to see you, {user}")).size(13).color(white(0.65)),
+            text("Pinned").size(15),
+            tiles
+        ]
+        .spacing(12);
+
+        let body = row![rail, apps, container(pinned).padding([4, 8])].spacing(10).height(Length::Fill);
+        container(body).padding([12, 6]).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
+    }
+
+    /// The search: above the taskbar's search box, its results over the field.
+    fn runner(&self) -> Element<'_, Message> {
+        let field = text_input("Search apps, windows, files and settings, calculate, or ask AI", &self.query)
             .id(self.search.clone())
             .on_input(Message::Query)
             .on_submit(Message::LaunchFirst)
             .size(18)
-            .padding(14)
+            .padding([10, 4])
             .style(|theme, status| {
-                let focused = matches!(status, text_input::Status::Focused);
                 let mut style = text_input::default(theme, status);
-                style.background = Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.28));
-                style.border = Border {
-                    color: if focused { ACCENT } else { white(0.14) },
-                    width: 1.0,
-                    radius: border::radius(14.0),
-                };
+                style.background = Background::Color(Color::TRANSPARENT);
+                style.border = Border::default();
                 style
             });
-
-        let found: Vec<_> = self.found().collect();
-        let mut grid = Column::new().spacing(6);
-        for (r, apps) in found.chunks(COLUMNS).enumerate() {
-            let mut line = Row::new().spacing(6);
-            for (c, a) in apps.iter().enumerate() {
-                let running =
-                    self.windows.iter().any(|w| self.app_of(w).is_some_and(|i| self.apps[i].exec == a.exec));
-                let dot = filled(6.0, 6.0, if running { ACCENT } else { Color::TRANSPARENT });
-                let tile = column![icon(&a.icon, 60.0), text(&a.name).size(13), dot]
-                    .spacing(6)
-                    .width(Length::Fill)
-                    .align_x(alignment::Horizontal::Center);
-                // Enter starts the first result of a search.
-                let first = r == 0 && c == 0 && !self.query.is_empty();
-                line = line.push(
-                    button(tile)
-                        .width(Length::FillPortion(1))
-                        .padding(12)
-                        .style(flat(first))
-                        .on_press(Message::Launch(a.exec.clone())),
-                );
-            }
-            for _ in apps.len()..COLUMNS {
-                line = line.push(horizontal_space().width(Length::FillPortion(1)));
-            }
-            grid = grid.push(line);
-        }
-        let heading = match (self.query.is_empty(), found.is_empty()) {
-            (true, _) => match self.section {
-                Section::Favorites => "Favourites",
-                Section::All => "All applications",
-                Section::Internet => "Internet",
-                Section::Utilities => "Utilities",
-                Section::System => "System",
-            },
-            (false, false) => "Results",
-            (false, true) => "No applications found",
-        };
-        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
-        let avatar = container(icon(&self.icons.user, 24.0)).center(44).style(|_: &Theme| container::Style {
-            background: Some(down(Color::from_rgb(0.35, 0.75, 0.97), Color::from_rgb(0.45, 0.32, 0.9))),
-            border: Border { color: white(0.45), width: 1.0, radius: border::radius(22.0) },
-            ..Default::default()
-        });
-        let who = row![
-            avatar,
-            column![text(short(&user, 14)).size(15), text("Iskra").size(11).color(white(0.6))].spacing(1)
-        ]
-        .spacing(10)
-        .width(180)
-        .align_y(alignment::Vertical::Center);
-        let header = row![who, search].spacing(14).align_y(alignment::Vertical::Center);
-
-        let section = |handle, label, section| {
-            let lit = self.query.is_empty() && self.section == section;
-            let label = row![icon(handle, 18.0), text(label).size(14)].spacing(12).align_y(alignment::Vertical::Center);
-            button(label)
-                .width(Length::Fill)
-                .padding([11, 12])
-                .style(task(false, lit))
-                .on_press(Message::Section(section))
-        };
-        let sections = column![
-            section(&self.icons.star, "Favourites", Section::Favorites),
-            section(&self.icons.grid, "All applications", Section::All),
-            section(&self.icons.globe, "Internet", Section::Internet),
-            section(&self.icons.tools, "Utilities", Section::Utilities),
-            section(&self.icons.sliders, "System", Section::System),
-        ]
-        .spacing(4)
-        .width(180);
-        let results = column![text(heading).size(13).color(white(0.7)), scrollable(grid).height(Length::Fill)]
+        let bar = row![icon(&self.icons.spark, 22.0), field]
             .spacing(12)
-            .width(Length::Fill);
-        let rule = || container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
-            background: Some(Background::Color(white(0.14))),
-            ..Default::default()
-        });
-        let middle = row![sections, results].spacing(18).height(Length::Fill);
-        let count = text(format!("{} applications", self.apps.len())).size(12).color(white(0.6));
-        let footer = row![count, horizontal_space(), self.power()].align_y(alignment::Vertical::Center);
-        let body = column![header, rule(), middle, rule(), footer].spacing(12);
-        container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+            .padding([0, 18])
+            .height(RUNNER_BAR as f32)
+            .align_y(alignment::Vertical::Center);
+        // The field at the bottom, by the taskbar; the results above it.
+        let mut body = column![];
+        if !self.hits.is_empty() {
+            let rule = container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
+                background: Some(Background::Color(white(0.12))),
+                ..Default::default()
+            });
+            body = body.push(container(self.results()).padding([6, 8])).push(rule);
+        }
+        let body = body.push(bar);
+        container(body).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
-    fn settings(&self) -> Element<'_, Message> {
-        let sound: Element<'_, Message> = match self.volume {
-            Some(v) => row![
-                icon(&self.icons.volume, 20.0),
-                slider(0..=100, v, Message::Volume),
-                text(format!("{v}%")).size(13).width(40)
+    /// The search's results, grouped by where they come from; Enter runs the lit one.
+    fn results(&self) -> Element<'_, Message> {
+        let mut list = Column::new().spacing(2);
+        for (i, hit) in self.hits.iter().enumerate() {
+            if i == 0 || self.hits[i - 1].source != hit.source {
+                let label = text(hit.source.label()).size(11).color(white(0.5));
+                list = list.push(container(label).padding([4, 12]).height((RUNNER_GROUP - 2) as f32).align_y(alignment::Vertical::Bottom));
+            }
+            let title = column![
+                text(short(&hit.title, 64)).size(14),
+                text(short(&hit.subtitle, 80)).size(11).color(white(0.55))
             ]
-            .spacing(12)
-            .align_y(alignment::Vertical::Center)
-            .into(),
-            None => row![icon(&self.icons.volume, 20.0), text("No sound device").size(13).color(white(0.7))]
-                .spacing(12)
-                .align_y(alignment::Vertical::Center)
-                .into(),
+            .spacing(1);
+            let line = row![icon(&self.hit_icon(hit), 26.0), title].spacing(12).align_y(alignment::Vertical::Center);
+            list = list.push(
+                button(line)
+                    .width(Length::Fill)
+                    .height((RUNNER_ROW - 2) as f32)
+                    .padding([6, 12])
+                    .style(flat(i == self.pick))
+                    .on_press(Message::Run(hit.run.clone())),
+            );
+        }
+        scrollable(list).height(Length::Fill).into()
+    }
+
+    fn hit_icon(&self, hit: &runner::Hit) -> svg::Handle {
+        use runner::{Run, Source};
+        let app = |exec: &str| self.apps.iter().find(|a| a.exec == exec).map(|a| a.icon.clone());
+        let window = |id: u64| self.windows.iter().find(|w| w.id == id).and_then(|w| self.app_of(w)).map(|i| self.apps[i].icon.clone());
+        let found = match &hit.run {
+            Run::Launch(exec) if hit.source == Source::App => app(exec),
+            Run::Activate(id) => window(*id),
+            _ => None,
         };
-        let body = column![
-            text("Quick settings").size(17),
-            vertical_space().height(8),
-            sound,
-            row![
-                icon(&self.icons.network, 20.0),
-                text(format!("Driver VM: {}", self.drivers.as_deref().unwrap_or("not running")))
-                    .size(13)
-                    .color(white(0.8))
-            ]
-            .spacing(12)
-            .align_y(alignment::Vertical::Center),
-            vertical_space(),
-            self.power()
+        found.unwrap_or_else(|| {
+            match hit.source {
+                Source::Calculator | Source::Command => &self.icons.tools,
+                Source::Window => &self.icons.window,
+                Source::Action => &self.icons.power,
+                Source::Setting | Source::App => &self.icons.sliders,
+                Source::File => &self.icons.desktop,
+                Source::Web => &self.icons.globe,
+                Source::Ai => &self.icons.sparkles,
+            }
+            .clone()
+        })
+    }
+
+    /// The action centre: the right edge, the screen's height. Notifications, then quick
+    /// toggles and sliders at the bottom, within reach of the taskbar.
+    fn settings(&self) -> Element<'_, Message> {
+        let middle = alignment::Vertical::Center;
+        // A toggle tile: lit with the accent when on; dim and inert where there is no such thing.
+        let tile = |handle: &svg::Handle, label: &'static str, on: Option<bool>, message: fn(bool) -> Message| {
+            let face = column![icon(handle, 20.0), text(label).size(12)].spacing(8);
+            let lit = on == Some(true);
+            let tile = button(container(face).padding([10, 10]).width(Length::Fill).height(Length::Fill))
+                .width(Length::FillPortion(1))
+                .height(72)
+                .padding(0)
+                .style(move |_: &Theme, status| {
+                    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    let base = if lit { Color { a: if hover { 0.85 } else { 0.7 }, ..ACCENT } } else { white(if hover { 0.16 } else { 0.1 }) };
+                    button::Style {
+                        background: Some(Background::Color(base)),
+                        border: Border { radius: border::radius(2.0), ..Default::default() },
+                        text_color: white(if on.is_some() { 0.95 } else { 0.45 }),
+                        ..Default::default()
+                    }
+                });
+            match on {
+                Some(on) => tile.on_press(message(!on)),
+                None => tile,
+            }
+        };
+        let toggles = row![
+            tile(&self.icons.wifi, "Wi-Fi", self.wifi, Message::Wifi),
+            tile(&self.icons.bluetooth, "Bluetooth", self.bluetooth, Message::Bluetooth),
+            tile(&self.icons.moon, "Night light", Some(self.night.is_some()), Message::Night),
+            tile(&self.icons.bell_off, "Do not disturb", Some(self.dnd), Message::Dnd),
         ]
-        .spacing(6);
-        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(16.0)).into()
+        .spacing(4);
+
+        let slide = |handle, value: u8, message: fn(u8) -> Message| {
+            row![icon(handle, 18.0), slider(0..=100, value, message), text(format!("{value}%")).size(12).width(36)]
+                .spacing(12)
+                .align_y(middle)
+        };
+        let mut controls = column![toggles].spacing(14);
+        match self.volume {
+            Some(v) => controls = controls.push(slide(&self.icons.volume, v, Message::Volume)),
+            None => {
+                let none = row![icon(&self.icons.volume, 18.0), text("No sound device").size(12).color(white(0.6))];
+                controls = controls.push(none.spacing(12).align_y(middle));
+            }
+        }
+        if let Some((_, b)) = &self.brightness {
+            controls = controls.push(slide(&self.icons.sun, *b, Message::Brightness));
+        }
+        if let Some(status) = &self.drivers {
+            let line = row![icon(&self.icons.network, 18.0), text(format!("Driver VM: {status}")).size(12).color(white(0.75))];
+            controls = controls.push(line.spacing(12).align_y(middle));
+        }
+
+        let quiet = if self.dnd { "Do not disturb is on" } else { "No new notifications" };
+        let body = column![
+            text("Notifications").size(17),
+            container(text(quiet).size(13).color(white(0.55))).center(Length::Fill),
+            container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
+                background: Some(Background::Color(white(0.12))),
+                ..Default::default()
+            }),
+            controls,
+        ]
+        .spacing(14);
+        container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(0.0)).into()
+    }
+
+    /// Night light: a warm tint over everything that lets the pointer through.
+    fn set_night(&mut self, on: bool) -> Task<Message> {
+        match (on, self.night.take()) {
+            (true, None) => {
+                let id = Id::unique();
+                self.night = Some(id);
+                get_layer_surface(SctkLayerSurfaceSettings {
+                    id,
+                    layer: Layer::Overlay,
+                    namespace: "iskra-night".into(),
+                    keyboard_interactivity: KeyboardInteractivity::None,
+                    input_zone: Some(Vec::new()),
+                    anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+                    // The whole screen, whatever its size.
+                    size: Some((None, None)),
+                    size_limits: iced::advanced::layout::Limits::NONE.min_width(1.0).min_height(1.0),
+                    exclusive_zone: -1,
+                    ..Default::default()
+                })
+            }
+            (false, Some(id)) => destroy(id),
+            (_, old) => {
+                self.night = old;
+                Task::none()
+            }
+        }
     }
 }
 
@@ -1790,13 +2171,18 @@ fn listen(event: Event, _: event::Status, id: Id) -> Option<Message> {
             LayerEvent::Unfocused => Some(Message::Unfocused(id)),
             LayerEvent::Done => None,
         },
+        Event::Window(iced::window::Event::Opened { size, .. } | iced::window::Event::Resized(size)) => {
+            Some(Message::Sized(id, size))
+        }
         Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Message::Left(id)),
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(keyboard::key::Named::Escape),
-            ..
-        }) => {
+        Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(key), .. }) => {
             let _ = id;
-            Some(Message::ClosePopup)
+            match key {
+                keyboard::key::Named::Escape => Some(Message::ClosePopup),
+                keyboard::key::Named::ArrowDown => Some(Message::Pick(1)),
+                keyboard::key::Named::ArrowUp => Some(Message::Pick(-1)),
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -1809,13 +2195,50 @@ fn start_apps() {
     for line in std::io::stdin().lines().map_while(Result::ok) {
         // Reap the ones that have exited.
         running.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-        let mut words = line.split_whitespace();
-        let Some(cmd) = words.next() else { continue };
-        match Command::new(cmd).args(words).stdin(Stdio::null()).spawn() {
+        // "!…": a shell command line (the launcher's "> command", xdg-open with a quoted path).
+        let mut command = match line.strip_prefix('!') {
+            Some(script) => {
+                let mut sh = Command::new("sh");
+                sh.args(["-c", script]);
+                sh
+            }
+            None => {
+                let mut words = line.split_whitespace();
+                let Some(cmd) = words.next() else { continue };
+                let mut c = Command::new(cmd);
+                c.args(words);
+                c
+            }
+        };
+        match command.stdin(Stdio::null()).spawn() {
             Ok(child) => running.push(child),
-            Err(err) => eprintln!("iskra-desktop: cannot start {cmd}: {err}"),
+            Err(err) => eprintln!("iskra-desktop: cannot start {line}: {err}"),
         }
     }
+}
+
+/// For sh: one word, whatever it holds.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The file names the launcher searches (runner.rs), from the home folder.
+fn search_files() -> Vec<String> {
+    std::env::var_os("HOME").map_or_else(Vec::new, |home| runner::files(std::path::Path::new(&home)))
+}
+
+const RUNNER_W: u32 = 640;
+const RUNNER_BAR: u32 = 64;
+const RUNNER_ROW: u32 = 50;
+const RUNNER_GROUP: u32 = 26;
+
+/// The search bar's height: the bar, and the results under it (scrolled beyond 9 rows).
+fn runner_height(hits: &[runner::Hit]) -> u32 {
+    if hits.is_empty() {
+        return RUNNER_BAR;
+    }
+    let groups = hits.windows(2).filter(|w| w[0].source != w[1].source).count() as u32 + 1;
+    (RUNNER_BAR + 12 + groups * RUNNER_GROUP + hits.len() as u32 * RUNNER_ROW).min(RUNNER_BAR + 12 + 9 * RUNNER_ROW + 3 * RUNNER_GROUP)
 }
 
 pub fn main() -> iced::Result {
@@ -1855,6 +2278,14 @@ pub fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_is_not_the_text_editor() {
+        // apps() keeps one app per main kind: Writer must not be one, or it disappears.
+        assert_eq!(icons::kind("Iskra Writer"), Kind::Other);
+        assert_eq!(icons::kind("COSMIC Text Editor"), Kind::Editor);
+        assert_ne!(icons::for_app("Iskra Writer"), icons::for_app("Vim"), "Writer has its own drawing");
+    }
 
     #[test]
     fn calendar_months() {

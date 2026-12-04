@@ -1,0 +1,11 @@
+[package]
+name = "iskra-splash"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra Linux: the boot splash (the spark with its particles) on the framebuffer, until the desktop is up"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

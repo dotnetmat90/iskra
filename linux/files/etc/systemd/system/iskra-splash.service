@@ -1,0 +1,11 @@
+# Iskra's boot splash (apps/iskra-splash) from early boot until the desktop is up.
+[Unit]
+Description=Iskra boot splash
+DefaultDependencies=no
+After=systemd-udevd.service
+
+[Service]
+ExecStart=/usr/bin/iskra-splash
+
+[Install]
+WantedBy=sysinit.target

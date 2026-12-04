@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Player
+GenericName=Music player
+Comment=Play your music: albums, artists, a play queue
+Exec=iskra-player %F
+Icon=multimedia-audio-player
+Categories=AudioVideo;Audio;Player;Music;
+Keywords=music;audio;mp3;flac;player;muzyka;
+MimeType=audio/mpeg;audio/mp3;audio/flac;audio/x-flac;audio/mp4;audio/x-m4a;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/vorbis;audio/wav;audio/x-wav;
+StartupNotify=true
+StartupWMClass=org.iskra.Player

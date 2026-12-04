@@ -1,0 +1,31 @@
+# Hangover for Iskra Linux (ARM): Wine 11.16 that runs x86_64 Windows apps through FEX (ARM64EC)
+# and 32-bit ones through box64 (WoW64). Arch Linux ARM packages neither Wine nor Hangover, so this
+# repackages the upstream Debian 13 build. Its DLLs carry full debug info: stripping it takes the
+# package from 2.4 GB to under 1 GB. Used by Iskra Run (apps/iskra-run); see docs/ISKRA-RUN.md.
+# Build: makepkg (as a normal user), then pacman -U hangover-bin-*.pkg.tar.zst
+pkgname=hangover-bin
+pkgver=11.16
+pkgrel=1
+pkgdesc="Wine with FEX and box64: x86 and x86_64 Windows apps on ARM64 (upstream Debian build)"
+arch=(aarch64)
+url=https://github.com/AndreRH/hangover
+license=(LGPL-2.1-or-later)
+depends=(freetype2 fontconfig libx11 libxext libxrandr libxi libxcursor libxcomposite libxinerama
+         libxkbcommon wayland alsa-lib libpulse gnutls libunwind sdl2 vulkan-icd-loader)
+makedepends=(llvm)
+provides=(wine)
+conflicts=(wine)
+options=(!strip !debug)
+# ponytail: no ffmpeg 7.1 (libavcodec61) on Arch, so winedmo (media decoding) is left unresolved.
+source=(https://github.com/AndreRH/hangover/releases/download/hangover-$pkgver/hangover_${pkgver}_debian13_trixie_arm64.tar)
+noextract=(hangover_${pkgver}_debian13_trixie_arm64.tar)
+sha256sums=(b5493f5903ab3c05f78bf4c03b06ac0005eb26f732437748c1592fefa45e861a)
+
+package() {
+    bsdtar -xf hangover_${pkgver}_debian13_trixie_arm64.tar '*.deb'
+    for d in *.deb; do bsdtar -xOf "$d" 'data.tar*' | bsdtar -xpf - -C "$pkgdir"; done
+    find "$pkgdir/usr/lib/wine" -type f -print0 | xargs -0 -P"$(nproc)" -n50 llvm-strip --strip-debug 2>/dev/null || true
+    # No wine.desktop: it opens any .exe without asking; Iskra Run asks first. No headers (70 MB).
+    rm -rf "$pkgdir/usr/share/doc" "$pkgdir/usr/share/lintian" "$pkgdir/usr/include" \
+        "$pkgdir/usr/share/applications/wine.desktop"
+}

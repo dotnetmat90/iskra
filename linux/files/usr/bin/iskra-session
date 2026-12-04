@@ -1,0 +1,22 @@
+#!/bin/sh
+# Iskra Linux session (greetd starts it): cosmic-comp, COSMIC's Rust compositor (Smithay), runs
+# Iskra's shell. Its log: ~/.local/state/iskra-session.log. See docs/LINUX-DESKTOP.md.
+# cosmic-comp runs without a command: given one, it runs in kiosk mode, with no key bindings.
+export XDG_CURRENT_DESKTOP=COSMIC XDG_SESSION_TYPE=wayland
+# Where Vulkan is only lavapipe (software, as in UTM's VM), COSMIC apps draw through OpenGL, on
+# the GPU (virgl) instead of the CPU.
+ls /usr/share/vulkan/icd.d/ 2>/dev/null | grep -qv '^lvp_' || export WGPU_BACKEND=gl
+mkdir -p "$HOME/.local/state"
+exec > "$HOME/.local/state/iskra-session.log" 2>&1
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY
+cosmic-comp &
+comp=$!
+# cosmic-comp puts its socket into the systemd user environment once it is up.
+while kill -0 "$comp" 2>/dev/null; do
+    WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n 's/^WAYLAND_DISPLAY=//p')
+    [ -n "$WAYLAND_DISPLAY" ] && break
+    sleep 0.1
+done
+export WAYLAND_DISPLAY DISPLAY=$(systemctl --user show-environment | sed -n 's/^DISPLAY=//p') ISKRA_COMP=$comp
+/usr/lib/iskra/session-start
+kill "$comp"

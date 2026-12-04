@@ -1,0 +1,23 @@
+[package]
+name = "iskra-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra Linux: every desktop action as an API for the panel and AI agents (CLI, socket, MCP)"
+license = "MIT"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", default-features = false, features = ["client"] }
+serde_json = "1"
+png = "0.17"
+base64 = "0.22"
+rustix = { version = "1", features = ["fs", "pipe"] }
+evdev = "0.13"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

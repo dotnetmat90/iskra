@@ -1,0 +1,20 @@
+[package]
+name = "iskra-voice"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra Linux: dictation with OpenAI's Whisper, run on the CPU in pure Rust (candle)"
+license = "MIT"
+
+[dependencies]
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
+# Without the C/C++ parts (oniguruma, esaxx): Whisper's tokenizer needs neither.
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+serde_json = "1"
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

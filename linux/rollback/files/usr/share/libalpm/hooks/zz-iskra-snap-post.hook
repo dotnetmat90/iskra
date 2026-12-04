@@ -1,0 +1,13 @@
+# After the transaction (and after mkinitcpio): the updated system gets 3 boots to come up; if all
+# fail, systemd-boot starts the snapshot taken before the update.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Arming automatic fallback to the snapshot (iskra-snap)...
+When = PostTransaction
+Exec = /usr/bin/iskra-snap post-update

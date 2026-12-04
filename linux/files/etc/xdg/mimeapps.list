@@ -1,0 +1,8 @@
+[Default Applications]
+application/x-ms-dos-executable=org.iskra.Run.desktop
+application/x-msdownload=org.iskra.Run.desktop
+application/vnd.microsoft.portable-executable=org.iskra.Run.desktop
+application/x-msi=org.iskra.Run.desktop
+application/x-ms-installer=org.iskra.Run.desktop
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=org.iskra.Writer.desktop
+text/markdown=org.iskra.Writer.desktop

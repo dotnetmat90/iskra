@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Run
+GenericName=Windows apps
+Comment=Install and run Windows programs (.exe, .msi)
+Exec=iskra-run open %f
+Icon=wine
+Categories=System;Emulator;
+Keywords=windows;exe;msi;wine;
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-installer;
+StartupNotify=true

@@ -1,0 +1,129 @@
+# Iskra Linux: the first desktop suite. Steps are described in docs/DESKTOP-TESTS.md.
+# The test VM's screen is 1280x800 logical (2560x1600 at scale 2). Golden images are in golden/, recorded on the first run.
+# Before each test the runner closes every window and presses Escape.
+
+# Logical size: regions, masks and clicks are in these pixels on a HiDPI screen too.
+screen = "1280x800"
+
+[masks]
+clock = "1150,0,90,48"     # the taskbar's clock and date (relative to the taskbar region)
+stats = "940,0,340,28"     # the top bar's live CPU graph, CPU, RAM and busiest process
+
+[[test]]
+name = "login reaches the desktop"
+steps = [
+    "assert agent",
+    "assert sh pgrep -x cosmic-comp",
+    "assert sh pgrep -x iskra-desktop",
+    "assert sh pgrep -x cosmic-bg",
+    "assert sh loginctl show-user iskra -p State --value | grep -qx active",
+]
+
+[[test]]
+name = "the panel is visible"
+steps = [
+    "move 1270 400",   # keep the pointer out of the images
+    "sleep 1s",
+    # The top bar (28 px; the work area starts below it).
+    "screenshot topbar region=0,0,1280,28 mask=stats",
+    # The taskbar: the panel draws it as a layer surface, which no window list shows.
+    "screenshot taskbar region=0,752,1280,48 mask=clock",
+    "ai \"Is there a taskbar along the bottom with a start button, a search box, app icons and a clock?\"",
+    # The taskbar's search box opens the runner above it.
+    "click 200 775",
+    "sleep 1s",
+    "screenshot runner region=48,688,640,64 tolerance=2%",
+    "press Escape",
+]
+
+[[test]]
+name = "Super tap opens the start menu; typing an app name and Enter starts it"
+steps = [
+    "press super",
+    "sleep 1s",
+    "screenshot startmenu region=0,112,650,640 tolerance=2%",
+    "type \"Text Editor\"",
+    "press Return",
+    "wait window app_id=com.system76.CosmicEdit active timeout=15s",
+]
+
+[[test]]
+name = "Super+Return opens the terminal; Super+Q closes it"
+steps = [
+    "press super+Return",
+    "wait window app_id=com.system76.CosmicTerm active timeout=15s",
+    "press super+q",
+    "wait no window app_id=com.system76.CosmicTerm",
+]
+
+[[test]]
+name = "minimize and restore through the dock"
+steps = [
+    "launch command=cosmic-files",
+    "wait window app_id=com.system76.CosmicFiles active timeout=15s",
+    # The Files tile in the taskbar (the first app tile, see golden/taskbar.png).
+    "click 420 775",
+    "wait window app_id=com.system76.CosmicFiles minimized=true",
+    "click 420 775",
+    "wait window app_id=com.system76.CosmicFiles minimized=false active",
+]
+
+[[test]]
+name = "clipboard round trip with Polish text"
+steps = [
+    "clipboard_set \"zażółć gęślą jaźń\"",
+    "assert clipboard == \"zażółć gęślą jaźń\"",
+    # Through an app: paste into the editor, select all, cut, and read it back.
+    "launch command=cosmic-edit",
+    "wait window app_id=com.system76.CosmicEdit active timeout=15s",
+    "sleep 1s",
+    "press ctrl+v",
+    "type \" ŻÓŁW\"",
+    "press ctrl+a",
+    "press ctrl+x",
+    "wait clipboard == \"zażółć gęślą jaźń ŻÓŁW\"",
+    # The document changed, so closing would ask to save it: quit the editor instead.
+    "sh pkill -x cosmic-edit",
+]
+
+[[test]]
+name = "the screenshot key saves a file to ~/Pictures"
+steps = [
+    "sh rm -f ~/Pictures/screenshot-*.png",
+    "press Print",
+    "wait sh ls ~/Pictures/screenshot-*.png",
+    "assert sh file ~/Pictures/screenshot-*.png | grep -q 'PNG image data, 2560 x 1600'",
+]
+
+[[test]]
+name = "volume keys change the volume"
+steps = [
+    "sh wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.50",
+    "press XF86AudioRaiseVolume",
+    "wait sh wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q 'Volume: 0.55'",
+    "press XF86AudioLowerVolume",
+    "press XF86AudioLowerVolume",
+    "wait sh wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q 'Volume: 0.45'",
+]
+
+[[test]]
+name = "memory after login stays under 600 MB"
+steps = [
+    "sleep 3s",
+    "sh free -m | awk '/^Mem:/{print \"used \" $3 \" MB\"}'",
+    "assert sh test $(free -m | awk '/^Mem:/{print $3}') -lt 600",
+]
+
+# Last: it ends the session. The runner's next run boots a fresh disposable VM anyway.
+[[test]]
+name = "log out returns to greetd"
+steps = [
+    # In the background: the agent dies with the session before it can answer.
+    "sh setsid -f iskra-agent press_keys keys=super+shift+Escape >/dev/null 2>&1",
+    "wait sh ! pgrep -x cosmic-comp timeout=15s",
+    "wait sh pgrep -x agreety timeout=15s",
+    # And back in, for any test after this one.
+    # greetd runs initial_session once a boot, remembered in /run/greetd.run.
+    "root rm -f /run/greetd.run; systemctl restart greetd",
+    "wait agent timeout=60s",
+]

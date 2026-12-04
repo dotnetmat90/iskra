@@ -1,0 +1,23 @@
+[package]
+name = "iskra-history"
+version = "0.1.0"
+edition = "2021"
+description = "Iskra Linux: a history of the windows you worked in, with Back/Forward and restore (daemon, overlay, socket API)"
+license = "MIT"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", default-features = false, features = ["client"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustix = { version = "1", features = ["fs", "event"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+ab_glyph = "0.2"
+xkeysym = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

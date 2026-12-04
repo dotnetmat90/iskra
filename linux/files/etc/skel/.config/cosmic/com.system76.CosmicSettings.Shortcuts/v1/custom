@@ -1,0 +1,23 @@
+{
+    // As on Windows: Super opens the start menu (system_actions: Launcher), Super+D shows the
+    // desktop, Super+Tab shows every window and desktop, Super+arrows snap the window to a half
+    // (Up maximises), and Super+Shift+arrows move the focus instead.
+    (modifiers: [Super], key: "d"): Spawn("iskra-agent show-desktop"),
+    (modifiers: [Super], key: "Tab"): System(WorkspaceOverview),
+    (modifiers: [Super], key: "Left"): Move(Left),
+    (modifiers: [Super], key: "Right"): Move(Right),
+    (modifiers: [Super], key: "Up"): Move(Up),
+    (modifiers: [Super], key: "Down"): Move(Down),
+    (modifiers: [Super, Shift], key: "Left"): Focus(Left),
+    (modifiers: [Super, Shift], key: "Right"): Focus(Right),
+    (modifiers: [Super, Shift], key: "Up"): Focus(Up),
+    (modifiers: [Super, Shift], key: "Down"): Focus(Down),
+    // Dictation: speak, and the text is typed where the cursor is (iskra-voice, Whisper). Super+H,
+    // Windows' own dictation key.
+    (modifiers: [Super], key: "h"): Spawn("iskra-voice toggle"),
+    (modifiers: [Super], key: "Return"): Spawn("cosmic-term"),
+    // Iskra History: back and forward through the windows you used, and the timeline.
+    (modifiers: [Super], key: "bracketleft"): Spawn("iskra-history back"),
+    (modifiers: [Super], key: "bracketright"): Spawn("iskra-history forward"),
+    (modifiers: [Super], key: "grave"): Spawn("iskra-history show"),
+}

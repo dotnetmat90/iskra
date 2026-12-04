@@ -1,0 +1,12 @@
+# Straight into the desktop as "iskra" (no password yet). After `passwd`, switch default_session
+# to a greeter, e.g. agreety: command = "agreety --cmd iskra-session"
+[terminal]
+vt = 1
+
+[default_session]
+command = "agreety --cmd iskra-session"
+user = "greeter"
+
+[initial_session]
+command = "iskra-session"
+user = "iskra"
