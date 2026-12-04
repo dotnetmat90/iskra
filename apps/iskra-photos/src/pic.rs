@@ -40,10 +40,24 @@ pub enum Op {
     RotLeft,
     FlipH,
     FlipV,
+    /// Crops the middle to this aspect ratio (width, height), turned to match the picture.
+    Crop(u32, u32),
+}
+
+/// The centred box (x, y, w, h) of aspect a:b in a w×h picture; a portrait picture gets b:a.
+pub fn crop_box(w: u32, h: u32, a: u32, b: u32) -> (u32, u32, u32, u32) {
+    let (a, b) = if (h > w) != (b > a) { (b, a) } else { (a, b) };
+    let (nw, nh) = if w as u64 * b as u64 > h as u64 * a as u64 { ((h as u64 * a as u64 / b as u64) as u32, h) } else { (w, (w as u64 * b as u64 / a as u64) as u32) };
+    let (nw, nh) = (nw.max(1), nh.max(1));
+    ((w - nw) / 2, (h - nh) / 2, nw, nh)
 }
 
 fn apply(op: Op, i: &RgbaImage) -> RgbaImage {
     match op {
+        Op::Crop(a, b) => {
+            let (x, y, w, h) = crop_box(i.width(), i.height(), a, b);
+            imageops::crop_imm(i, x, y, w, h).to_image()
+        }
         Op::RotRight => imageops::rotate90(i),
         Op::RotLeft => imageops::rotate270(i),
         Op::FlipH => imageops::flip_horizontal(i),
@@ -74,8 +88,10 @@ impl Pic {
                 *h = Handle::from_rgba(o.width(), o.height(), o.into_raw());
             }
         }
-        if matches!(op, Op::RotLeft | Op::RotRight) {
-            std::mem::swap(&mut self.width, &mut self.height);
+        match op {
+            Op::RotLeft | Op::RotRight => std::mem::swap(&mut self.width, &mut self.height),
+            Op::Crop(a, b) => (_, _, self.width, self.height) = crop_box(self.width, self.height, a, b),
+            _ => {}
         }
     }
 }
@@ -168,6 +184,17 @@ pub fn load(path: &Path) -> Result<Pic, String> {
 }
 
 pub fn thumb(path: &Path) -> Option<Handle> {
+    let t = small(path, 128)?.into_rgba8();
+    Some(Handle::from_rgba(t.width(), t.height(), t.into_raw()))
+}
+
+/// A JPEG of the picture at most `max` pixels on its long side (for the AI to look at).
+pub fn small_jpeg(path: &Path, max: u32, out: &Path) -> Option<()> {
+    small(path, max)?.into_rgb8().save_with_format(out, image::ImageFormat::Jpeg).ok()
+}
+
+/// The first frame, oriented, at most `max` pixels on its long side.
+fn small(path: &Path, max: u32) -> Option<DynamicImage> {
     let i = if ext(path).is_some_and(|e| e.starts_with("svg")) {
         DynamicImage::ImageRgba8(svg(path).ok()?)
     } else {
@@ -180,8 +207,25 @@ pub fn thumb(path: &Path) -> Option<Handle> {
         }
         i
     };
-    let t = i.thumbnail(128, 128).into_rgba8();
-    Some(Handle::from_rgba(t.width(), t.height(), t.into_raw()))
+    Some(i.thumbnail(max, max))
+}
+
+/// A 64-bit difference hash of the picture (first frame): near pictures differ in few bits.
+pub fn hash(path: &Path) -> Option<u64> {
+    let mut d = ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let o = d.orientation().ok();
+    let mut i = DynamicImage::from_decoder(d).ok()?;
+    if let Some(o) = o {
+        i.apply_orientation(o);
+    }
+    let g = i.thumbnail(64, 64).resize_exact(9, 8, imageops::FilterType::Triangle).into_luma8();
+    let mut h = 0u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            h = h << 1 | (g.get_pixel(x, y)[0] > g.get_pixel(x + 1, y)[0]) as u64;
+        }
+    }
+    Some(h)
 }
 
 /// Saves the picture with these edits, from the file at full size (an SVG becomes a PNG next to
@@ -249,4 +293,12 @@ fn exif(path: &Path) -> Vec<(&'static str, String)> {
         out.push(("Location", format!("{la} {}, {lo} {}", r(Tag::GPSLatitudeRef), r(Tag::GPSLongitudeRef))));
     }
     out
+}
+
+#[test]
+fn crop_boxes() {
+    assert_eq!(crop_box(400, 300, 1, 1), (50, 0, 300, 300));
+    assert_eq!(crop_box(400, 300, 16, 9), (0, 37, 400, 225));
+    assert_eq!(crop_box(300, 400, 4, 3), (0, 0, 300, 400));
+    assert_eq!(crop_box(300, 400, 16, 9), (37, 0, 225, 400));
 }

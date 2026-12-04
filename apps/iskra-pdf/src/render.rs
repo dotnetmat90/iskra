@@ -21,6 +21,8 @@ pub struct Doc {
     pub sizes: Vec<(f32, f32)>,
     pub title: Option<String>,
     pub outline: Vec<Entry>,
+    /// Per page: PDF user space to the rendered page (points from the top-left corner).
+    pub xforms: Vec<hayro::kurbo::Affine>,
 }
 
 impl std::fmt::Debug for Doc {
@@ -61,7 +63,8 @@ impl Doc {
         let sizes = pdf.pages().iter().map(|p| p.render_dimensions()).collect();
         let title = pdf.metadata().title.as_deref().map(text_string).filter(|t| !t.trim().is_empty());
         let outline = outline(&pdf);
-        Ok(Arc::new(Doc { pdf, sizes, title, outline }))
+        let xforms = pdf.pages().iter().map(|p| p.initial_transform(true).to_kurbo()).collect();
+        Ok(Arc::new(Doc { pdf, sizes, title, outline, xforms }))
     }
 
     pub fn len(&self) -> usize {
@@ -229,7 +232,7 @@ impl<'a> Device<'a> for TextDevice {
 }
 
 /// PDF text strings are PDFDocEncoding (~Latin-1) or UTF-16BE with a BOM.
-fn text_string(b: &[u8]) -> String {
+pub fn text_string(b: &[u8]) -> String {
     if let Some(u) = b.strip_prefix(&[0xfe, 0xff]) {
         let w: Vec<u16> = u.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&w);

@@ -1,18 +1,21 @@
 //! Iskra Photos: an image viewer. `iskra-photos [FILE|FOLDER]`. AI agents drive it through
 //! $XDG_RUNTIME_DIR/iskra-photos.sock (ipc.rs), which iskra-agent's photos_* tools use.
 
+mod ai;
 mod chooser;
 mod desk;
 mod ipc;
 mod pic;
+mod style;
 
 use chooser::{Chooser, Pick};
-use cosmic::app::{Core, Task, context_drawer};
+use cosmic::app::{Core, Task};
 use cosmic::iced::keyboard::{Key, Modifiers, key::Named};
 use cosmic::iced::{Alignment, ContentFit, Length, Size, Subscription, window};
-use cosmic::widget::{self, button, icon, image::Handle, text, tooltip};
+use cosmic::widget::{self, button, image::Handle, text};
 use cosmic::{Application, ApplicationExt, Element, executor};
 use pic::{Op, Pic};
+use style::Kind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +25,7 @@ const ME: &str = "org.iskra.Photos.desktop";
 
 fn main() -> cosmic::iced::Result {
     let arg = std::env::args().nth(1).filter(|a| !a.starts_with('-')).map(|a| ipc::expand(&a));
-    cosmic::app::run::<App>(cosmic::app::Settings::default().size(Size::new(1100., 760.)), arg)
+    cosmic::app::run::<App>(style::settings(1180., 780.), arg)
 }
 
 enum Dialog {
@@ -50,6 +53,19 @@ struct App {
     note: String,
     /// An agent call that is answered when the current load or save finishes.
     waiting: Option<ipc::Req>,
+    /// The details panel on the right.
+    info: bool,
+    /// The crop and edit bar under the toolbar.
+    cropping: bool,
+    /// Difference hashes of the folder's pictures (None: could not be read).
+    hashes: HashMap<PathBuf, Option<u64>>,
+    /// "Find similar": the pictures like the current one, which the filmstrip then shows.
+    similar: Option<Vec<PathBuf>>,
+    /// What the filmstrip shows instead of the folder ("Similar to …", "Best 10 for an album").
+    strip_label: String,
+    /// The AI action in the details panel, and an agent call waiting for it.
+    ai: Option<ai::State>,
+    ai_req: Option<ipc::Req>,
 }
 
 #[derive(Clone, Debug)]
@@ -78,6 +94,13 @@ enum Msg {
     ThumbsDone,
     Key(Key, Modifiers),
     Agent(ipc::Req),
+    Crop(bool),
+    Revert,
+    FindSimilar,
+    Hashed(HashMap<PathBuf, Option<u64>>),
+    AllPhotos,
+    Ai(&'static str),
+    AiDone(&'static str, Result<ai::Answer, String>, Vec<PathBuf>),
 }
 
 fn folder(dir: &Path) -> Vec<PathBuf> {
@@ -111,7 +134,9 @@ impl App {
             "zoom": if self.fit { "fit" } else { "actual" },
             "unsaved_edits": self.ops.iter().map(|o| format!("{o:?}")).collect::<Vec<_>>(),
             "slideshow": self.slideshow,
-            "info_panel": self.core.window.show_context,
+            "info_panel": self.info,
+            "crop_bar": self.cropping,
+            "similar": self.similar.as_ref().map(|v| v.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect::<Vec<_>>()),
             "error": self.error,
         })
     }
@@ -123,6 +148,8 @@ impl App {
         self.busy = true;
         let seq = self.seq;
         let title = format!("{} — Iskra Photos", self.name());
+        let dir = p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.set_header_title(format!("{dir} · {} of {}", i + 1, self.files.len()));
         Task::batch([
             self.set_title(title),
             cosmic::task::future(async move { Msg::Loaded(seq, ipc::blocking(move || pic::load(&p)).await) }),
@@ -140,12 +167,14 @@ impl App {
     /// Thumbnails near the current picture, one at a time; far ones are dropped (memory).
     fn thumbs_task(&mut self) -> Task<Msg> {
         let (lo, hi) = (self.idx.saturating_sub(16), (self.idx + 17).min(self.files.len()));
-        let keep: Vec<&PathBuf> = self.files[self.idx.saturating_sub(60)..(self.idx + 61).min(self.files.len())].iter().collect();
-        self.thumbs.retain(|p, _| keep.contains(&p));
+        let near = &self.files[self.idx.saturating_sub(60)..(self.idx + 61).min(self.files.len())];
+        let similar = self.similar.as_deref().unwrap_or_default();
+        self.thumbs.retain(|p, _| near.contains(p) || similar.contains(p));
         if self.thumbs_busy {
             return Task::none();
         }
-        let want: Vec<PathBuf> = self.files[lo..hi].iter().filter(|p| !self.thumbs.contains_key(*p)).cloned().collect();
+        let strip = self.similar.as_deref().unwrap_or(&self.files[lo..hi]);
+        let want: Vec<PathBuf> = strip.iter().filter(|p| !self.thumbs.contains_key(*p)).cloned().collect();
         if want.is_empty() {
             return Task::none();
         }
@@ -217,7 +246,24 @@ impl App {
             "photos_flip" => Msg::Edit(if r.str("axis") == Some("vertical") { Op::FlipV } else { Op::FlipH }),
             "photos_save" => Msg::Save,
             "photos_slideshow" => Msg::Slideshow(r.flag("on").unwrap_or(!self.slideshow)),
-            "photos_show_info" => Msg::Info(r.flag("on").unwrap_or(!self.core.window.show_context)),
+            "photos_show_info" => Msg::Info(r.flag("on").unwrap_or(!self.info)),
+            "photos_crop" => match r.str("ratio").and_then(|s| s.split_once(':')).and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))) {
+                Some((a, b)) if a > 0 && b > 0 => Msg::Edit(Op::Crop(a, b)),
+                _ => return self.answer(r, Err("give ratio as width:height, e.g. 1:1, 4:3, 3:2 or 16:9".into())),
+            },
+            "photos_undo_edits" => Msg::Revert,
+            "photos_find_similar" => Msg::FindSimilar,
+            "photos_show_all" => Msg::AllPhotos,
+            "photos_describe" | "photos_best10" => {
+                if self.pic.is_none() {
+                    return self.answer(r, Err("no picture is open".into()));
+                }
+                let a = if r.tool == "photos_describe" { "describe" } else { "best10" };
+                if let Some(old) = self.ai_req.replace(r) {
+                    old.reply(Err("replaced by a newer AI request".into()));
+                }
+                return self.update(Msg::Ai(a));
+            }
             "photos_delete" => Msg::Delete,
             "photos_set_wallpaper" => Msg::Wallpaper,
             "photos_open_with" => {
@@ -257,10 +303,6 @@ impl App {
     fn fail(&mut self, e: String) {
         self.note = format!("Error: {e}");
     }
-
-    fn tool(&self, icon_name: &'static str, tip: &'static str, msg: Option<Msg>) -> Element<'_, Msg> {
-        tooltip(button::icon(icon::from_name(icon_name)).on_press_maybe(msg), text(tip), tooltip::Position::Bottom).into()
-    }
 }
 
 impl cosmic::Application for App {
@@ -295,61 +337,19 @@ impl cosmic::Application for App {
             dialog: None,
             note: String::new(),
             waiting: None,
+            info: true,
+            cropping: false,
+            hashes: HashMap::new(),
+            similar: None,
+            strip_label: String::new(),
+            ai: None,
+            ai_req: None,
         };
         let t = match arg {
             Some(p) => app.update(Msg::Open(p)),
             None => app.set_title("Iskra Photos".into()),
         };
         (app, t)
-    }
-
-    fn header_start(&self) -> Vec<Element<'_, Msg>> {
-        let some = !self.files.is_empty();
-        vec![
-            self.tool("document-open-symbolic", "Open (Ctrl+O)", Some(Msg::ShowOpen)),
-            self.tool("go-previous-symbolic", "Previous (Left)", some.then_some(Msg::Prev)),
-            self.tool("go-next-symbolic", "Next (Right)", some.then_some(Msg::Next)),
-        ]
-    }
-
-    fn header_end(&self) -> Vec<Element<'_, Msg>> {
-        let p = self.pic.is_some();
-        let on = |m: Msg| p.then_some(m);
-        vec![
-            self.tool("zoom-fit-best-symbolic", "Fit to window (0)", on(Msg::Fit(true))),
-            self.tool("zoom-original-symbolic", "Actual size (1)", on(Msg::Fit(false))),
-            self.tool("object-rotate-left-symbolic", "Rotate left (Ctrl+L)", on(Msg::Edit(Op::RotLeft))),
-            self.tool("object-rotate-right-symbolic", "Rotate right (Ctrl+R)", on(Msg::Edit(Op::RotRight))),
-            self.tool("object-flip-horizontal-symbolic", "Flip horizontally", on(Msg::Edit(Op::FlipH))),
-            self.tool("object-flip-vertical-symbolic", "Flip vertically", on(Msg::Edit(Op::FlipV))),
-            self.tool("document-save-symbolic", "Save (Ctrl+S)", (!self.ops.is_empty()).then_some(Msg::Save)),
-            self.tool("media-playback-start-symbolic", "Slideshow (F5)", on(Msg::Slideshow(true))),
-            self.tool("preferences-desktop-wallpaper-symbolic", "Set as wallpaper", on(Msg::Wallpaper)),
-            self.tool("document-send-symbolic", "Open with…", on(Msg::OpenWith)),
-            self.tool("user-trash-symbolic", "Delete to trash (Delete)", on(Msg::Delete)),
-            self.tool("dialog-information-symbolic", "Info (I)", on(Msg::Info(!self.core.window.show_context))),
-        ]
-    }
-
-    fn context_drawer(&self) -> Option<context_drawer::ContextDrawer<'_, Msg>> {
-        let p = self.pic.as_ref()?;
-        let row = |k: &str, v: String| widget::settings::item(k.to_string(), text::body(v));
-        let mut file = widget::settings::section().title("File");
-        file = file
-            .add(row("Name", self.name()))
-            .add(row("Folder", p.path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()))
-            .add(row("Size", size(p.bytes)))
-            .add(row("Dimensions", format!("{} × {}", p.width, p.height)))
-            .add(row("Format", if p.frames.len() > 1 { format!("{} ({} frames)", p.format, p.frames.len()) } else { p.format.into() }));
-        let mut col = cosmic::iced::widget::Column::new().spacing(16).push(file);
-        if !p.exif.is_empty() {
-            let mut cam = widget::settings::section().title("Camera");
-            for (k, v) in &p.exif {
-                cam = cam.add(row(k, v.clone()));
-            }
-            col = col.push(cam);
-        }
-        Some(context_drawer::context_drawer(col, Msg::Info(false)).title("Info"))
     }
 
     fn dialog(&self) -> Option<Element<'_, Msg>> {
@@ -374,30 +374,15 @@ impl cosmic::Application for App {
         }
     }
 
-    fn footer(&self) -> Option<Element<'_, Msg>> {
-        if self.slideshow || self.files.is_empty() {
-            return None;
-        }
-        let mut s = format!("{}   {} / {}", self.name(), self.idx + 1, self.files.len());
-        if let Some(p) = &self.pic {
-            s += &format!("   {} × {}   {}   {}", p.width, p.height, size(p.bytes), if self.fit { "Fit" } else { "100%" });
-        }
-        if !self.ops.is_empty() {
-            s += "   • edited";
-        }
-        if !self.note.is_empty() {
-            s += &format!("   {}", self.note);
-        }
-        Some(widget::container(text::caption(s)).padding([4, 12]).into())
-    }
-
     fn on_escape(&mut self) -> Task<Msg> {
         if self.dialog.is_some() {
             self.dialog = None;
         } else if self.slideshow {
             return self.update(Msg::Slideshow(false));
-        } else if self.core.window.show_context {
-            self.core.window.show_context = false;
+        } else if self.cropping {
+            self.cropping = false;
+        } else if self.similar.is_some() {
+            self.similar = None;
         }
         Task::none()
     }
@@ -510,7 +495,6 @@ impl cosmic::Application for App {
             Msg::Slideshow(on) => {
                 self.slideshow = on && self.pic.is_some();
                 self.core.window.show_headerbar = !self.slideshow;
-                self.core.window.show_context = false;
                 self.fit = true;
                 self.zoom_gen += 1;
                 let mode = if self.slideshow { window::Mode::Fullscreen } else { window::Mode::Windowed };
@@ -531,6 +515,9 @@ impl cosmic::Application for App {
                 }
                 self.files.remove(self.idx);
                 self.thumbs.remove(&p);
+                if let Some(v) = &mut self.similar {
+                    v.retain(|f| *f != p);
+                }
                 self.note = format!("Moved {} to the trash", p.file_name().unwrap_or_default().to_string_lossy());
                 if self.files.is_empty() {
                     self.pic = None;
@@ -560,7 +547,141 @@ impl cosmic::Application for App {
                     self.fail(e);
                 }
             }
-            Msg::Info(on) => self.core.window.show_context = on && self.pic.is_some(),
+            Msg::Info(on) => self.info = on,
+            Msg::Crop(on) => self.cropping = on && self.pic.is_some(),
+            Msg::Revert => {
+                if !self.ops.is_empty() {
+                    return self.show(self.idx);
+                }
+            }
+            Msg::Ai(what) => {
+                let Some(cur) = self.files.get(self.idx).cloned() else { return Task::none() };
+                if matches!(self.ai, Some(ai::State::Asking(_))) {
+                    return Task::none();
+                }
+                self.info = true;
+                let dir = ai::scratch("photos");
+                if what == "describe" {
+                    self.ai = Some(ai::State::Asking("Describe this photo"));
+                    return cosmic::task::future(async move {
+                        let r = ipc::blocking(move || {
+                            let f = dir.join("photo.jpg");
+                            pic::small_jpeg(&cur, 1024, &f).ok_or("cannot read this picture")?;
+                            let r = ai::ask(
+                                "Describe this photo in 3 to 5 short sentences: what it shows, the place and time of day if you can tell, and anything notable. Plain text, no lists.",
+                                None,
+                                &[f.clone()],
+                                false,
+                            );
+                            let _ = std::fs::remove_file(f);
+                            r
+                        })
+                        .await;
+                        Msg::AiDone(what, r, vec![])
+                    });
+                }
+                // Best 10: up to 40 photos around the shown one, as small thumbnails.
+                let lo = self.idx.saturating_sub(20).min(self.files.len().saturating_sub(40));
+                let pool: Vec<PathBuf> = self.files[lo..(lo + 40).min(self.files.len())].to_vec();
+                if pool.len() < 2 {
+                    self.ai = Some(ai::State::Failed("Best 10 for an album", "There is only one photo in this folder.".into()));
+                    return Task::none();
+                }
+                self.ai = Some(ai::State::Asking("Best 10 for an album"));
+                return cosmic::task::future(async move {
+                    let p = pool.clone();
+                    let r = ipc::blocking(move || {
+                        let mut shots = vec![];
+                        for (i, f) in p.iter().enumerate() {
+                            let out = dir.join(format!("{i:02}.jpg"));
+                            if pic::small_jpeg(f, 256, &out).is_some() {
+                                shots.push(out);
+                            }
+                        }
+                        let prompt = format!(
+                            "These are {} photos, numbered from 0 in the order given. Pick the 10 best for a photo album: sharp, well composed, varied,                              no near-duplicates (fewer if there are not 10 good ones). Answer only JSON: {{\"picks\": [numbers, best first], \"why\": \"one sentence\"}}.",
+                            shots.len()
+                        );
+                        let r = ai::ask(&prompt, None, &shots, true);
+                        shots.iter().for_each(|f| drop(std::fs::remove_file(f)));
+                        r
+                    })
+                    .await;
+                    Msg::AiDone(what, r, pool)
+                });
+            }
+            Msg::AiDone(what, r, pool) => {
+                let label = if what == "describe" { "Describe this photo" } else { "Best 10 for an album" };
+                let res = match r {
+                    Err(e) => Err(e),
+                    Ok(a) if what == "describe" => Ok((a.text.clone(), json!({"description": a.text}))),
+                    Ok(a) => {
+                        let picks: Vec<PathBuf> = a.json["picks"].as_array().into_iter().flatten().filter_map(|v| pool.get(v.as_u64()? as usize).cloned()).take(10).collect();
+                        if picks.is_empty() {
+                            Err("The AI picked no photos.".to_string())
+                        } else {
+                            let names: Vec<String> = picks.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+                            let why = a.json["why"].as_str().unwrap_or_default().to_string();
+                            self.strip_label = "Best 10 for an album".into();
+                            self.similar = Some(picks);
+                            Ok((format!("{why}\n\nThe filmstrip shows the {} picks.", names.len()), json!({"picks": names, "why": why})))
+                        }
+                    }
+                };
+                self.ai = Some(match &res {
+                    Ok((t, _)) => ai::State::Done(label, t.clone()),
+                    Err(e) => ai::State::Failed(label, e.clone()),
+                });
+                if let Some(q) = self.ai_req.take() {
+                    q.reply(res.map(|(_, v)| v));
+                }
+                return self.thumbs_task();
+            }
+            Msg::AllPhotos => {
+                self.similar = None;
+                self.strip_label.clear();
+                return self.thumbs_task();
+            }
+            Msg::FindSimilar => {
+                let want: Vec<PathBuf> = self.files.iter().filter(|p| !self.hashes.contains_key(*p)).cloned().collect();
+                if self.pic.is_none() {
+                    return Task::none();
+                }
+                self.busy = true;
+                self.note = "Looking for similar photos…".into();
+                return cosmic::task::future(async move {
+                    Msg::Hashed(ipc::blocking(move || want.into_iter().map(|p| (pic::hash(&p), p)).map(|(h, p)| (p, h)).collect()).await)
+                });
+            }
+            Msg::Hashed(h) => {
+                self.busy = false;
+                self.hashes.extend(h);
+                let Some(cur) = self.files.get(self.idx).cloned() else { return Task::none() };
+                let Some(Some(me)) = self.hashes.get(&cur).copied() else {
+                    self.fail("cannot read this picture to compare it".into());
+                    self.reply(Err("cannot read this picture to compare it".into()));
+                    return Task::none();
+                };
+                // ponytail: 64-bit dHash, Hamming distance ≤ 12; an embedding model would find "same subject".
+                let mut near: Vec<(u32, PathBuf)> = self
+                    .files
+                    .iter()
+                    .filter(|p| **p != cur)
+                    .filter_map(|p| Some(((self.hashes.get(p).copied()?? ^ me).count_ones(), p.clone())))
+                    .filter(|(d, _)| *d <= 12)
+                    .collect();
+                near.sort();
+                near.truncate(30);
+                self.note = match near.len() {
+                    0 => "No similar photos in this folder".into(),
+                    1 => "1 similar photo".into(),
+                    n => format!("{n} similar photos"),
+                };
+                self.strip_label = format!("Similar to {}", self.name());
+                self.similar = Some(std::iter::once(cur).chain(near.into_iter().map(|(_, p)| p)).collect());
+                self.reply(Ok(()));
+                return self.thumbs_task();
+            }
             Msg::ShowOpen => {
                 let dir = self.files.get(self.idx).and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| {
                     let h = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
@@ -605,7 +726,9 @@ impl cosmic::Application for App {
                     Key::Character("l") if ctrl => Msg::Edit(Op::RotLeft),
                     Key::Character("0") => Msg::Fit(true),
                     Key::Character("1") => Msg::Fit(false),
-                    Key::Character("i") => Msg::Info(!self.core.window.show_context),
+                    Key::Character("i") => Msg::Info(!self.info),
+                    Key::Character("c") if !ctrl => Msg::Crop(!self.cropping),
+                    Key::Character("z") if ctrl => Msg::Revert,
                     _ => return Task::none(),
                 };
                 return self.update(msg);
@@ -616,6 +739,7 @@ impl cosmic::Application for App {
     }
 
     fn view(&self) -> Element<'_, Msg> {
+        use cosmic::iced::widget::{Column, Row};
         let main: Element<Msg> = match (&self.pic, &self.error) {
             (Some(p), _) => {
                 let h = p.frames[self.frame.min(p.frames.len() - 1)].0.clone();
@@ -628,41 +752,167 @@ impl cosmic::Application for App {
                     .height(Length::Fill);
                 cosmic::iced::widget::keyed_column([(self.zoom_gen, Element::from(v))]).into()
             }
-            (None, Some(e)) => widget::container(text::body(e.clone())).center(Length::Fill).into(),
-            _ if self.busy => widget::container(text::body("Opening…")).center(Length::Fill).into(),
+            (None, Some(e)) => widget::container(style::body(e.clone())).center(Length::Fill).into(),
+            _ if self.busy => widget::container(style::meta("Opening…")).center(Length::Fill).into(),
             _ => widget::container(
-                cosmic::iced::widget::Column::new()
-                    .spacing(12)
+                Column::new()
+                    .spacing(16)
                     .align_x(Alignment::Center)
-                    .push(icon::from_name("image-x-generic-symbolic").size(64))
-                    .push(text::title3("Iskra Photos"))
-                    .push(button::suggested("Open a picture").on_press(Msg::ShowOpen)),
+                    .push(style::icon(style::IMAGE).size(56))
+                    .push(style::title("No photo open"))
+                    .push(style::meta("Open a folder of photos to browse them, or drop one on Iskra Photos."))
+                    .push(style::tool(style::FOLDER, "Open a folder", "", Kind::Primary, Some(Msg::ShowOpen))),
             )
             .center(Length::Fill)
             .into(),
         };
+        let stage = widget::container(main).width(Length::Fill).height(Length::Fill).class(style::surface(style::BG, 0., None));
         if self.slideshow {
-            return widget::container(main).class(cosmic::theme::Container::Background).into();
+            return stage.into();
         }
-        if self.files.len() < 2 {
-            return main;
+        let p = self.pic.is_some();
+        let on = |m: Msg| p.then_some(m);
+        let some = self.files.len() > 1;
+        let mut tools = vec![
+            style::tool(style::FOLDER, "Folder", "Open a picture or folder (Ctrl+O)", Kind::Quiet, Some(Msg::ShowOpen)),
+            style::tool(style::PREV, "", "Previous (Left)", Kind::Quiet, some.then_some(Msg::Prev)),
+            style::tool(style::NEXT, "", "Next (Right)", Kind::Quiet, some.then_some(Msg::Next)),
+            style::tool(style::ROTATE_RIGHT, "Rotate", "Rotate right (Ctrl+R)", Kind::Quiet, on(Msg::Edit(Op::RotRight))),
+            style::tool(style::CROP, "Crop", "Crop and flip (C)", if self.cropping { Kind::On } else { Kind::Quiet }, on(Msg::Crop(!self.cropping))),
+            style::tool(style::PLAY, "Slideshow", "Slideshow (F5)", Kind::Quiet, on(Msg::Slideshow(true))),
+            style::tool(style::IMAGE, "Set as wallpaper", "", Kind::Quiet, on(Msg::Wallpaper)),
+            style::tool(style::SPARKLES, "Find similar", "Photos in this folder that look like this one", Kind::Ai, (p && !self.busy).then_some(Msg::FindSimilar)),
+            style::fill(),
+        ];
+        if !self.ops.is_empty() {
+            tools.push(style::tool(style::SAVE, "Save", "Save the edits (Ctrl+S)", Kind::Primary, (!self.busy).then_some(Msg::Save)));
         }
-        let strip = cosmic::iced::widget::responsive(move |s: Size| {
-            let n = ((s.width / 76.) as usize).max(1);
-            let lo = self.idx.saturating_sub(n / 2).min(self.files.len().saturating_sub(n));
-            let mut row = cosmic::iced::widget::Row::new().spacing(4);
-            for i in lo..(lo + n).min(self.files.len()) {
-                let inner: Element<Msg> = match self.thumbs.get(&self.files[i]) {
-                    Some(Some(h)) => widget::image(h.clone()).content_fit(ContentFit::Cover).width(64).height(64).into(),
-                    _ => widget::container(icon::from_name("image-x-generic-symbolic").size(24)).center(Length::Fixed(64.)).into(),
+        tools.extend([
+            style::tool(style::FIT, "", if self.fit { "Actual size (1)" } else { "Fit to window (0)" }, Kind::Quiet, on(Msg::Fit(!self.fit))),
+            style::tool(style::INFO, "", "Details (I)", if self.info { Kind::On } else { Kind::Quiet }, Some(Msg::Info(!self.info))),
+            style::tool(style::TRASH, "Move to trash", "Move to trash (Delete)", Kind::Danger, on(Msg::Delete)),
+        ]);
+        let mut page = Column::new().push(style::toolbar(tools));
+        if self.cropping {
+            let ratio = |l: &'static str, a, b| style::chip(l, Kind::Secondary, on(Msg::Edit(Op::Crop(a, b))));
+            page = page.push(style::toolbar(vec![
+                style::meta("Crop to").into(),
+                ratio("Square", 1, 1),
+                ratio("4:3", 4, 3),
+                ratio("3:2", 3, 2),
+                ratio("16:9", 16, 9),
+                style::tool(style::ROTATE_LEFT, "", "Rotate left (Ctrl+L)", Kind::Quiet, on(Msg::Edit(Op::RotLeft))),
+                style::tool(style::FLIP_H, "", "Flip horizontally", Kind::Quiet, on(Msg::Edit(Op::FlipH))),
+                style::tool(style::FLIP_V, "", "Flip vertically", Kind::Quiet, on(Msg::Edit(Op::FlipV))),
+                style::fill(),
+                style::tool(style::UNDO, "Undo edits", "Ctrl+Z", Kind::Quiet, (!self.ops.is_empty()).then_some(Msg::Revert)),
+                style::tool(style::CHECK, "Done", "", Kind::Secondary, Some(Msg::Crop(false))),
+            ]));
+        }
+        // The filmstrip: the folder, or what "Find similar" found.
+        let list: &[PathBuf] = self.similar.as_deref().unwrap_or(&self.files);
+        let cur = self.files.get(self.idx);
+        let at = list.iter().position(|f| Some(f) == cur).unwrap_or(0);
+        let strip = cosmic::iced::widget::responsive(move |sz: Size| {
+            let n = ((sz.width / 80.) as usize).max(1);
+            let lo = at.saturating_sub(n / 2).min(list.len().saturating_sub(n));
+            let mut row = Row::new().spacing(8);
+            for f in &list[lo..(lo + n).min(list.len())] {
+                let inner: Element<Msg> = match self.thumbs.get(f) {
+                    Some(Some(h)) => widget::image(h.clone()).content_fit(ContentFit::Cover).width(64).height(64).border_radius([8.; 4]).into(),
+                    _ => widget::container(style::icon(style::IMAGE)).center(Length::Fixed(64.)).class(style::surface(style::SURFACE_3, 8., None)).into(),
                 };
-                row = row.push(button::custom(inner).padding(2).class(cosmic::theme::Button::Image).selected(i == self.idx).on_press(Msg::Goto(i)));
+                let sel = Some(f) == cur;
+                let i = self.files.iter().position(|x| x == f);
+                row = row.push(
+                    button::custom(inner)
+                        .padding(2)
+                        .class(cosmic::theme::Button::Custom {
+                            active: Box::new(move |focus, _| thumb_style(sel, focus, false)),
+                            disabled: Box::new(move |_| thumb_style(sel, false, false)),
+                            hovered: Box::new(move |focus, _| thumb_style(sel, focus, true)),
+                            pressed: Box::new(move |focus, _| thumb_style(sel, focus, true)),
+                        })
+                        .on_press_maybe(i.map(Msg::Goto)),
+                );
             }
             widget::container(row).center_x(Length::Fill).into()
         });
-        cosmic::iced::widget::Column::new()
-            .push(main)
-            .push(widget::container(strip).height(Length::Fixed(80.)).padding([4, 8]))
+        let mut film = Column::new().spacing(8);
+        let mut status = Row::new().spacing(12).align_y(Alignment::Center);
+        if let Some(v) = &self.similar {
+            status = status.push(style::meta(format!("{} · {} photos", self.strip_label, v.len()))).push(style::chip("Show all photos", Kind::Secondary, Some(Msg::AllPhotos)));
+        }
+        if !self.note.is_empty() {
+            status = status.push(text(self.note.clone()).size(12).class(cosmic::theme::Text::Color(if self.note.starts_with("Error") { style::DANGER } else { style::TEXT_3 })));
+        }
+        film = film.push(status);
+        if list.len() > 1 {
+            film = film.push(widget::container(strip).height(Length::Fixed(68.)));
+        }
+        let left = Column::new()
+            .push(stage)
+            .push(widget::container(film).padding([12, 16]).width(Length::Fill).class(style::surface(style::BG, 0., None)));
+        let mut body = Row::new().push(left);
+        if self.info {
+            body = body.push(style::hairline(true)).push(self.details());
+        }
+        page.push(body).into()
+    }
+}
+
+fn thumb_style(sel: bool, focus: bool, hover: bool) -> cosmic::widget::button::Style {
+    cosmic::widget::button::Style {
+        border_radius: 10.0.into(),
+        border_width: 2.,
+        border_color: if sel { style::EMBER } else if hover { style::LINE_STRONG } else { cosmic::iced::Color::TRANSPARENT },
+        outline_width: if focus { 2. } else { 0. },
+        outline_color: style::EMBER,
+        ..cosmic::widget::button::Style::new()
+    }
+}
+
+impl App {
+    /// The 320 px details panel: the file, the camera, and AI.
+    fn details(&self) -> Element<'_, Msg> {
+        use cosmic::iced::widget::Column;
+        let mut c = Column::new().spacing(16).padding(20).width(Length::Fill);
+        c = c.push(style::title("Details"));
+        match &self.pic {
+            Some(p) => {
+                let mut file = Column::new().spacing(12).push(style::heading("File"));
+                file = file
+                    .push(style::field("Name", self.name()))
+                    .push(style::field("Folder", p.path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()))
+                    .push(style::field("Size", size(p.bytes)))
+                    .push(style::field("Dimensions", format!("{} × {}", p.width, p.height)))
+                    .push(style::field("Format", if p.frames.len() > 1 { format!("{} ({} frames)", p.format, p.frames.len()) } else { p.format.into() }));
+                if !self.ops.is_empty() {
+                    file = file.push(style::field("Edits", "Not saved yet (Ctrl+S saves, Ctrl+Z undoes)"));
+                }
+                c = c.push(file);
+                if !p.exif.is_empty() {
+                    let mut cam = Column::new().spacing(12).push(style::heading("Camera"));
+                    for (k, v) in &p.exif {
+                        cam = cam.push(style::field(k, v.clone()));
+                    }
+                    c = c.push(cam);
+                }
+                c = c.push(style::tool(style::OPEN_WITH, "Open with…", "", Kind::Secondary, Some(Msg::OpenWith)));
+            }
+            None => c = c.push(style::meta("No photo open.")),
+        }
+        c = c.push(style::hairline(false)).push(style::heading("Ask AI"));
+        let asking = matches!(self.ai, Some(ai::State::Asking(_)));
+        for (label, ask) in [("Describe this photo", "describe"), ("Best 10 for an album", "best10")] {
+            c = c.push(style::chip(label, Kind::Ai, (self.pic.is_some() && !asking).then_some(Msg::Ai(ask))));
+        }
+        c = c.push(ai::view(self.ai.as_ref()));
+        widget::container(widget::scrollable(c).id(widget::Id::new("details")))
+            .width(Length::Fixed(320.))
+            .height(Length::Fill)
+            .class(style::surface(style::SURFACE_1, 0., None))
             .into()
     }
+
 }

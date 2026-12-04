@@ -1,0 +1,291 @@
+//! The Iskra look (DESIGN.md, "ember on graphite") for Photos, Player and PDF: the tokens, a
+//! libcosmic theme made from them, the button and panel styles, and outline icons (Lucide, ISC,
+//! see apps/iskra-desktop/icons/LICENSE-lucide; 1.8 px stroke). Player and PDF include this file
+//! by path, like ipc.rs.
+#![allow(dead_code)]
+
+use cosmic::iced::{Alignment, Background, Border, Color, Length};
+use cosmic::widget::{self, button, text, tooltip};
+use cosmic::{Element, Theme};
+
+const fn hex(h: u32) -> Color {
+    Color::from_rgb((h >> 16) as f32 / 255., ((h >> 8) & 255) as f32 / 255., (h & 255) as f32 / 255.)
+}
+
+pub const BG: Color = hex(0x101216);
+pub const SURFACE_1: Color = hex(0x1A1D23);
+pub const SURFACE_2: Color = hex(0x1C1F26);
+pub const SURFACE_3: Color = hex(0x22252D);
+pub const LINE: Color = hex(0x2C3039);
+pub const LINE_STRONG: Color = hex(0x3A3E48);
+pub const TEXT_1: Color = hex(0xECEDEF);
+pub const TEXT_2: Color = hex(0xC9CCD3);
+pub const TEXT_3: Color = hex(0xA3A7B0);
+pub const TEXT_4: Color = hex(0x8A8F99);
+pub const EMBER: Color = hex(0xFF7A2F);
+pub const EMBER_SOFT: Color = hex(0x3A2A20);
+pub const TINT: Color = hex(0x2E211A);
+pub const TINT_LINE: Color = hex(0x5A3A27);
+pub const TINT_TEXT: Color = hex(0xFFD2B3);
+pub const EMBER_TEXT: Color = hex(0xFFB27F);
+pub const ON_EMBER: Color = hex(0x1A0F08);
+pub const DANGER: Color = hex(0xFFB4A8);
+pub const PAPER: Color = hex(0xF4F1EC);
+pub const INK: Color = hex(0x2A2622);
+
+pub const FONT: cosmic::font::Font = cosmic::font::Font::with_name("Inter");
+pub const HEADING: cosmic::font::Font =
+    cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..cosmic::font::Font::with_name("Space Grotesk") };
+pub const BOLD: cosmic::font::Font = cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..FONT };
+
+/// The app theme: graphite surfaces, the ember accent (focus rings, selection, sliders).
+pub fn theme() -> Theme {
+    use cosmic::cosmic_theme::palette::{Srgb, Srgba};
+    let rgb = |c: Color| Srgb::new(c.r, c.g, c.b);
+    let rgba = |c: Color| Srgba::new(c.r, c.g, c.b, 1.0);
+    let mut radii = cosmic::cosmic_theme::CornerRadii::default();
+    radii.radius_xs = [8.; 4];
+    radii.radius_s = [10.; 4];
+    radii.radius_m = [14.; 4];
+    radii.radius_l = [18.; 4];
+    radii.radius_xl = [20.; 4];
+    let t = cosmic::cosmic_theme::ThemeBuilder::dark()
+        .bg_color(rgba(SURFACE_1))
+        .primary_container_bg(rgba(SURFACE_3))
+        .accent(rgb(EMBER))
+        .neutral_tint(rgb(SURFACE_3))
+        .text_tint(rgb(TEXT_1))
+        .destructive(rgb(hex(0xC4453A)))
+        .corner_radii(radii)
+        .build();
+    Theme::custom(std::sync::Arc::new(t))
+}
+
+/// App settings with the Iskra theme and font.
+pub fn settings(w: f32, h: f32) -> cosmic::app::Settings {
+    cosmic::app::Settings::default().size(cosmic::iced::Size::new(w, h)).theme(theme()).default_font(FONT)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Toolbar buttons: transparent, text-2.
+    Quiet,
+    /// surface-3 with a line-strong border.
+    Secondary,
+    /// The one ember button of a view.
+    Primary,
+    /// AI actions: the ember tint.
+    Ai,
+    /// Destructive: danger text, no fill.
+    Danger,
+    /// A toggle that is on, or the selected list item: ember-soft with an ember border.
+    On,
+    /// A list row.
+    Row,
+    /// The selected list row or nav item: ember-soft, light ember text.
+    Selected,
+}
+
+fn bstyle(k: Kind, radius: f32, hover: bool, press: bool, focus: bool) -> button::Style {
+    let (bg, border, fg) = match k {
+        Kind::Quiet | Kind::Row => (None, Color::TRANSPARENT, TEXT_2),
+        Kind::Secondary => (Some(SURFACE_3), LINE_STRONG, TEXT_1),
+        Kind::Primary => (Some(EMBER), EMBER, ON_EMBER),
+        Kind::Ai => (Some(TINT), TINT_LINE, TINT_TEXT),
+        Kind::Danger => (None, Color::TRANSPARENT, DANGER),
+        Kind::On => (Some(EMBER_SOFT), EMBER, TINT_TEXT),
+        Kind::Selected => (Some(EMBER_SOFT), Color::TRANSPARENT, TINT_TEXT),
+    };
+    let lift = match (hover, press, k) {
+        (_, _, Kind::Primary) => bg.map(|c| if press { hex(0xE86A22) } else if hover { hex(0xFF8A45) } else { c }),
+        (_, true, Kind::Quiet | Kind::Row | Kind::Danger) => Some(LINE_STRONG),
+        (true, _, Kind::Quiet | Kind::Row | Kind::Danger) => Some(SURFACE_3),
+        (true, _, _) | (_, true, _) => bg.map(|c| Color { r: c.r + 0.04, g: c.g + 0.04, b: c.b + 0.04, a: 1. }),
+        _ => bg,
+    };
+    button::Style {
+        background: lift.map(Background::Color),
+        border_radius: radius.into(),
+        border_width: if border == Color::TRANSPARENT { 0. } else { 1. },
+        border_color: border,
+        outline_width: if focus { 2. } else { 0. },
+        outline_color: EMBER,
+        icon_color: Some(fg),
+        text_color: Some(fg),
+        ..button::Style::new()
+    }
+}
+
+/// A cosmic button class for this kind and corner radius.
+pub fn class(k: Kind, radius: f32) -> cosmic::theme::Button {
+    cosmic::theme::Button::Custom {
+        active: Box::new(move |f, _| bstyle(k, radius, false, false, f)),
+        disabled: Box::new(move |_| {
+            let mut s = bstyle(k, radius, false, false, false);
+            s.text_color = Some(TEXT_4);
+            s.icon_color = Some(TEXT_4);
+            if k == Kind::Primary {
+                s.background = Some(Background::Color(SURFACE_3));
+                s.border_color = LINE;
+            }
+            s
+        }),
+        hovered: Box::new(move |f, _| bstyle(k, radius, true, false, f)),
+        pressed: Box::new(move |f, _| bstyle(k, radius, true, true, f)),
+    }
+}
+
+/// An outline icon, coloured like the text of the button it is in.
+pub fn icon(svg: &'static str) -> cosmic::widget::icon::Icon {
+    let mut h = cosmic::widget::icon::from_svg_bytes(svg.as_bytes());
+    h.symbolic = true;
+    cosmic::widget::icon::icon(h).size(18)
+}
+
+/// A toolbar button: icon and label, 44 px tall. An empty label makes a 44 px square with a tooltip.
+pub fn tool<'a, M: Clone + 'static>(svg: &'static str, label: &'a str, tip: &'a str, k: Kind, msg: Option<M>) -> Element<'a, M> {
+    let b = if label.is_empty() {
+        button::custom(widget::container(icon(svg)).center(Length::Fixed(44.))).padding(0).width(44).height(44)
+    } else {
+        let row = widget::row::with_capacity(2).push(icon(svg)).push(text(label).size(13)).spacing(8).align_y(Alignment::Center);
+        button::custom(row).padding([0, 14]).height(44)
+    };
+    let b = b.class(class(k, 12.)).on_press_maybe(msg);
+    if tip.is_empty() { b.into() } else { tooltip(b, text(tip).size(12), tooltip::Position::Bottom).into() }
+}
+
+/// A pill chip, 44 px tall; AI chips (`Kind::Ai`) get the spark icon.
+pub fn chip<'a, M: Clone + 'static>(label: &'a str, k: Kind, msg: Option<M>) -> Element<'a, M> {
+    let mut row = widget::row::with_capacity(2).spacing(8).align_y(Alignment::Center);
+    if k == Kind::Ai {
+        row = row.push(icon(SPARKLES).size(16));
+    }
+    button::custom(row.push(text(label).size(13))).padding([0, 16]).height(44).class(class(k, 999.)).on_press_maybe(msg).into()
+}
+
+/// A full-width list row (at least 44 px), ember-soft when selected.
+pub fn row<'a, M: Clone + 'static>(content: impl Into<Element<'a, M>>, selected: bool, msg: Option<M>) -> button::Button<'a, M> {
+    button::custom(content).padding([0, 12]).height(44).width(Length::Fill).class(class(if selected { Kind::Selected } else { Kind::Row }, 10.)).on_press_maybe(msg)
+}
+
+/// A flat surface with an optional 1 px border.
+pub fn surface<'a>(bg: Color, radius: f32, line: Option<Color>) -> cosmic::theme::Container<'a> {
+    cosmic::theme::Container::custom(move |_| widget::container::Style {
+        background: Some(Background::Color(bg)),
+        border: Border { color: line.unwrap_or(Color::TRANSPARENT), width: if line.is_some() { 1. } else { 0. }, radius: radius.into() },
+        text_color: Some(TEXT_1),
+        icon_color: Some(TEXT_2),
+        ..Default::default()
+    })
+}
+
+/// A 1 px hairline.
+pub fn hairline<'a, M: 'a>(vertical: bool) -> Element<'a, M> {
+    let c = widget::container(widget::Space::new());
+    let c = if vertical { c.width(1).height(Length::Fill) } else { c.width(Length::Fill).height(1) };
+    c.class(surface(LINE, 0., None)).into()
+}
+
+/// The toolbar strip on top of an app: surface-1, 60 px, a hairline under it.
+pub fn toolbar<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let mut r = widget::row::with_capacity(items.len()).spacing(4).align_y(Alignment::Center);
+    for i in items {
+        r = r.push(i);
+    }
+    widget::column::with_capacity(2)
+        .push(widget::container(r).padding([8, 12]).width(Length::Fill).class(surface(SURFACE_1, 0., None)))
+        .push(hairline(false))
+        .into()
+}
+
+/// Flexible space in a toolbar.
+pub fn fill<'a, M: 'a>() -> Element<'a, M> {
+    widget::Space::new().width(Length::Fill).into()
+}
+
+/// A section heading in a side panel (14/600, text-2).
+pub fn heading<'a>(s: impl Into<String>) -> cosmic::widget::Text<'a, Theme> {
+    text(s.into()).size(14).font(BOLD).class(cosmic::theme::Text::Color(TEXT_2))
+}
+
+/// A panel title (16, Space Grotesk 600).
+pub fn title<'a>(s: impl Into<String>) -> cosmic::widget::Text<'a, Theme> {
+    text(s.into()).size(16).font(HEADING).class(cosmic::theme::Text::Color(TEXT_1))
+}
+
+/// Metadata (12, text-3).
+pub fn meta<'a>(s: impl Into<String>) -> cosmic::widget::Text<'a, Theme> {
+    text(s.into()).size(12).class(cosmic::theme::Text::Color(TEXT_3))
+}
+
+/// Body text (14, text-1).
+pub fn body<'a>(s: impl Into<String>) -> cosmic::widget::Text<'a, Theme> {
+    text(s.into()).size(14).class(cosmic::theme::Text::Color(TEXT_1))
+}
+
+/// A label: value line for a details panel.
+pub fn field<'a, M: 'a>(k: &str, v: impl Into<String>) -> Element<'a, M> {
+    widget::column::with_capacity(2).push(meta(k.to_string())).push(text(v.into()).size(13).class(cosmic::theme::Text::Color(TEXT_1))).spacing(2).into()
+}
+
+macro_rules! svg {
+    ($name:ident, $body:literal) => {
+        pub const $name: &str = concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##,
+            $body,
+            "</svg>"
+        );
+    };
+}
+
+svg!(FOLDER, r#"<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>"#);
+svg!(ROTATE_LEFT, r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>"#);
+svg!(ROTATE_RIGHT, r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#);
+svg!(CROP, r#"<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>"#);
+svg!(PLAY, r#"<path d="M6 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L7.5 3.64A1 1 0 0 0 6 4.5z"/>"#);
+svg!(PAUSE, r#"<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>"#);
+svg!(IMAGE, r#"<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>"#);
+svg!(SPARKLES, r#"<path d="M9.94 15.5a2 2 0 0 0-1.44-1.44l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0l1.58 6.14a2 2 0 0 0 1.44 1.44l6.13 1.58a.5.5 0 0 1 0 .96l-6.13 1.58a2 2 0 0 0-1.44 1.44l-1.58 6.14a.5.5 0 0 1-.96 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>"#);
+svg!(TRASH, r#"<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/>"#);
+svg!(PREV, r#"<path d="m15 18-6-6 6-6"/>"#);
+svg!(NEXT, r#"<path d="m9 18 6-6-6-6"/>"#);
+svg!(UP, r#"<path d="m18 15-6-6-6 6"/>"#);
+svg!(DOWN, r#"<path d="m6 9 6 6 6-6"/>"#);
+svg!(INFO, r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#);
+svg!(SAVE, r#"<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>"#);
+svg!(FLIP_H, r#"<path d="M8 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h3"/><path d="M16 3h3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-3"/><path d="M12 20v2"/><path d="M12 14v2"/><path d="M12 8v2"/><path d="M12 2v2"/>"#);
+svg!(FLIP_V, r#"<path d="M21 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v3"/><path d="M21 16v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/>"#);
+svg!(FIT, r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#);
+svg!(SEARCH, r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#);
+svg!(ZOOM_IN, r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/>"#);
+svg!(ZOOM_OUT, r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/>"#);
+svg!(OPEN_WITH, r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#);
+svg!(DISC, r#"<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="2"/>"#);
+svg!(USER, r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#);
+svg!(MUSIC, r#"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"#);
+svg!(QUEUE, r#"<path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/>"#);
+svg!(SKIP_BACK, r#"<path d="M19 20 9 12l10-8z"/><path d="M5 19V5"/>"#);
+svg!(SKIP_FORWARD, r#"<path d="m5 4 10 8-10 8z"/><path d="M19 5v14"/>"#);
+svg!(SHUFFLE, r#"<path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.97a4 4 0 0 0 3.3-1.7l5.45-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.97a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.04a4 4 0 0 1-3.3-1.8l-.36-.45"/>"#);
+svg!(REPEAT, r#"<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>"#);
+svg!(VOLUME, r#"<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.41 7.59A1.4 1.4 0 0 1 5.42 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.42a1.4 1.4 0 0 1 .99.41l3.39 3.39A.7.7 0 0 0 11 19.3z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.36 18.36a9 9 0 0 0 0-12.72"/>"#);
+svg!(MUTED, r#"<path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.41 7.59A1.4 1.4 0 0 1 5.42 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.42a1.4 1.4 0 0 1 .99.41l3.39 3.39A.7.7 0 0 0 11 19.3z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>"#);
+svg!(HIGHLIGHT, r#"<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>"#);
+svg!(NOTE, r#"<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/>"#);
+svg!(SIGN, r#"<path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z"/>"#);
+svg!(EDIT_DOC, r#"<path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.38 15.63a1 1 0 1 0-3-3l-5.01 5.01a2 2 0 0 0-.51.85l-.84 2.87a.5.5 0 0 0 .62.62l2.87-.84a2 2 0 0 0 .85-.51z"/>"#);
+svg!(MOON, r#"<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>"#);
+svg!(PANEL_LEFT, r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#);
+svg!(PANEL_RIGHT, r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>"#);
+svg!(TEXT, r#"<path d="M17 6H3"/><path d="M21 12H3"/><path d="M15 18H3"/>"#);
+svg!(PRINT, r#"<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"/><rect x="6" y="14" width="12" height="8" rx="1"/>"#);
+svg!(COPY, r#"<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>"#);
+svg!(OUTLINE, r#"<path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/>"#);
+svg!(CLOSE, r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#);
+svg!(CHECK, r#"<path d="M20 6 9 17l-5-5"/>"#);
+svg!(UNDO, r#"<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#);
+svg!(PLUS, r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#);
+svg!(MINUS, r#"<path d="M5 12h14"/>"#);
+svg!(REFRESH, r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#);
+svg!(REPEAT_ONE, r#"<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/>"#);
+svg!(BACK, r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#);
