@@ -68,7 +68,8 @@ for try in 1 2 3; do pacman -Syu \$C --noconfirm --needed \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings cosmic-workspaces cosmic-notifications cosmic-launcher cosmic-screenshot \
     inter-font ttf-jetbrains-mono ttf-carlito ttf-caladea ttf-liberation noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
     mesa vulkan-swrast spice-vdagent qemu-guest-agent networkmanager \
-    sudo polkit xdg-user-dirs btrfs-progs && break
+    sudo polkit xdg-user-dirs btrfs-progs \
+    uutils-coreutils sudo-rs ntpd-rs fish starship ripgrep fd bat eza zoxide bottom ouch helix && break
     [ \$try = 3 ] && exit 1
 done
 
@@ -96,9 +97,13 @@ userdel -r alarm 2>/dev/null || true
 passwd -l root
 # iskra-agent's pointer is a uinput device (etc/udev/rules.d/70-iskra-agent.rules).
 groupadd -r iskra-agent
-useradd -m -G wheel,iskra-agent -s /bin/bash iskra
+useradd -m -G wheel,iskra-agent -s /usr/bin/fish iskra
 passwd -d iskra  # empty: set one with passwd on first login (docs/LINUX-DESKTOP.md)
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel; chmod 440 /etc/sudoers.d/wheel
+# Rust tools as the defaults (docs/LINUX-DESKTOP.md): sudo is sudo-rs (same sudoers and PAM; GNU
+# sudo stays as the fallback), fish for new users, uutils at fish's prompt (etc/fish/conf.d).
+ln -sf /usr/bin/sudo-rs /usr/local/bin/sudo; ln -sf /usr/bin/visudo-rs /usr/local/bin/visudo
+useradd -D -s /usr/bin/fish >/dev/null
 echo iskra > /etc/hostname
 # Polish too: Iskra Run's "Polish language" starts Windows apps with LANG=pl_PL.UTF-8.
 sed -i -e "s/^#en_US.UTF-8/en_US.UTF-8/" -e "s/^#pl_PL.UTF-8/pl_PL.UTF-8/" /etc/locale.gen; locale-gen >/dev/null
@@ -115,7 +120,8 @@ F
 mkdir -p /usr/share/icons/Iskra/64
 cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
-systemctl enable iskra-splash greetd NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
+systemctl enable iskra-splash greetd NetworkManager spice-vdagentd qemu-guest-agent ntpd-rs
+systemctl disable systemd-timesyncd 2>/dev/null || true  # ntpd-rs keeps the time
 bootctl install --esp-path=/boot --no-variables >/dev/null
 cat > /boot/loader/loader.conf <<L
 timeout 0

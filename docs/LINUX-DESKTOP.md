@@ -20,6 +20,7 @@ cosmic-bg 16 MB); with Hyprland it was 0.37 GB. Whisper is loaded only while it 
 | Apps | COSMIC Terminal, Files, Text Editor and Settings (Rust), and Chromium |
 | Look | Dusk wallpaper, Papirus icons, Inter and JetBrains Mono, COSMIC apps in Iskra's colours |
 | Login | greetd: straight into the desktop as `iskra` |
+| Shell and tools | fish (with starship) and Rust tools: uutils coreutils, sudo-rs, ntpd-rs, ripgrep, fd, bat, eza, zoxide, bottom, ouch, helix (below) |
 
 Safer than the stock Arch Linux ARM image: the default `alarm`/`root` logins are removed or
 locked. The `iskra` user starts with **no password**: run `passwd` first, then in
@@ -27,6 +28,28 @@ locked. The `iskra` user starts with **no password**: run `passwd` first, then i
 
 Why not KDE Plasma: KWin and Plasma are C++ and Qt and need several times the memory. The ideas
 worth having are written again in Rust instead, such as KRunner (below).
+
+## Rust command-line tools
+
+The base tools are Rust where Arch Linux ARM packages a Rust version (`linux/build-image.sh`):
+
+- **sudo**: `sudo` is sudo-rs (`/usr/local/bin/sudo`, and `visudo` too). It uses the same
+  `/etc/sudoers`, `sudoers.d/wheel` and PAM `sudo` file. GNU sudo stays installed as
+  `/usr/bin/sudo`, the fallback.
+- **Time**: ntpd-rs (`ntp-ctl status`) instead of systemd-timesyncd.
+- **Shell**: fish is the login shell of `iskra` and of new users (`useradd -D`). `/bin/sh` and bash
+  stay for scripts; greetd starts the session through `/bin/sh` either way.
+- **coreutils**: uutils (Arch's `uu-*` commands), used only at fish's prompt.
+  `/etc/fish/conf.d/iskra.fish` turns them into fish functions named `ls`, `cp` and so on, except
+  where fish has a builtin. Functions are not passed to programs, so pacman, makepkg and every
+  script still run GNU coreutils, which pacman depends on.
+- **Abbreviations** at the prompt: `ls`→`eza`, `ll`/`la`/`tree` (eza), `cat`→`bat`,
+  `top`→`btm` (bottom), `hx`→`helix`. `z` is zoxide and the prompt is starship. Also installed:
+  `rg` (ripgrep), `fd` and `ouch` (archives).
+
+Not packaged for ARM yet, so not in the image: uutils findutils and diffutils, zlib-rs, Zed and
+busd. On the serial console fish waits 10 s on its first prompt, because a plain serial line does
+not answer its terminal query. Run `exec bash` there if you need to.
 
 ## Search (Super)
 
