@@ -592,7 +592,11 @@ impl App {
 
     fn cover_img(&self, h: Option<&Handle>, size: f32, radius: f32) -> Element<'_, Msg> {
         match h {
-            Some(h) => widget::image(h.clone()).content_fit(ContentFit::Cover).width(size).height(size).border_radius([radius; 4]).into(),
+            Some(h) => widget::container(widget::image(h.clone()).content_fit(ContentFit::Cover).width(size).height(size).border_radius([radius; 4]))
+                .width(size)
+                .height(size)
+                .clip(true)
+                .into(),
             None => widget::container(style::icon(style::MUSIC).size((size / 3.).clamp(16., 48.) as u16))
                 .center(Length::Fixed(size))
                 .class(style::surface(style::SURFACE_3, radius, Some(style::LINE)))

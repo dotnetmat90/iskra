@@ -34,8 +34,10 @@ pub const PAPER: Color = hex(0xF4F1EC);
 pub const INK: Color = hex(0x2A2622);
 
 pub const FONT: cosmic::font::Font = cosmic::font::Font::with_name("Inter");
+// ponytail: DESIGN.md wants Space Grotesk for headings; the image has no such font yet, so Inter
+// Display (installed) stands in. Switch the name once the font is in linux/build-image.sh.
 pub const HEADING: cosmic::font::Font =
-    cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..cosmic::font::Font::with_name("Space Grotesk") };
+    cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..cosmic::font::Font::with_name("Inter Display") };
 pub const BOLD: cosmic::font::Font = cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..FONT };
 
 /// The app theme: graphite surfaces, the ember accent (focus rings, selection, sliders).
@@ -148,7 +150,7 @@ pub fn tool<'a, M: Clone + 'static>(svg: &'static str, label: &'a str, tip: &'a 
         button::custom(widget::container(icon(svg)).center(Length::Fixed(44.))).padding(0).width(44).height(44)
     } else {
         let row = widget::row::with_capacity(2).push(icon(svg)).push(text(label).size(13)).spacing(8).align_y(Alignment::Center);
-        button::custom(row).padding([0, 14]).height(44)
+        button::custom(widget::container(row).center_y(Length::Fill)).padding([0, 14]).height(44)
     };
     let b = b.class(class(k, 12.)).on_press_maybe(msg);
     if tip.is_empty() { b.into() } else { tooltip(b, text(tip).size(12), tooltip::Position::Bottom).into() }
@@ -160,12 +162,12 @@ pub fn chip<'a, M: Clone + 'static>(label: &'a str, k: Kind, msg: Option<M>) -> 
     if k == Kind::Ai {
         row = row.push(icon(SPARKLES).size(16));
     }
-    button::custom(row.push(text(label).size(13))).padding([0, 16]).height(44).class(class(k, 999.)).on_press_maybe(msg).into()
+    button::custom(widget::container(row.push(text(label).size(13))).center_y(Length::Fill)).padding([0, 16]).height(44).class(class(k, 999.)).on_press_maybe(msg).into()
 }
 
 /// A full-width list row (at least 44 px), ember-soft when selected.
 pub fn row<'a, M: Clone + 'static>(content: impl Into<Element<'a, M>>, selected: bool, msg: Option<M>) -> button::Button<'a, M> {
-    button::custom(content).padding([0, 12]).height(44).width(Length::Fill).class(class(if selected { Kind::Selected } else { Kind::Row }, 10.)).on_press_maybe(msg)
+    button::custom(widget::container(content).center_y(Length::Fill)).padding([0, 12]).height(44).width(Length::Fill).class(class(if selected { Kind::Selected } else { Kind::Row }, 10.)).on_press_maybe(msg)
 }
 
 /// A flat surface with an optional 1 px border.
