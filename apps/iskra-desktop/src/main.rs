@@ -32,7 +32,6 @@ use iced::window::Id;
 use iced::{alignment, border, keyboard, Background, Border, Color, Element, Event, Font, Length, Subscription, Task, Theme};
 
 /// Every window and desktop at a glance.
-const TASK_VIEW: &str = "cosmic-workspaces";
 /// The card and the menu of an app in the panel.
 const CARD_W: u32 = 300;
 const MENU_W: u32 = 230;
@@ -44,7 +43,6 @@ const PINNED: [Kind; 5] = [Kind::Files, Kind::Web, Kind::Terminal, Kind::Editor,
 const STARTING: Duration = Duration::from_secs(45);
 /// The taskbar's start button and search box, before the apps.
 const START_W: u32 = 48;
-const SEARCH_W: u32 = 300;
 /// The corners of popups and cards.
 const POPUP_R: u32 = 8;
 /// The top bar, as macOS has it: the active app, CPU and memory, and the busiest processes.
@@ -59,13 +57,13 @@ const LINE: u32 = 0x2c3039;
 const LINE_STRONG: u32 = 0x3a3e48;
 const TEXT_1: u32 = 0xecedef;
 const TEXT_2: u32 = 0xc9ccd3;
+const TEXT_3: u32 = 0xa3a7b0;
 /// A window pill on the taskbar, and the gap between pills.
 const PILL_W: u32 = 200;
 const PILL_GAP: u32 = 4;
 #[cfg(target_os = "redox")]
 const VOLUME: &str = "/scheme/audio/volume";
 /// A pinned tile in the start menu.
-const TILE: f32 = 100.0;
 const SETTINGS: &str = "cosmic-settings";
 const USER_SETTINGS: &str = "cosmic-settings users";
 /// Linux's `shutdown` waits a minute; Redox's acts at once.
@@ -121,8 +119,6 @@ struct Tile {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Popup {
     Launcher,
-    /// The search bar (the taskbar's search box), as KDE's KRunner.
-    Runner,
     Calendar,
     Settings,
     Power,
@@ -133,6 +129,15 @@ enum Popup {
     Panel,
     /// The right-click menu of a tile.
     Menu(usize),
+}
+
+/// A "pick up where you left off" card in the Hub: an entry of Iskra History.
+struct Recent {
+    id: u64,
+    title: String,
+    /// "Iskra Writer · closed 5 min ago"
+    state: String,
+    thumb: Option<iced::widget::image::Handle>,
 }
 
 /// The AI panel: the chat, what is being written, and the key.
@@ -171,8 +176,9 @@ struct App {
     /// CPU and memory use, the busiest processes, and the last minute of CPU use (oldest first).
     stats: Option<Stats>,
     cpu_history: Vec<u8>,
-    /// What "show desktop" minimised.
-    hidden: Vec<u64>,
+    /// The Hub's recent work (from `iskra-history list`), and whether it shows all apps instead.
+    recent: Vec<Recent>,
+    all_apps: bool,
     panel: Id,
     top: Id,
     popup: Option<(Popup, Id)>,
@@ -223,9 +229,6 @@ struct Icons {
     user: svg::Handle,
     sparkles: svg::Handle,
     send: svg::Handle,
-    search: svg::Handle,
-    bell: svg::Handle,
-    layers: svg::Handle,
     wifi: svg::Handle,
     bluetooth: svg::Handle,
     moon: svg::Handle,
@@ -261,7 +264,8 @@ enum Message {
     HoverDue(u64),
     Activate(Vec<u64>),
     Minimize(Vec<u64>),
-    ShowDesktop,
+    /// The Hub: all apps, or back to recent work.
+    AllApps,
     Stats(Stats),
     /// End these processes (SIGTERM).
     End(Vec<u32>),
@@ -393,6 +397,78 @@ fn pill(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
             border: Border { color: edge, width: 1.0, radius: border::radius(10.0) },
             ..Default::default()
         }
+    }
+}
+
+/// A card (DESIGN.md §4): `surface-3` with a hairline, stronger under the pointer.
+fn card(_: &Theme, status: button::Status) -> button::Style {
+    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(rgb(SURFACE_3))),
+        text_color: rgb(TEXT_1),
+        border: Border { color: rgb(if hover { LINE_STRONG } else { LINE }), width: 1.0, radius: border::radius(14.0) },
+        ..Default::default()
+    }
+}
+
+/// A quiet button: no fill, a hairline.
+fn quiet(_: &Theme, status: button::Status) -> button::Style {
+    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: hover.then(|| Background::Color(rgb(SURFACE_3))),
+        text_color: rgb(TEXT_1),
+        border: Border { color: rgb(LINE), width: 1.0, radius: border::radius(12.0) },
+        ..Default::default()
+    }
+}
+
+/// An AI suggestion: a chip in the ember tint.
+fn ai_chip(_: &Theme, status: button::Status) -> button::Style {
+    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(Background::Color(rgb(if hover { 0x3a2a20 } else { 0x2e211a }))),
+        text_color: rgb(0xffd2b3),
+        border: Border { color: rgb(0x5a3a27), width: 1.0, radius: border::radius(999.0) },
+        ..Default::default()
+    }
+}
+
+/// The Hub's recent work: the newest Iskra History entries of `n` different titles.
+fn recent(n: usize) -> Vec<Recent> {
+    let Ok(out) = Command::new("iskra-history").arg("list").output() else { return Vec::new() };
+    let Ok(list) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return Vec::new() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut cards = Vec::new();
+    for e in list["entries"].as_array().into_iter().flatten() {
+        let full = e["title"].as_str().unwrap_or_default();
+        if full.is_empty() || seen.contains(&full) {
+            continue;
+        }
+        seen.push(full);
+        // "faza1.docx — Iskra Writer": the document, then the app.
+        let (title, app) = full.rsplit_once(" — ").or_else(|| full.rsplit_once(" - ")).unwrap_or((full, ""));
+        let when = match e["open"].as_bool() {
+            Some(true) => "open now".to_string(),
+            _ => ago(now.saturating_sub(e["until"].as_u64().unwrap_or(now))),
+        };
+        let state = if app.is_empty() { when } else { format!("{app} · {when}") };
+        let thumb = e["thumb"].as_str().filter(|p| std::path::Path::new(p).exists()).map(iced::widget::image::Handle::from_path);
+        cards.push(Recent { id: e["id"].as_u64().unwrap_or(0), title: title.to_string(), state, thumb });
+        if cards.len() == n {
+            break;
+        }
+    }
+    cards
+}
+
+/// How long ago a window closed, `ms` milliseconds back.
+fn ago(ms: u64) -> String {
+    match ms / 60_000 {
+        0 => "closed just now".into(),
+        m @ 1..=59 => format!("closed {m} min ago"),
+        m @ 60..=1439 => format!("closed {} h ago", m / 60),
+        m => format!("closed {} d ago", m / 1440),
     }
 }
 
@@ -788,7 +864,8 @@ impl App {
             clicked: None,
             stats: None,
             cpu_history: Vec::new(),
-            hidden: Vec::new(),
+            recent: Vec::new(),
+            all_apps: false,
             panel,
             top,
             popup: None,
@@ -831,9 +908,6 @@ impl App {
                 user: load(icons::user()),
                 sparkles: load(icons::sparkles()),
                 send: load(icons::send()),
-                search: load(icons::search()),
-                bell: load(icons::bell()),
-                layers: load(icons::layers()),
                 wifi: load(icons::wifi()),
                 bluetooth: load(icons::bluetooth()),
                 moon: load(icons::moon()),
@@ -1068,7 +1142,11 @@ impl App {
         if id == self.panel || id == self.top {
             Some(0)
         } else if self.card.is_some_and(|(_, card)| card == id) || self.popup.is_some_and(|(_, popup)| popup == id) {
-            Some(if self.popup.is_some_and(|(p, popup)| p == Popup::Settings && popup == id) { 0 } else { POPUP_R })
+            Some(match self.popup {
+                Some((Popup::Settings, popup)) if popup == id => 0,
+                Some((Popup::Launcher, popup)) if popup == id => 20,
+                _ => POPUP_R,
+            })
         } else {
             None
         }
@@ -1084,20 +1162,17 @@ impl App {
         }
         let id = Id::unique();
         self.popup = Some((popup, id));
-        let mut left = 0;
+        let (mut left, mut bottom) = (0, 0);
         let (namespace, side, size) = match popup {
+            // The Hub floats 24 px from the screen's edge and the taskbar (DESIGN.md §5).
             Popup::Launcher => {
                 self.apps = apps();
-                // Above the start button.
                 self.files = search_files();
-                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (650, self.screen.1.saturating_sub(self.config.size + self.top_h()).clamp(400, 640)))
-            }
-            // Above the search box; it grows upwards with the results.
-            Popup::Runner => {
-                self.apps = apps();
-                self.files = search_files();
-                left = START_W as i32;
-                ("iskra-runner", Anchor::BOTTOM | Anchor::LEFT, (RUNNER_W, runner_height(&[])))
+                self.recent = recent(3);
+                self.all_apps = false;
+                (left, bottom) = (24, 24);
+                let room = self.screen.1.saturating_sub(self.config.size + self.top_h() + 48);
+                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (680, room.clamp(400, 620)))
             }
             // The tray's popups: the bottom right corner, above the clock.
             Popup::Calendar => ("iskra-calendar", Anchor::BOTTOM | Anchor::RIGHT, (320, 330)),
@@ -1130,7 +1205,7 @@ impl App {
             namespace: namespace.into(),
             keyboard_interactivity: KeyboardInteractivity::Exclusive,
             anchor: side,
-            margin: IcedMargin { top: 0, right: 0, bottom: 0, left },
+            margin: IcedMargin { top: 0, right: 0, bottom, left },
             size: Some((Some(size.0), (size.1 > 0).then_some(size.1))),
             ..Default::default()
         }))
@@ -1247,16 +1322,6 @@ impl App {
                 self.request_each("minimize", &ids);
                 return Task::batch([self.close_card(), self.close_popup()]);
             }
-            Message::ShowDesktop => {
-                let shown: Vec<u64> = self.windows.iter().filter(|w| !w.minimized).map(|w| w.id).collect();
-                if shown.is_empty() {
-                    let hidden = std::mem::take(&mut self.hidden);
-                    self.request_each("activate", &hidden);
-                } else {
-                    self.request_each("minimize", &shown);
-                    self.hidden = shown;
-                }
-            }
             Message::Stats(stats) => {
                 // 30 samples of 2 s.
                 self.cpu_history.push(stats.cpu);
@@ -1271,8 +1336,9 @@ impl App {
                 }
             }
             Message::Toggle(popup) => return self.toggle(popup),
+            Message::AllApps => self.all_apps = !self.all_apps,
             // Only now can the new surface's search field take the focus.
-            Message::Focused(id) if matches!(self.popup, Some((Popup::Launcher | Popup::Runner, p)) if p == id) => {
+            Message::Focused(id) if matches!(self.popup, Some((Popup::Launcher, p)) if p == id) => {
                 return text_input::focus(self.search.clone());
             }
             Message::Focused(id) if self.popup == Some((Popup::Ai, id)) => {
@@ -1297,11 +1363,6 @@ impl App {
                 self.query = q;
                 self.hits = self.search();
                 self.pick = runner::best(&self.hits);
-                if let Some((Popup::Runner, id)) = self.popup {
-                    // The compositor takes the keyboard from a layer surface it reconfigures: give it back.
-                    let size = set_size(id, Some(RUNNER_W), Some(runner_height(&self.hits)));
-                    return Task::batch([size, text_input::focus(self.search.clone())]);
-                }
             }
             Message::Launch(exec) => return self.launch(&exec),
             // Enter runs the highlighted result.
@@ -1407,8 +1468,7 @@ impl App {
 
     fn view(&self, id: Id) -> Element<'_, Message> {
         match self.popup {
-            Some((Popup::Launcher, p)) if p == id => self.launcher(),
-            Some((Popup::Runner, p)) if p == id => self.runner(),
+            Some((Popup::Launcher, p)) if p == id => self.hub(),
             Some((Popup::Settings, p)) if p == id => self.settings(),
             Some((Popup::Calendar, p)) if p == id => self.calendar(),
             Some((Popup::Power, p)) if p == id => self.power_menu(),
@@ -1905,127 +1965,157 @@ impl App {
     }
 
     /// The start menu: a rail (you, settings, power), every app from A to Z, and pinned tiles.
-    fn launcher(&self) -> Element<'_, Message> {
+    /// The Hub (DESIGN.md §4 and §5): one ask bar, then recent work with its state, pinned
+    /// apps, AI suggestions, and the account. A query shows what it finds instead.
+    fn hub(&self) -> Element<'_, Message> {
         let middle = alignment::Vertical::Center;
-        let search = text_input("Type to search", &self.query)
+        let heading = |t: &'static str| text(t).size(14).color(rgb(TEXT_2));
+        let one_line = iced::widget::text::Wrapping::None;
+
+        let field = text_input("Ask, find a file or app, or type > for a command", &self.query)
             .id(self.search.clone())
             .on_input(Message::Query)
             .on_submit(Message::LaunchFirst)
-            .size(14)
-            .padding([8, 10])
-            .style(|theme, status| {
-                let focused = matches!(status, text_input::Status::Focused);
-                let mut style = text_input::default(theme, status);
-                style.background = Background::Color(white(0.07));
-                style.border = Border { color: if focused { ACCENT } else { white(0.14) }, width: 1.0, radius: border::radius(4.0) };
-                style
-            });
-
-        // The rail: the person at the bottom, as the other menus have it.
-        let rail_button = |handle, message| {
-            button(container(icon(handle, 18.0)).center(44)).padding(0).style(square(false)).on_press(message)
-        };
-        let rail = column![
-            vertical_space(),
-            rail_button(&self.icons.user, Message::Launch(USER_SETTINGS.into())),
-            rail_button(&self.icons.sliders, Message::Launch(SETTINGS.into())),
-            rail_button(&self.icons.power, Message::Toggle(Popup::Power)),
-        ]
-        .width(44)
-        .height(Length::Fill);
-
-        // A to Z, under their first letters; a search shows what every runner finds.
-        let list: Element<'_, Message> = if self.query.trim().is_empty() {
-            let mut sorted: Vec<&AppEntry> = self.apps.iter().collect();
-            sorted.sort_by_key(|a| a.name.to_lowercase());
-            let mut list = Column::new().spacing(1);
-            let mut last = None;
-            for a in sorted {
-                let letter = a.name.chars().next().filter(|c| c.is_alphabetic()).map_or('#', |c| c.to_ascii_uppercase());
-                if last != Some(letter) {
-                    last = Some(letter);
-                    list = list.push(container(text(letter.to_string()).size(13).color(ACCENT)).padding([6, 10]));
-                }
-                let row = row![icon(&a.icon, 26.0), text(short(&a.name, 30)).size(13)].spacing(10).align_y(middle);
-                list = list.push(
-                    button(row).width(Length::Fill).padding([5, 10]).style(square(false)).on_press(Message::Launch(a.exec.clone())),
-                );
-            }
-            scrollable(list).height(Length::Fill).into()
-        } else {
-            self.results()
-        };
-        let apps = column![search, list].spacing(10).width(260).height(Length::Fill);
-
-        // Pinned: rounded squares, three to a row.
-        let pinned: Vec<&AppEntry> = PINNED.iter().filter_map(|k| self.apps.iter().find(|a| a.kind == *k)).collect();
-        let mut tiles = Column::new().spacing(6);
-        for three in pinned.chunks(3) {
-            let mut line = Row::new().spacing(6);
-            for a in three {
-                let face = column![icon(&a.icon, 40.0), text(short(&a.name, 14)).size(12)]
-                    .spacing(8)
-                    .align_x(alignment::Horizontal::Center);
-                let tile = button(container(face).center(Length::Fill))
-                    .width(TILE)
-                    .height(TILE)
-                    .padding(0)
-                    .style(|_: &Theme, status| {
-                        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                        button::Style {
-                            background: Some(Background::Color(Color { a: if hover { 0.34 } else { 0.2 }, ..ACCENT })),
-                            border: Border { color: white(if hover { 0.3 } else { 0.08 }), width: 1.0, radius: border::radius(6.0) },
-                            text_color: white(0.95),
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(Message::Launch(a.exec.clone()));
-                line = line.push(tile);
-            }
-            tiles = tiles.push(line);
-        }
-        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
-        let pinned = column![
-            text(format!("Good to see you, {user}")).size(13).color(white(0.65)),
-            text("Pinned").size(15),
-            tiles
-        ]
-        .spacing(12);
-
-        let body = row![rail, apps, container(pinned).padding([4, 8])].spacing(10).height(Length::Fill);
-        container(body).padding([12, 6]).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
-    }
-
-    /// The search: above the taskbar's search box, its results over the field.
-    fn runner(&self) -> Element<'_, Message> {
-        let field = text_input("Search apps, windows, files and settings, calculate, or ask AI", &self.query)
-            .id(self.search.clone())
-            .on_input(Message::Query)
-            .on_submit(Message::LaunchFirst)
-            .size(18)
-            .padding([10, 4])
+            .size(15)
+            .padding([10, 0])
             .style(|theme, status| {
                 let mut style = text_input::default(theme, status);
                 style.background = Background::Color(Color::TRANSPARENT);
                 style.border = Border::default();
+                style.placeholder = rgb(TEXT_3);
+                style.value = rgb(TEXT_1);
                 style
             });
-        let bar = row![icon(&self.icons.spark, 22.0), field]
-            .spacing(12)
-            .padding([0, 18])
-            .height(RUNNER_BAR as f32)
-            .align_y(alignment::Vertical::Center);
-        // The field at the bottom, by the taskbar; the results above it.
-        let mut body = column![];
-        if !self.hits.is_empty() {
-            let rule = container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
-                background: Some(Background::Color(white(0.12))),
+        let kbd = container(text("Enter").size(12).color(rgb(TEXT_2))).padding([2, 6]).style(|_: &Theme| container::Style {
+            border: Border { color: rgb(LINE_STRONG), width: 1.0, radius: border::radius(6.0) },
+            ..Default::default()
+        });
+        let ask = container(row![icon(&self.icons.spark, 20.0), field, kbd].spacing(12).align_y(middle))
+            .padding([0, 16])
+            .height(52)
+            .align_y(middle)
+            .style(|_: &Theme| container::Style {
+                background: Some(Background::Color(rgb(SURFACE_3))),
+                border: Border { color: ACCENT, width: 1.0, radius: border::radius(14.0) },
                 ..Default::default()
             });
-            body = body.push(container(self.results()).padding([6, 8])).push(rule);
+
+        let body: Element<'_, Message> = if !self.query.trim().is_empty() {
+            self.results()
+        } else if self.all_apps {
+            self.all_apps_list()
+        } else {
+            let mut body = column![].spacing(12);
+            if !self.recent.is_empty() {
+                let cards = Row::with_children(self.recent.iter().map(|r| {
+                    let thumb: Element<'_, Message> = match &r.thumb {
+                        Some(h) => iced::widget::image(h.clone()).width(Length::Fill).height(96).content_fit(iced::ContentFit::Cover).into(),
+                        None => container(horizontal_space()).width(Length::Fill).height(96).style(|_: &Theme| container::Style {
+                            background: Some(Background::Color(rgb(0x1a1d23))),
+                            border: Border { radius: border::radius(8.0), ..Default::default() },
+                            ..Default::default()
+                        })
+                        .into(),
+                    };
+                    let face = column![
+                        thumb,
+                        text(short(&r.title, 26)).size(14).color(rgb(TEXT_1)).wrapping(one_line),
+                        text(short(&r.state, 34)).size(12).color(rgb(TEXT_3)).wrapping(one_line)
+                    ]
+                    .spacing(6);
+                    button(face)
+                        .width(Length::FillPortion(1))
+                        .padding(12)
+                        .style(card)
+                        .on_press(Message::Launch(format!("iskra-history restore id={}", r.id)))
+                        .into()
+                }))
+                .spacing(12);
+                body = body.push(heading("Pick up where you left off")).push(cards);
+            }
+            let pinned = Row::with_children(self.pinned().into_iter().map(|a| {
+                let face = column![icon(&a.icon, 36.0), text(short(&a.name, 12)).size(12).color(rgb(TEXT_2)).wrapping(one_line)]
+                    .spacing(8)
+                    .align_x(alignment::Horizontal::Center);
+                button(container(face).center_x(Length::Fill).padding([10, 0]))
+                    .width(Length::FillPortion(1))
+                    .padding(0)
+                    .style(pill(false))
+                    .on_press(Message::Launch(a.exec.clone()))
+                    .into()
+            }))
+            .spacing(8);
+            body = body.push(heading("Pinned")).push(pinned);
+            // AI, always in the ember tint: questions for the AI panel.
+            let mut ideas = vec!["Summarize what I did today".to_string()];
+            if let Some(r) = self.recent.first() {
+                ideas.push(format!("Where was I in {}?", short(&r.title, 22)));
+            }
+            ideas.push("Tidy my Downloads folder".into());
+            let chips = Row::with_children(ideas.into_iter().map(|idea| {
+                button(text(idea.clone()).size(13).color(rgb(0xffd2b3)).wrapping(one_line))
+                    .padding([8, 12])
+                    .style(ai_chip)
+                    .on_press(Message::AskAi(idea))
+                    .into()
+            }))
+            .spacing(8);
+            body.push(heading("For right now")).push(chips).into()
+        };
+
+        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
+        let round = |handle, message| button(container(icon(handle, 18.0)).center(36)).padding(0).style(square(false)).on_press(message);
+        let who = button(row![icon(&self.icons.user, 18.0), text(user).size(13).color(rgb(TEXT_1))].spacing(10).align_y(middle))
+            .padding([8, 10])
+            .style(square(false))
+            .on_press(Message::Launch(USER_SETTINGS.into()));
+        let all = button(text(if self.all_apps { "Back" } else { "All apps" }).size(13).color(rgb(TEXT_1)))
+            .padding([8, 14])
+            .style(quiet)
+            .on_press(Message::AllApps);
+        let account = row![who, horizontal_space(), all, round(&self.icons.sliders, Message::Launch(SETTINGS.into())), round(&self.icons.power, Message::Toggle(Popup::Power))]
+            .spacing(8)
+            .align_y(middle);
+        let rule = container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
+            background: Some(Background::Color(rgb(LINE))),
+            ..Default::default()
+        });
+
+        let hub = column![ask, container(body).height(Length::Fill), rule, account].spacing(16);
+        container(hub).padding(20).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style {
+            background: Some(Background::Color(Color { a: 0.94, ..rgb(0x1c1f26) })),
+            border: Border { color: rgb(LINE), width: 1.0, radius: border::radius(20.0) },
+            text_color: Some(rgb(TEXT_1)),
+            ..Default::default()
+        })
+        .into()
+    }
+
+    /// Six apps for the Hub: Iskra Writer, then the main kinds.
+    fn pinned(&self) -> Vec<&AppEntry> {
+        let writer = self.apps.iter().find(|a| a.name.contains("Writer"));
+        let mut list: Vec<&AppEntry> = writer.into_iter().chain(PINNED.iter().filter_map(|k| self.apps.iter().find(|a| a.kind == *k))).collect();
+        list.dedup_by_key(|a| a.exec.clone());
+        list.truncate(6);
+        list
+    }
+
+    /// Every app, A to Z under their first letters.
+    fn all_apps_list(&self) -> Element<'_, Message> {
+        let mut sorted: Vec<&AppEntry> = self.apps.iter().collect();
+        sorted.sort_by_key(|a| a.name.to_lowercase());
+        let mut list = Column::new().spacing(2);
+        let mut last = None;
+        for a in sorted {
+            let letter = a.name.chars().next().filter(|c| c.is_alphabetic()).map_or('#', |c| c.to_ascii_uppercase());
+            if last != Some(letter) {
+                last = Some(letter);
+                list = list.push(container(text(letter.to_string()).size(12).color(rgb(TEXT_3))).padding([6, 10]));
+            }
+            let line = row![icon(&a.icon, 24.0), text(short(&a.name, 40)).size(14)].spacing(12).align_y(alignment::Vertical::Center);
+            list = list.push(button(line).width(Length::Fill).height(44).padding([0, 10]).style(square(false)).on_press(Message::Launch(a.exec.clone())));
         }
-        let body = body.push(bar);
-        container(body).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
+        scrollable(list).height(Length::Fill).into()
     }
 
     /// The search's results, grouped by where they come from; Enter runs the lit one.
@@ -2239,19 +2329,10 @@ fn search_files() -> Vec<String> {
     std::env::var_os("HOME").map_or_else(Vec::new, |home| runner::files(std::path::Path::new(&home)))
 }
 
-const RUNNER_W: u32 = 640;
-const RUNNER_BAR: u32 = 64;
 const RUNNER_ROW: u32 = 50;
 const RUNNER_GROUP: u32 = 26;
 
 /// The search bar's height: the bar, and the results under it (scrolled beyond 9 rows).
-fn runner_height(hits: &[runner::Hit]) -> u32 {
-    if hits.is_empty() {
-        return RUNNER_BAR;
-    }
-    let groups = hits.windows(2).filter(|w| w[0].source != w[1].source).count() as u32 + 1;
-    (RUNNER_BAR + 12 + groups * RUNNER_GROUP + hits.len() as u32 * RUNNER_ROW).min(RUNNER_BAR + 12 + 9 * RUNNER_ROW + 3 * RUNNER_GROUP)
-}
 
 pub fn main() -> iced::Result {
     if std::env::args().nth(1).as_deref() == Some("--start-apps") {
@@ -2297,6 +2378,14 @@ mod tests {
         assert_eq!(icons::kind("Iskra Writer"), Kind::Other);
         assert_eq!(icons::kind("COSMIC Text Editor"), Kind::Editor);
         assert_ne!(icons::for_app("Iskra Writer"), icons::for_app("Vim"), "Writer has its own drawing");
+    }
+
+    #[test]
+    fn ago_reads_like_a_person() {
+        assert_eq!(super::ago(10_000), "closed just now");
+        assert_eq!(super::ago(5 * 60_000), "closed 5 min ago");
+        assert_eq!(super::ago(3 * 3_600_000), "closed 3 h ago");
+        assert_eq!(super::ago(49 * 3_600_000), "closed 2 d ago");
     }
 
     #[test]

@@ -77,6 +77,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             json!({"id": int("/home snapshot id"), "path": s("Absolute path under /home")}), vec!["id", "path"]),
         ("history_list", "The user's window history, newest first: id, time and until (ms since epoch), app_id, title, workspace, open (still open), saved (pid, argv, cwd, file, url, command) and thumb (PNG path).",
             json!({"since": int("Only entries seen since this time (ms since epoch)"), "app": s("Only this app (substring of app_id)"), "query": s("Search titles and app ids"), "limit": int("At most this many, default 50")}), vec![]),
+        ("hub", "Open the Hub (the spark button: ask bar, recent work, pinned apps), or close it if it is open.", json!({}), vec![]),
+        ("history_show", "Open the History timeline on the screen (the taskbar's History button).", json!({}), vec![]),
         ("history_back", "Go back to the previous window in the history (activates it, or reopens it with its file, folder, URL or directory).", json!({}), vec![]),
         ("history_forward", "Go forward again after history_back.", json!({}), vec![]),
         ("history_restore", "Bring back one history entry by id: activate its window, or relaunch the app with its saved state.", json!({"id": int("Entry id from history_list")}), vec!["id"]),
@@ -362,6 +364,15 @@ impl Daemon {
             "snapshot_diff" => snap(&["diff", &int("id").ok_or("missing id")?.to_string()], false),
             "snapshot_rollback" => snap(&["rollback", &int("id").ok_or("missing id")?.to_string()], true),
             "snapshot_restore" => snap(&["restore", &int("id").ok_or("missing id")?.to_string(), need("path")?], false),
+            "hub" => {
+                self.bump(&self.super_taps);
+                ok()
+            }
+            // Detached: the overlay outlives this call.
+            "history_show" => {
+                Command::new("sh").args(["-c", "iskra-history show >/dev/null 2>&1 &"]).status().map_err(|e| e.to_string())?;
+                ok()
+            }
             // Iskra History answers these itself (same JSON-lines protocol, its own socket).
             n if n.starts_with("history_") => history_call(n, p),
             "windows_apps" => iskra_run(&["list"]),
