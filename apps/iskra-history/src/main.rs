@@ -78,7 +78,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("history_back", "Go back to the previous window in the history (activates it, or reopens it with its file, folder, URL or directory).", json!({}), vec![]),
         ("history_forward", "Go forward again after history_back.", json!({}), vec![]),
         ("history_restore", "Bring back one history entry by id: activate its window, or relaunch the app with its saved state.", json!({"id": int("Entry id from history_list")}), vec!["id"]),
-        ("history_delete", "Remove one entry (and its thumbnail) from the history.", json!({"id": int("Entry id")}), vec!["id"]),
+        ("history_delete", "Remove one entry by id, or every entry seen between from and to (ms since epoch), with thumbnails.", json!({"id": int("Entry id"), "from": int("Start of a time range"), "to": int("End of a time range")}), vec![]),
         ("history_pause", "Pause (on=true) or resume (on=false) recording; without on, says whether it is paused.", json!({"on": {"type": "boolean"}}), vec![]),
     ]
 }
@@ -238,21 +238,27 @@ impl Daemon {
             "history_list" => {
                 let h = self.h.lock().unwrap();
                 let windows = self.wl.windows.lock().unwrap().clone();
+                let is_open = |w: &str, a: &str| windows.iter().any(|x| x.identifier == w && x.app_id == a);
+                // Which moment each entry belongs to, and the closed windows (one per app and title).
+                let moments = history::moments(&h.entries);
+                let moment_of = |id: u64| moments.iter().find(|m| m.entries.contains(&id)).map(|m| m.id);
+                let closed: Vec<u64> = history::closed(&h.entries, is_open).into_iter().map(|e| e.id).collect();
                 let list: Vec<Value> = h
                     .list(int("since").unwrap_or(0), st("app"), st("query"))
                     .into_iter()
                     .take(int("limit").unwrap_or(50) as usize)
                     .map(|e| {
-                        let open = windows.iter().any(|w| w.identifier == e.window && w.app_id == e.app_id);
+                        let open = is_open(&e.window, &e.app_id);
                         let mut v = json!({"id": e.id, "time": e.time, "until": e.until, "app_id": e.app_id, "title": e.title,
-                                           "workspace": e.workspace, "maximized": e.maximized, "open": open, "saved": e.saved});
+                                           "workspace": e.workspace, "maximized": e.maximized, "open": open, "saved": e.saved,
+                                           "category": history::category(&e.app_id), "moment": moment_of(e.id)});
                         if e.thumb {
                             v["thumb"] = json!(thumb_path(e.id));
                         }
                         v
                     })
                     .collect();
-                Ok(json!({"paused": h.paused, "entries": list}))
+                Ok(json!({"paused": h.paused, "entries": list, "closed": closed}))
             }
             "history_back" | "history_forward" => {
                 let dir = if name == "history_back" { -1 } else { 1 };
@@ -267,6 +273,15 @@ impl Daemon {
                 let e = self.h.lock().unwrap().get(id).cloned().ok_or(format!("no entry {id}"))?;
                 self.h.lock().unwrap().going_to(id);
                 self.bring(&e)
+            }
+            "history_delete" if p.contains_key("from") || p.contains_key("to") => {
+                let mut h = self.h.lock().unwrap();
+                let ids = h.delete_range(int("from").unwrap_or(0), int("to").unwrap_or(u64::MAX));
+                for id in &ids {
+                    let _ = std::fs::remove_file(thumb_path(*id));
+                }
+                self.save(&h);
+                Ok(json!({"deleted": ids}))
             }
             "history_delete" => {
                 let id = int("id").ok_or("id?")?;
@@ -395,8 +410,7 @@ fn main() {
         // Super+Shift+T: the window closed last comes back.
         Some("reopen") => {
             let list = call("history_list", json!({"limit": 200})).unwrap_or(Value::Null);
-            let last = list["entries"].as_array().into_iter().flatten().find(|e| e["open"].as_bool() == Some(false));
-            if let Some(id) = last.and_then(|e| e["id"].as_u64()) {
+            if let Some(id) = list["closed"][0].as_u64() {
                 let _ = call("history_restore", json!({"id": id}));
             }
             return;

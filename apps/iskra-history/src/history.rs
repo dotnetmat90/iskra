@@ -51,7 +51,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         if self.window.is_empty() { format!("#{}", self.id) } else { self.window.clone() }
     }
 }
@@ -191,6 +191,15 @@ impl History {
         self.entries.iter_mut().find(|e| e.id == id)
     }
 
+    /// Removes the entries seen between `from` and `to` (ms); returns their ids.
+    pub fn delete_range(&mut self, from: u64, to: u64) -> Vec<u64> {
+        let ids: Vec<u64> = self.entries.iter().filter(|e| e.until >= from && e.time <= to).map(|e| e.id).collect();
+        for id in &ids {
+            self.delete(*id);
+        }
+        ids
+    }
+
     pub fn delete(&mut self, id: u64) -> bool {
         let Some(i) = self.entries.iter().position(|e| e.id == id) else { return false };
         self.entries.remove(i);
@@ -254,6 +263,108 @@ impl History {
     }
 }
 
+/// The window's subject from its title: "notes.txt — COSMIC Text Editor" -> "notes.txt"; a
+/// leading "*"/"●" (unsaved) goes.
+pub fn title_name(title: &str) -> &str {
+    let t = [" — ", " – ", " - "].iter().filter_map(|sep| title.split_once(sep).map(|(a, _)| a)).next().unwrap_or(title);
+    t.trim_start_matches(['*', '●', ' ']).trim()
+}
+
+/// The timeline's colour for an app: writing, research or media.
+pub fn category(app_id: &str) -> &'static str {
+    match kind(app_id) {
+        "editor" | "writer" | "terminal" => "writing",
+        "player" | "photos" => "media",
+        _ => "research",
+    }
+}
+
+/// Entries of one category in a row, with gaps under this, are one moment.
+pub const MOMENT_GAP_MS: u64 = 10 * 60_000;
+
+/// A stretch of one kind of work: what the timeline shows as one span.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Moment {
+    /// Its first entry's id.
+    pub id: u64,
+    pub start: u64,
+    pub end: u64,
+    pub category: &'static str,
+    /// "Writing notes.txt", from the window it spent the most time in.
+    pub label: String,
+    /// All its entries, in time order.
+    pub entries: Vec<u64>,
+    /// One entry per window (its newest), the longest-used window first.
+    pub windows: Vec<u64>,
+}
+
+fn verb(app_id: &str) -> &'static str {
+    match kind(app_id) {
+        "terminal" => "Working in",
+        "editor" | "writer" => "Writing",
+        "browser" | "pdf" => "Reading",
+        "files" => "Browsing",
+        "player" => "Watching",
+        "photos" => "Looking at",
+        _ => "Using",
+    }
+}
+
+/// The moments of these entries (in time order).
+pub fn moments(entries: &[Entry]) -> Vec<Moment> {
+    let mut groups: Vec<Vec<&Entry>> = vec![];
+    for e in entries {
+        match groups.last_mut() {
+            Some(g) if category(&g[0].app_id) == category(&e.app_id) && e.time.saturating_sub(g.last().unwrap().until) < MOMENT_GAP_MS => g.push(e),
+            _ => groups.push(vec![e]),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|g| {
+            // Time per window, longest first; each window stands for its newest entry.
+            let mut per: Vec<(String, u64, &Entry)> = vec![];
+            for e in &g {
+                let used = e.until.saturating_sub(e.time);
+                match per.iter_mut().find(|(k, ..)| *k == e.key()) {
+                    Some(w) => {
+                        w.1 += used;
+                        w.2 = e;
+                    }
+                    None => per.push((e.key(), used, e)),
+                }
+            }
+            per.sort_by(|a, b| b.1.cmp(&a.1));
+            let main = per[0].2;
+            let subject = title_name(&main.title);
+            let subject = if subject.is_empty() { main.app_id.rsplit('.').next().unwrap_or("") } else { subject };
+            Moment {
+                id: g[0].id,
+                start: g[0].time,
+                end: g.iter().map(|e| e.until).max().unwrap_or(g[0].until),
+                category: category(&g[0].app_id),
+                label: format!("{} {subject}", verb(&main.app_id)),
+                entries: g.iter().map(|e| e.id).collect(),
+                windows: per.iter().map(|w| w.2.id).collect(),
+            }
+        })
+        .collect()
+}
+
+/// Closed windows, newest first, one per app and title. `open(window, app_id)` as for `plan`.
+pub fn closed(entries: &[Entry], open: impl Fn(&str, &str) -> bool) -> Vec<&Entry> {
+    let mut out: Vec<&Entry> = vec![];
+    for e in entries.iter().rev() {
+        let gone = e.window.is_empty() || !open(&e.window, &e.app_id);
+        let seen = out.iter().any(|o| o.app_id == e.app_id && o.title == e.title)
+            || entries.iter().any(|o| o.app_id == e.app_id && o.title == e.title && !o.window.is_empty() && open(&o.window, &o.app_id));
+        if gone && !seen {
+            out.push(e);
+        }
+    }
+    out
+}
+
 pub fn parse_deny(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_lowercase).collect()
 }
@@ -269,6 +380,14 @@ pub fn kind(app_id: &str) -> &'static str {
         "files"
     } else if a.contains("chromium") || a.contains("chrome") || a.contains("firefox") || a.contains("brave") {
         "browser"
+    } else if a.contains("writer") || a.contains("libreoffice") {
+        "writer"
+    } else if a.contains("pdf") || a.contains("evince") || a.contains("papers") {
+        "pdf"
+    } else if a.contains("player") || a.contains("mpv") || a.contains("vlc") || a.contains("music") || a.contains("video") {
+        "player"
+    } else if a.contains("photos") || a.contains("image") || a.contains("loupe") {
+        "photos"
     } else {
         "app"
     }
@@ -292,7 +411,7 @@ pub fn plan(e: &Entry, open: impl Fn(&str, &str) -> bool) -> Plan {
     let Some(exe) = exe else { return Plan::Cannot(format!("nothing known to start {}", e.app_id)) };
     let argv = match (kind(&e.app_id), &s.file, &s.url) {
         ("terminal", ..) => vec![exe],
-        ("editor" | "files", Some(f), _) => vec![exe, f.clone()],
+        ("editor" | "files" | "writer" | "pdf" | "photos" | "player", Some(f), _) => vec![exe, f.clone()],
         ("browser", _, Some(u)) => vec![exe, "--new-window".into(), u.clone()],
         ("browser", ..) => vec![exe, "--new-window".into()],
         _ if !s.argv.is_empty() => s.argv.clone(),
@@ -375,6 +494,40 @@ mod tests {
         assert_eq!(evicted, [1]);
         assert!(h.delete(2));
         assert_eq!(windows(&h), ["c"]);
+    }
+
+    fn at(id: u64, app: &str, title: &str, time: u64, until: u64) -> Entry {
+        Entry { id, app_id: app.into(), title: title.into(), time, until, window: format!("w{id}"), ..Default::default() }
+    }
+
+    #[test]
+    fn moments_group_work() {
+        let m = 60_000;
+        let es = [
+            at(1, "org.iskra.Writer", "Raport.docx — Iskra Writer", 0, 30 * m),
+            at(2, "com.system76.CosmicTerm", "~/iskra — COSMIC Terminal", 30 * m, 32 * m),
+            at(3, "chromium", "NLnet call - Chromium", 33 * m, 50 * m), // research begins
+            at(4, "chromium", "PARP - Chromium", 50 * m, 55 * m),
+            at(5, "org.iskra.Writer", "Raport.docx — Iskra Writer", 80 * m, 90 * m), // writing again
+        ];
+        let ms = moments(&es);
+        assert_eq!(ms.iter().map(|m| (m.category, m.entries.len())).collect::<Vec<_>>(),
+                   [("writing", 2), ("research", 2), ("writing", 1)]);
+        assert_eq!(ms[0].label, "Writing Raport.docx");
+        assert_eq!(ms[0].windows, [1, 2]);
+        assert_eq!((ms[1].start, ms[1].end), (33 * m, 55 * m));
+        assert_eq!(ms[1].label, "Reading NLnet call");
+    }
+
+    #[test]
+    fn closed_and_ranges() {
+        let es = vec![at(1, "a", "A", 0, 10), at(2, "b", "B", 20, 30), at(3, "a", "A", 40, 50), at(4, "c", "C", 60, 70)];
+        // w4 is open; A is closed (twice, listed once); B is closed.
+        let c = closed(&es, |w, _| w == "w4");
+        assert_eq!(c.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2]);
+        let mut h = History::new(es, 100);
+        assert_eq!(h.delete_range(15, 45), [2, 3]);
+        assert_eq!(windows(&h), ["w1", "w4"]);
     }
 
     #[test]

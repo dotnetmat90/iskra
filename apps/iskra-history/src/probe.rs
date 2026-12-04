@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::history::{kind, Saved};
+use crate::history::{kind, title_name, Saved};
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
@@ -109,18 +109,13 @@ pub fn probe(app_id: &str, title: &str) -> Saved {
     }
     match (kind(app_id), pid) {
         ("terminal", Some(pid)) => terminal(pid, title, &mut s),
-        ("editor" | "files", Some(pid)) => s.file = open_path(pid, &s, title),
-        ("editor" | "files", None) => s.file = open_path(0, &s, title),
+        ("editor" | "files" | "writer" | "pdf" | "photos" | "player", Some(pid)) => s.file = open_path(pid, &s, title),
+        ("editor" | "files" | "writer" | "pdf" | "photos" | "player", None) => s.file = open_path(0, &s, title),
         _ => {}
     }
     s
 }
 
-/// Names in a title: "notes.txt — COSMIC Text Editor" -> "notes.txt"; a leading "*"/"●" (unsaved) goes.
-fn title_name(title: &str) -> &str {
-    let t = [" — ", " – ", " - "].iter().filter_map(|sep| title.split_once(sep).map(|(a, _)| a)).next().unwrap_or(title);
-    t.trim_start_matches(['*', '●', ' ']).trim()
-}
 
 /// The document or folder a window shows: the title as a path, or a path in the process's
 /// arguments or open files that the title names, or the name under the cwd or home.

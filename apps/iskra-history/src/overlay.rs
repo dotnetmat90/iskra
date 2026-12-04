@@ -42,18 +42,12 @@ const WRITING: Rgb = (140, 107, 255);
 const RESEARCH: Rgb = (61, 201, 160);
 const MEDIA: Rgb = (232, 162, 61);
 
-/// The activity colour of a window, from its app and title (History only).
-fn activity(app_id: &str, title: &str) -> Rgb {
-    let s = format!("{app_id} {title}").to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
-    if has(&["writer", "text", "edit", ".docx", ".odt", ".md"]) {
-        WRITING
-    } else if has(&["chrom", "firefox", "browser", "pdf", "http"]) {
-        RESEARCH
-    } else if has(&["player", "photos", "video", "music", "image", "viewer"]) {
-        MEDIA
-    } else {
-        LINE_STRONG
+/// The activity colour of a category from history::category.
+fn activity(category: &str) -> Rgb {
+    match category {
+        "writing" => WRITING,
+        "media" => MEDIA,
+        _ => RESEARCH,
     }
 }
 
@@ -79,6 +73,8 @@ struct Card {
     color: Rgb,
     open: bool,
     thumb: Option<String>,
+    /// Its moment (history::moments): same kind of work, no 10-minute gap.
+    moment: Option<u64>,
 }
 
 enum Item {
@@ -123,6 +119,8 @@ struct Ui {
     /// The AI's summary of the selected session, and the answer still on its way.
     summary: Option<String>,
     summarizing: Option<mpsc::Receiver<String>>,
+    /// Closed windows, newest first, one per app and title (history::closed).
+    closed: Vec<u64>,
 }
 
 fn ease(t: f32) -> f32 {
@@ -257,16 +255,10 @@ impl Ui {
         self.shown.get(self.sel).map(|&i| &self.cards[i])
     }
 
-    /// The selected card's session: the shown cards within 15 minutes of it, the same day.
+    /// The selected card's session: the shown cards of its moment.
     fn session(&self) -> Vec<u64> {
         let Some(c) = self.current() else { return vec![] };
-        let day = |ms: u64| (ms as i64 / 1000 + self.tz).div_euclid(86_400);
-        self.shown
-            .iter()
-            .map(|&i| &self.cards[i])
-            .filter(|o| o.until.abs_diff(c.until) <= 15 * 60_000 && day(o.until) == day(c.until))
-            .map(|o| o.id)
-            .collect()
+        self.shown.iter().map(|&i| &self.cards[i]).filter(|o| o.id == c.id || (c.moment.is_some() && o.moment == c.moment)).map(|o| o.id).collect()
     }
 
     fn act(&mut self, act: Act) {
@@ -300,11 +292,10 @@ impl Ui {
             }
             Act::DeleteHour => {
                 let since = crate::now().saturating_sub(3_600_000);
-                let gone: Vec<u64> = self.cards.iter().filter(|c| c.until >= since).map(|c| c.id).collect();
-                for id in &gone {
-                    let _ = crate::call("history_delete", json!({"id": id}));
-                }
+                let gone = crate::call("history_delete", json!({"from": since})).unwrap_or_default();
+                let gone: Vec<u64> = gone["deleted"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
                 self.cards.retain(|c| !gone.contains(&c.id));
+                self.closed.retain(|id| !gone.contains(id));
                 self.filter();
                 self.snap_ring();
             }
@@ -705,7 +696,7 @@ impl Ui {
         // Recently closed.
         y = 40.0 + rise + moment_h + 16.0;
         let closed: Vec<(u64, String, u64)> =
-            self.cards.iter().filter(|c| !c.open).take(3).map(|c| (c.id, c.title.clone(), c.until)).collect();
+            self.closed.iter().filter_map(|id| self.cards.iter().find(|c| c.id == *id)).take(3).map(|c| (c.id, c.title.clone(), c.until)).collect();
         let closed_h = 56.0 + closed.len().max(1) as f32 * 44.0;
         section(pix, y, closed_h);
         text(pix, &self.fonts.bold, 14.0, "Recently closed", x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
@@ -923,7 +914,8 @@ pub fn run() {
             app: app_name(e["app_id"].as_str().unwrap_or_default()),
             time: e["time"].as_u64().unwrap_or(0),
             until: e["until"].as_u64().unwrap_or(0),
-            color: activity(e["app_id"].as_str().unwrap_or_default(), e["title"].as_str().unwrap_or_default()),
+            color: activity(e["category"].as_str().unwrap_or_default()),
+            moment: e["moment"].as_u64(),
             open: e["open"].as_bool().unwrap_or(false),
             thumb: e["thumb"].as_str().map(String::from),
         })
@@ -955,6 +947,7 @@ pub fn run() {
         buttons: vec![],
         summary: None,
         summarizing: None,
+        closed: list["closed"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
     };
     ui.filter();
 
