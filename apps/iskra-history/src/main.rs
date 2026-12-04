@@ -34,6 +34,20 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// One answer from the AI, through iskra-agent's ai_ask (the user's own key; no network code
+/// here). Err holds what to show instead.
+pub fn ask_ai(prompt: &str) -> Result<String, String> {
+    let out = std::process::Command::new("iskra-agent")
+        .args(["ai_ask", &format!("prompt={prompt}")])
+        .output()
+        .map_err(|e| format!("iskra-agent: {e}"))?;
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    match v["text"].as_str() {
+        Some(t) => Ok(t.trim().to_string()),
+        None => Err("The AI could not answer. Set it up in the Hub's ask bar first.".into()),
+    }
+}
+
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
 }
@@ -378,10 +392,19 @@ fn main() {
         Some("back") => "history_back".to_string(),
         Some("forward") => "history_forward".to_string(),
         Some("list") => "history_list".to_string(),
+        // Super+Shift+T: the window closed last comes back.
+        Some("reopen") => {
+            let list = call("history_list", json!({"limit": 200})).unwrap_or(Value::Null);
+            let last = list["entries"].as_array().into_iter().flatten().find(|e| e["open"].as_bool() == Some(false));
+            if let Some(id) = last.and_then(|e| e["id"].as_u64()) {
+                let _ = call("history_restore", json!({"id": id}));
+            }
+            return;
+        }
         Some(t) if t.starts_with("history_") => t.to_string(),
         Some(t) => format!("history_{t}"),
         None => {
-            eprintln!("usage: iskra-history daemon | show | back | forward | list | tools | <tool> [key=value ...]");
+            eprintln!("usage: iskra-history daemon | show | back | forward | list | reopen | tools | <tool> [key=value ...]");
             std::process::exit(2);
         }
     };

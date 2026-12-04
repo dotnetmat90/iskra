@@ -1,32 +1,82 @@
 //! The timeline: a full-screen layer-shell overlay, drawn in software (tiny-skia, ab_glyph) into
-//! shared memory. Thumbnail cards grouped by time, search as you type, arrows/Enter/Delete/Esc,
-//! a short fade-in and a selection ring that glides between cards.
+//! shared memory, in the Iskra design (DESIGN.md). On the left: search, a scrubber across today
+//! coloured by activity, and thumbnail cards grouped by time (arrows/Enter/Delete/Esc, a
+//! selection ring that glides between cards). On the right: the selected moment with Restore
+//! all, Restore one and Summarize this session; Recently closed; and Pause / Delete this hour.
 
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Instant;
 
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, VariableFont};
 use serde_json::{json, Value};
-use tiny_skia::{Color, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, Rect, Shader, SpreadMode, Stroke, Transform};
+use tiny_skia::{Color, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap, Rect, SpreadMode, Stroke, Transform};
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{delegate_noop, globals::{registry_queue_init, GlobalListContents}, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1 as ls, zwlr_layer_surface_v1 as lsurf};
 
 // Layout, in logical pixels.
-const CW: f32 = 264.0; // card width
-const TH: f32 = 165.0; // thumbnail height
+const CW: f32 = 248.0; // card width
+const TH: f32 = 150.0; // thumbnail height
 const CH: f32 = TH + 62.0;
-const GAP: f32 = 22.0;
-const HEAD: f32 = 44.0;
-const TOP: f32 = 150.0; // where the timeline starts
-const ACCENT: (u8, u8, u8) = (157, 120, 255);
+const GAP: f32 = 16.0;
+const HEAD: f32 = 40.0;
+const PAD: f32 = 56.0; // full-screen views: 56 at the sides, 40 at the top (DESIGN.md §5)
+const SIDE: f32 = 340.0; // the right column
+const TOP: f32 = 212.0; // where the cards start, under the search and the day scrubber
+
+// DESIGN.md §2.
+type Rgb = (u8, u8, u8);
+const EMBER: Rgb = (255, 122, 47);
+const BG: Rgb = (16, 18, 22);
+const SURFACE_1: Rgb = (26, 29, 35);
+const SURFACE_3: Rgb = (34, 37, 45);
+const LINE: Rgb = (44, 48, 57);
+const LINE_STRONG: Rgb = (58, 62, 72);
+const TEXT_1: Rgb = (236, 237, 239);
+const TEXT_2: Rgb = (201, 204, 211);
+const TEXT_3: Rgb = (163, 167, 176);
+const TEXT_4: Rgb = (138, 143, 153);
+const WRITING: Rgb = (140, 107, 255);
+const RESEARCH: Rgb = (61, 201, 160);
+const MEDIA: Rgb = (232, 162, 61);
+
+/// The activity colour of a window, from its app and title (History only).
+fn activity(app_id: &str, title: &str) -> Rgb {
+    let s = format!("{app_id} {title}").to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
+    if has(&["writer", "text", "edit", ".docx", ".odt", ".md"]) {
+        WRITING
+    } else if has(&["chrom", "firefox", "browser", "pdf", "http"]) {
+        RESEARCH
+    } else if has(&["player", "photos", "video", "music", "image", "viewer"]) {
+        MEDIA
+    } else {
+        LINE_STRONG
+    }
+}
+
+/// What a click on the side column or the scrubber does.
+#[derive(Clone, Copy)]
+enum Act {
+    RestoreAll,
+    RestoreOne,
+    Summarize,
+    Reopen(u64),
+    Pause,
+    DeleteHour,
+    /// The scrubber, from this time (ms) over its width, 24 hours.
+    Scrub(u64),
+}
 
 struct Card {
     id: u64,
     title: String,
     app: String,
+    time: u64,
     until: u64,
+    color: Rgb,
     open: bool,
     thumb: Option<String>,
 }
@@ -41,6 +91,7 @@ enum Quit {
     No,
     Close,
     Restore(u64),
+    RestoreAll(Vec<u64>),
 }
 
 struct Fonts {
@@ -67,6 +118,11 @@ struct Ui {
     shift: bool,
     pointer: (f32, f32),
     quit: Quit,
+    /// Where the side column's buttons and the scrubber were drawn last.
+    buttons: Vec<(Rect, Act)>,
+    /// The AI's summary of the selected session, and the answer still on its way.
+    summary: Option<String>,
+    summarizing: Option<mpsc::Receiver<String>>,
 }
 
 fn ease(t: f32) -> f32 {
@@ -187,15 +243,90 @@ impl Ui {
         self.scroll_to = 0.0;
     }
 
+    /// The width left of the side column.
+    fn main_w(&self) -> f32 {
+        self.w - 2.0 * PAD - SIDE - 24.0
+    }
+
     fn cols(&self) -> usize {
-        (((self.w - 96.0 + GAP) / (CW + GAP)) as usize).clamp(1, 6)
+        (((self.main_w() + GAP) / (CW + GAP)) as usize).clamp(1, 6)
+    }
+
+    /// The selected card, if any is shown.
+    fn current(&self) -> Option<&Card> {
+        self.shown.get(self.sel).map(|&i| &self.cards[i])
+    }
+
+    /// The selected card's session: the shown cards within 15 minutes of it, the same day.
+    fn session(&self) -> Vec<u64> {
+        let Some(c) = self.current() else { return vec![] };
+        let day = |ms: u64| (ms as i64 / 1000 + self.tz).div_euclid(86_400);
+        self.shown
+            .iter()
+            .map(|&i| &self.cards[i])
+            .filter(|o| o.until.abs_diff(c.until) <= 15 * 60_000 && day(o.until) == day(c.until))
+            .map(|o| o.id)
+            .collect()
+    }
+
+    fn act(&mut self, act: Act) {
+        match act {
+            Act::RestoreAll => self.quit = Quit::RestoreAll(self.session()),
+            Act::RestoreOne => {
+                if let Some(c) = self.current() {
+                    self.quit = Quit::Restore(c.id);
+                }
+            }
+            Act::Reopen(id) => self.quit = Quit::Restore(id),
+            Act::Summarize => {
+                let ids = self.session();
+                let titles: Vec<String> =
+                    self.cards.iter().filter(|c| ids.contains(&c.id)).map(|c| format!("{} ({})", c.title, c.app)).collect();
+                let prompt = format!(
+                    "In two or three short sentences, say what I was doing in this work session, from its windows: {}",
+                    titles.join("; ")
+                );
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::ask_ai(&prompt).unwrap_or_else(|e| e));
+                });
+                self.summary = Some("Summarizing…".into());
+                self.summarizing = Some(rx);
+            }
+            Act::Pause => {
+                if let Ok(v) = crate::call("history_pause", json!({"on": !self.paused})) {
+                    self.paused = v["paused"].as_bool().unwrap_or(!self.paused);
+                }
+            }
+            Act::DeleteHour => {
+                let since = crate::now().saturating_sub(3_600_000);
+                let gone: Vec<u64> = self.cards.iter().filter(|c| c.until >= since).map(|c| c.id).collect();
+                for id in &gone {
+                    let _ = crate::call("history_delete", json!({"id": id}));
+                }
+                self.cards.retain(|c| !gone.contains(&c.id));
+                self.filter();
+                self.snap_ring();
+            }
+            Act::Scrub(from) => {
+                let Some(r) = self.buttons.iter().find_map(|(r, a)| matches!(a, Act::Scrub(_)).then_some(*r)) else { return };
+                let t = from + ((self.pointer.0 - r.x()) / r.width() * 86_400_000.0).max(0.0) as u64;
+                let nearest = (0..self.shown.len()).min_by_key(|&n| {
+                    let c = &self.cards[self.shown[n]];
+                    if (c.time..=c.until.max(c.time)).contains(&t) { 0 } else { c.until.abs_diff(t).min(c.time.abs_diff(t)) }
+                });
+                if let Some(n) = nearest {
+                    self.select(n);
+                }
+            }
+        }
     }
 
     /// Headers and cards, newest first. A group starts when an entry is 15 minutes older than
     /// the group's first one, or on another day.
     fn layout(&self, now: u64) -> Vec<Item> {
         let cols = self.cols();
-        let x0 = (self.w - (cols as f32 * (CW + GAP) - GAP)) / 2.0;
+        let x0 = PAD;
         let mut items = vec![];
         let mut y = TOP;
         let mut col = cols;
@@ -320,6 +451,12 @@ impl Ui {
     }
 
     fn click(&mut self) {
+        if let Some(act) = self.buttons.iter().find(|(r, _)| inside(r, self.pointer.0, self.pointer.1)).map(|(_, a)| *a) {
+            return self.act(act);
+        }
+        if self.pointer.0 > PAD + self.main_w() + 12.0 {
+            return; // the side column, between its buttons
+        }
         let (x, y) = (self.pointer.0, self.pointer.1 + self.scroll);
         let hit = self.layout(crate::now()).into_iter().find_map(|it| match it {
             Item::Card(n, r) if inside(&r, x, y) && self.pointer.1 > TOP - 30.0 => Some(n),
@@ -333,7 +470,7 @@ impl Ui {
     }
 
     fn animating(&self) -> bool {
-        self.opened.elapsed().as_secs_f32() < 0.2 || self.ring.2.elapsed().as_secs_f32() < 0.16 || (self.scroll - self.scroll_to).abs() > 0.5
+        self.summarizing.is_some() || self.opened.elapsed().as_secs_f32() < 0.2 || self.ring.2.elapsed().as_secs_f32() < 0.16 || (self.scroll - self.scroll_to).abs() > 0.5
     }
 
     fn thumb(&mut self, id: u64, path: &Option<String>, s: f32) -> Option<&Pixmap> {
@@ -363,29 +500,71 @@ impl Ui {
         if (self.scroll - self.scroll_to).abs() < 0.5 {
             self.scroll = self.scroll_to;
         }
-        pix.fill(Color::TRANSPARENT);
-        pix.fill_rect(Rect::from_xywh(0.0, 0.0, self.w, self.h).unwrap(), &paint(12, 9, 24, 0.82 * a), ts, None);
-
-        // The search field.
-        let sw = (self.w - 64.0).min(620.0);
-        let sr = Rect::from_xywh((self.w - sw) / 2.0, 44.0 + rise, sw, 50.0).unwrap();
-        pix.fill_path(&rrect(sr, 25.0), &paint(30, 25, 52, 0.92 * a), FillRule::Winding, ts, None);
-        pix.stroke_path(&rrect(sr, 25.0), &paint(255, 255, 255, 0.18 * a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
-        let (label, alpha) = if self.query.is_empty() { ("Search your history".to_string(), 0.45) } else { (self.query.clone(), 0.95) };
-        let tx = sr.x() + 24.0;
-        let end = text(pix, &self.fonts.regular, 18.0, &label, tx, sr.y() + 32.0, (255, 255, 255, alpha * a), sw - 48.0, s, 0.0);
-        {
-            let cx = if self.query.is_empty() { tx } else { end + 2.0 };
-            pix.fill_rect(Rect::from_xywh(cx, sr.y() + 15.0, 1.5, 21.0).unwrap(), &paint(ACCENT.0, ACCENT.1, ACCENT.2, a), ts, None);
+        if let Some(answer) = self.summarizing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.summary = Some(answer);
+            self.summarizing = None;
         }
-        let hint = if self.paused { "Recording is paused  ·  Enter to open  ·  Del to forget  ·  Esc to close" } else { "Enter to open  ·  Del to forget  ·  Esc to close" };
-        let hw = measure(&self.fonts.regular, 13.0, hint);
-        text(pix, &self.fonts.regular, 13.0, hint, (self.w - hw) / 2.0, sr.bottom() + 26.0, (255, 255, 255, 0.45 * a), self.w, s, 0.0);
+        pix.fill(Color::TRANSPARENT);
+        pix.fill_rect(Rect::from_xywh(0.0, 0.0, self.w, self.h).unwrap(), &paint(BG.0, BG.1, BG.2, 0.97 * a), ts, None);
+        self.buttons.clear();
+        let col = |c: Rgb, k: f32| (c.0, c.1, c.2, k * a);
+        let main_w = self.main_w();
+
+        // The title and the search field.
+        text(pix, &self.fonts.bold, 28.0, "History", PAD, 40.0 + 30.0 + rise, col(TEXT_1, 1.0), 300.0, s, 0.0);
+        let sw = (main_w - 200.0).min(460.0);
+        let sr = Rect::from_xywh(PAD + main_w - sw, 40.0 + rise, sw, 44.0).unwrap();
+        pix.fill_path(&rrect(sr, 14.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, ts, None);
+        let edge = if self.query.is_empty() { LINE } else { EMBER };
+        pix.stroke_path(&rrect(sr, 14.0), &paint(edge.0, edge.1, edge.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
+        let (label, tone) = if self.query.is_empty() { ("Search your history".to_string(), TEXT_3) } else { (self.query.clone(), TEXT_1) };
+        let tx = sr.x() + 16.0;
+        let end = text(pix, &self.fonts.regular, 14.0, &label, tx, sr.y() + 27.0, col(tone, 1.0), sw - 32.0, s, 0.0);
+        let cx = if self.query.is_empty() { tx } else { end + 2.0 };
+        pix.fill_rect(Rect::from_xywh(cx, sr.y() + 13.0, 1.5, 18.0).unwrap(), &paint(EMBER.0, EMBER.1, EMBER.2, a), ts, None);
+
+        // The day scrubber: today's 24 hours, each window a segment in its activity's colour.
+        let day_start = {
+            let local = crate::now() as i64 / 1000 + self.tz;
+            ((local.div_euclid(86_400) * 86_400 - self.tz) * 1000) as u64
+        };
+        let br = Rect::from_xywh(PAD, 112.0 + rise, main_w, 28.0).unwrap();
+        pix.fill_path(&rrect(br, 8.0), &paint(SURFACE_1.0, SURFACE_1.1, SURFACE_1.2, a), FillRule::Winding, ts, None);
+        pix.stroke_path(&rrect(br, 8.0), &paint(LINE.0, LINE.1, LINE.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
+        let x_of = |t: u64| br.x() + (t.saturating_sub(day_start) as f32 / 86_400_000.0).min(1.0) * br.width();
+        let sel_id = self.current().map(|c| c.id);
+        for c in &self.cards {
+            if c.until < day_start {
+                continue;
+            }
+            let (x0, x1) = (x_of(c.time.max(day_start)), x_of(c.until));
+            let seg = Rect::from_xywh(x0, br.y() + 6.0, (x1 - x0).max(3.0), br.height() - 12.0).unwrap();
+            pix.fill_path(&rrect(seg, 3.0), &paint(c.color.0, c.color.1, c.color.2, a), FillRule::Winding, ts, None);
+            if Some(c.id) == sel_id {
+                let ring = Rect::from_xywh(seg.x() - 2.0, br.y() + 2.0, seg.width() + 4.0, br.height() - 4.0).unwrap();
+                pix.stroke_path(&rrect(ring, 5.0), &paint(EMBER.0, EMBER.1, EMBER.2, a), &Stroke { width: 2.0, ..Default::default() }, ts, None);
+            }
+        }
+        for h in (0..=24).step_by(3) {
+            let label = format!("{h}:00");
+            let lw = measure(&self.fonts.regular, 12.0, &label);
+            let x = (br.x() + br.width() * h as f32 / 24.0 - lw / 2.0).clamp(br.x(), br.right() - lw);
+            text(pix, &self.fonts.regular, 12.0, &label, x, br.bottom() + 18.0, col(TEXT_4, 1.0), 60.0, s, 0.0);
+        }
+        let mut lx = br.right();
+        for (name, c) in [("Media", MEDIA), ("Research", RESEARCH), ("Writing", WRITING)] {
+            lx -= measure(&self.fonts.regular, 12.0, name) + 22.0;
+            pix.fill_path(&rrect(Rect::from_xywh(lx, br.y() - 16.0, 8.0, 8.0).unwrap(), 4.0), &paint(c.0, c.1, c.2, a), FillRule::Winding, ts, None);
+            text(pix, &self.fonts.regular, 12.0, name, lx + 12.0, br.y() - 8.0, col(TEXT_3, 1.0), 100.0, s, 0.0);
+        }
+        text(pix, &self.fonts.bold, 14.0, "Today", PAD, br.y() - 8.0, col(TEXT_2, 1.0), 100.0, s, 0.0);
+        self.buttons.push((br, Act::Scrub(day_start)));
+
+        self.side(pix, a, rise, ts);
 
         if self.shown.is_empty() {
             let msg = if self.cards.is_empty() { "Nothing here yet: the windows you use will show up here." } else { "No match" };
-            let mw = measure(&self.fonts.regular, 16.0, msg);
-            text(pix, &self.fonts.regular, 16.0, msg, (self.w - mw) / 2.0, TOP + 80.0, (255, 255, 255, 0.6 * a), self.w, s, 0.0);
+            text(pix, &self.fonts.regular, 16.0, msg, PAD, TOP + 40.0, col(TEXT_3, 1.0), main_w, s, 0.0);
             return;
         }
 
@@ -396,7 +575,7 @@ impl Ui {
             match item {
                 Item::Head(label, y) => {
                     if y + off > TOP - 40.0 && y + off < self.h {
-                        text(pix, &self.fonts.bold, 15.0, &label, self.card_x0(), y + off + 20.0, (255, 255, 255, 0.82 * a), self.w, s, clip_top);
+                        text(pix, &self.fonts.bold, 15.0, &label, self.card_x0(), y + off + 20.0, (TEXT_2.0, TEXT_2.1, TEXT_2.2, a), self.main_w(), s, clip_top);
                     }
                 }
                 Item::Card(n, r) => {
@@ -406,12 +585,10 @@ impl Ui {
                     let i = self.shown[n];
                     let (id, thumb_path) = (self.cards[i].id, self.cards[i].thumb.clone());
                     // A soft shadow, the card, its thumbnail (or the app's initial), the words.
-                    let sh = Rect::from_xywh(r.x(), r.y() + 6.0, r.width(), r.height()).unwrap();
-                    pix.fill_path(&rrect(sh, 18.0), &paint(0, 0, 0, 0.22 * a), FillRule::Winding, tsy, Some(clip));
                     let hover = inside(&r, self.pointer.0, self.pointer.1 - off);
-                    pix.fill_path(&rrect(r, 16.0), &paint(24, 20, 42, 0.9 * a), FillRule::Winding, tsy, Some(clip));
-                    pix.fill_path(&rrect(r, 16.0), &paint(255, 255, 255, if hover { 0.10 } else { 0.05 } * a), FillRule::Winding, tsy, Some(clip));
-                    pix.stroke_path(&rrect(r, 16.0), &paint(255, 255, 255, 0.12 * a), &Stroke { width: 1.0, ..Default::default() }, tsy, Some(clip));
+                    let edge = if hover { LINE_STRONG } else { LINE };
+                    pix.fill_path(&rrect(r, 14.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, tsy, Some(clip));
+                    pix.stroke_path(&rrect(r, 14.0), &paint(edge.0, edge.1, edge.2, a), &Stroke { width: 1.0, ..Default::default() }, tsy, Some(clip));
                     let tr = Rect::from_xywh(r.x() + 8.0, r.y() + 8.0, CW - 16.0, TH - 8.0).unwrap();
                     let initial = self.cards[i].app.chars().next().unwrap_or('?').to_string();
                     match self.thumb(id, &thumb_path, s).cloned() {
@@ -420,54 +597,168 @@ impl Ui {
                             p.anti_alias = true;
                             p.shader = Pattern::new(t.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, a,
                                 Transform::from_translate((tr.x() * s).round(), ((tr.y() + off) * s).round()));
-                            pix.fill_path(&rrect(tr, 11.0), &p, FillRule::Winding, tsy, Some(clip));
+                            pix.fill_path(&rrect(tr, 8.0), &p, FillRule::Winding, tsy, Some(clip));
                         }
                         None => {
-                            let mut p = Paint::default();
-                            p.anti_alias = true;
-                            p.shader = tiny_skia::LinearGradient::new(
-                                tiny_skia::Point::from_xy(tr.x(), tr.y()),
-                                tiny_skia::Point::from_xy(tr.right(), tr.bottom()),
-                                vec![
-                                    tiny_skia::GradientStop::new(0.0, Color::from_rgba8(ACCENT.0, ACCENT.1, ACCENT.2, (90.0 * a) as u8)),
-                                    tiny_skia::GradientStop::new(1.0, Color::from_rgba8(40, 30, 80, (120.0 * a) as u8)),
-                                ],
-                                SpreadMode::Pad,
-                                Transform::identity(),
-                            )
-                            .unwrap_or(Shader::SolidColor(Color::from_rgba8(60, 50, 110, 120)));
-                            pix.fill_path(&rrect(tr, 11.0), &p, FillRule::Winding, tsy, Some(clip));
+                            // No picture: the activity colour, quietly, under the app's initial.
+                            let c = self.cards[i].color;
+                            pix.fill_path(&rrect(tr, 8.0), &paint(SURFACE_1.0, SURFACE_1.1, SURFACE_1.2, a), FillRule::Winding, tsy, Some(clip));
+                            pix.fill_path(&rrect(tr, 8.0), &paint(c.0, c.1, c.2, 0.18 * a), FillRule::Winding, tsy, Some(clip));
                             let iw = measure(&self.fonts.bold, 54.0, &initial);
                             text(pix, &self.fonts.bold, 54.0, &initial, tr.x() + (tr.width() - iw) / 2.0, tr.y() + off + tr.height() / 2.0 + 20.0,
-                                (255, 255, 255, 0.85 * a), CW, s, clip_top);
+                                (TEXT_2.0, TEXT_2.1, TEXT_2.2, a), CW, s, clip_top);
                         }
                     }
                     let c = &self.cards[i];
                     if !c.open {
-                        let bw = measure(&self.fonts.bold, 11.0, "closed") + 16.0;
+                        let bw = measure(&self.fonts.bold, 12.0, "closed") + 16.0;
                         let br = Rect::from_xywh(tr.right() - bw - 8.0, tr.y() + 8.0, bw, 20.0).unwrap();
-                        pix.fill_path(&rrect(br, 10.0), &paint(0, 0, 0, 0.55 * a), FillRule::Winding, tsy, Some(clip));
-                        text(pix, &self.fonts.bold, 11.0, "closed", br.x() + 8.0, br.y() + off + 14.0, (255, 255, 255, 0.9 * a), bw, s, clip_top);
+                        pix.fill_path(&rrect(br, 10.0), &paint(BG.0, BG.1, BG.2, 0.8 * a), FillRule::Winding, tsy, Some(clip));
+                        text(pix, &self.fonts.bold, 12.0, "closed", br.x() + 8.0, br.y() + off + 14.0, (TEXT_2.0, TEXT_2.1, TEXT_2.2, a), bw, s, clip_top);
                     }
                     let title = if c.title.is_empty() { c.app.clone() } else { c.title.clone() };
                     let sub = format!("{}  ·  {}", c.app, when(c.until, now, self.tz));
-                    text(pix, &self.fonts.bold, 14.0, &title, r.x() + 14.0, r.y() + off + TH + 25.0, (255, 255, 255, 0.95 * a), CW - 28.0, s, clip_top);
-                    text(pix, &self.fonts.regular, 12.0, &sub, r.x() + 14.0, r.y() + off + TH + 45.0, (255, 255, 255, 0.55 * a), CW - 28.0, s, clip_top);
+                    text(pix, &self.fonts.bold, 14.0, &title, r.x() + 14.0, r.y() + off + TH + 25.0, (TEXT_1.0, TEXT_1.1, TEXT_1.2, a), CW - 28.0, s, clip_top);
+                    text(pix, &self.fonts.regular, 12.0, &sub, r.x() + 14.0, r.y() + off + TH + 45.0, (TEXT_3.0, TEXT_3.1, TEXT_3.2, a), CW - 28.0, s, clip_top);
                 }
             }
         }
         // The selection ring, gliding from the last card to this one.
         let t = ease(self.ring.2.elapsed().as_secs_f32() / 0.14);
         let ring = self.ring_rect(t);
+        // The ember focus ring: 2 px, 2 px out (DESIGN.md §7).
         let rr = Rect::from_xywh(ring.x() - 3.0, ring.y() - 3.0, ring.width() + 6.0, ring.height() + 6.0).unwrap();
-        pix.stroke_path(&rrect(rr, 19.0), &paint(ACCENT.0, ACCENT.1, ACCENT.2, 0.28 * a), &Stroke { width: 7.0, ..Default::default() }, tsy, Some(clip));
-        pix.stroke_path(&rrect(rr, 19.0), &paint(ACCENT.0, ACCENT.1, ACCENT.2, a), &Stroke { width: 2.5, ..Default::default() }, tsy, Some(clip));
+        pix.stroke_path(&rrect(rr, 17.0), &paint(EMBER.0, EMBER.1, EMBER.2, a), &Stroke { width: 2.0, ..Default::default() }, tsy, Some(clip));
+    }
+
+    /// A button in the side column: `kind` 0 primary (ember), 1 secondary, 2 AI, 3 destructive.
+    #[allow(clippy::too_many_arguments)]
+    fn button(&mut self, pix: &mut Pixmap, r: Rect, label: &str, kind: u8, act: Act, a: f32, ts: Transform) {
+        let hover = inside(&r, self.pointer.0, self.pointer.1);
+        let (fill, edge, tone): (Option<Rgb>, Option<Rgb>, Rgb) = match kind {
+            0 => (Some(EMBER), None, (26, 15, 8)),
+            1 => (Some(SURFACE_3), Some(if hover { TEXT_4 } else { LINE_STRONG }), TEXT_1),
+            2 => (Some(if hover { (58, 42, 32) } else { (46, 33, 26) }), Some((90, 58, 39)), (255, 210, 179)),
+            _ => (hover.then_some(SURFACE_3), Some(LINE), (255, 180, 168)),
+        };
+        if let Some(f) = fill {
+            pix.fill_path(&rrect(r, 12.0), &paint(f.0, f.1, f.2, a), FillRule::Winding, ts, None);
+        }
+        if let Some(e) = edge {
+            pix.stroke_path(&rrect(r, 12.0), &paint(e.0, e.1, e.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
+        }
+        let font = if kind == 0 { &self.fonts.bold } else { &self.fonts.regular };
+        let lw = measure(font, 13.0, label).min(r.width() - 16.0);
+        text(pix, font, 13.0, label, r.x() + (r.width() - lw) / 2.0, r.y() + r.height() / 2.0 + 5.0, (tone.0, tone.1, tone.2, a), r.width() - 16.0, self.scale as f32, 0.0);
+        self.buttons.push((r, act));
+    }
+
+    /// The right column: this moment, recently closed, privacy.
+    fn side(&mut self, pix: &mut Pixmap, a: f32, rise: f32, ts: Transform) {
+        let s = self.scale as f32;
+        let x = self.w - PAD - SIDE;
+        let inner = SIDE - 32.0;
+        let section = |pix: &mut Pixmap, y: f32, h: f32| {
+            let r = Rect::from_xywh(x, y, SIDE, h).unwrap();
+            pix.fill_path(&rrect(r, 18.0), &paint(SURFACE_1.0, SURFACE_1.1, SURFACE_1.2, a), FillRule::Winding, ts, None);
+            pix.stroke_path(&rrect(r, 18.0), &paint(LINE.0, LINE.1, LINE.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
+        };
+        let tone = |c: Rgb| (c.0, c.1, c.2, a);
+
+        // This moment.
+        let mut y = 40.0 + rise;
+        let moment_h = 380.0;
+        section(pix, y, moment_h);
+        text(pix, &self.fonts.bold, 16.0, "This moment", x + 16.0, y + 30.0, tone(TEXT_1), inner, s, 0.0);
+        let pic = Rect::from_xywh(x + 16.0, y + 44.0, inner, 120.0).unwrap();
+        pix.fill_path(&rrect(pic, 8.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, ts, None);
+        if let Some(sum) = self.summary.clone() {
+            // The AI's answer, in the ember tint, where the picture was.
+            pix.fill_path(&rrect(pic, 8.0), &paint(46, 33, 26, a), FillRule::Winding, ts, None);
+            for (n, line) in wrap(&self.fonts.regular, 12.0, &sum, inner - 20.0).iter().take(6).enumerate() {
+                text(pix, &self.fonts.regular, 12.0, line, pic.x() + 10.0, pic.y() + 20.0 + n as f32 * 17.0, tone((255, 210, 179)), inner - 20.0, s, 0.0);
+            }
+        } else if let Some((id, path)) = self.current().map(|c| (c.id, c.thumb.clone())) {
+            if let Some(t) = self.thumb(id, &path, s).cloned() {
+                // The card's thumbnail, scaled into the preview.
+                let k = (pic.width() * s / t.width() as f32).max(pic.height() * s / t.height() as f32);
+                let mut p = Paint::default();
+                p.anti_alias = true;
+                p.shader = Pattern::new(t.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, a,
+                    Transform::from_row(k, 0.0, 0.0, k, pic.x() * s, pic.y() * s));
+                pix.fill_path(&rrect(pic, 8.0), &p, FillRule::Winding, ts, None);
+            }
+        }
+        if let Some(c) = self.current() {
+            let (title, state) = (c.title.clone(), format!("{}  ·  {}{}", c.app, when(c.until, crate::now(), self.tz), if c.open { "  ·  open" } else { "" }));
+            text(pix, &self.fonts.bold, 14.0, &title, x + 16.0, pic.bottom() + 24.0, tone(TEXT_1), inner, s, 0.0);
+            text(pix, &self.fonts.regular, 12.0, &state, x + 16.0, pic.bottom() + 42.0, tone(TEXT_3), inner, s, 0.0);
+            let n = self.session().len();
+            let all = if n > 1 { format!("Restore all ({n})") } else { "Restore all".into() };
+            y = pic.bottom() + 58.0;
+            self.button(pix, Rect::from_xywh(x + 16.0, y, inner, 44.0).unwrap(), &all, 0, Act::RestoreAll, a, ts);
+            self.button(pix, Rect::from_xywh(x + 16.0, y + 52.0, inner, 40.0).unwrap(), "Restore one", 1, Act::RestoreOne, a, ts);
+            let ai = if self.summarizing.is_some() { "Summarizing…" } else { "Summarize this session" };
+            self.button(pix, Rect::from_xywh(x + 16.0, y + 100.0, inner, 40.0).unwrap(), ai, 2, Act::Summarize, a, ts);
+        }
+
+        // Recently closed.
+        y = 40.0 + rise + moment_h + 16.0;
+        let closed: Vec<(u64, String, u64)> =
+            self.cards.iter().filter(|c| !c.open).take(3).map(|c| (c.id, c.title.clone(), c.until)).collect();
+        let closed_h = 56.0 + closed.len().max(1) as f32 * 44.0;
+        section(pix, y, closed_h);
+        text(pix, &self.fonts.bold, 14.0, "Recently closed", x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
+        let kbd = "Super+Shift+T";
+        let kw = measure(&self.fonts.regular, 12.0, kbd) + 12.0;
+        let kr = Rect::from_xywh(x + SIDE - 16.0 - kw, y + 12.0, kw, 22.0).unwrap();
+        pix.stroke_path(&rrect(kr, 6.0), &paint(LINE_STRONG.0, LINE_STRONG.1, LINE_STRONG.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
+        text(pix, &self.fonts.regular, 12.0, kbd, kr.x() + 6.0, kr.y() + 15.0, tone(TEXT_2), kw, s, 0.0);
+        if closed.is_empty() {
+            text(pix, &self.fonts.regular, 13.0, "Nothing closed yet", x + 16.0, y + 72.0, tone(TEXT_3), inner, s, 0.0);
+        }
+        for (n, (id, title, until)) in closed.into_iter().enumerate() {
+            let row = Rect::from_xywh(x + 8.0, y + 44.0 + n as f32 * 44.0, SIDE - 16.0, 44.0).unwrap();
+            if inside(&row, self.pointer.0, self.pointer.1) {
+                pix.fill_path(&rrect(row, 10.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, ts, None);
+            }
+            let w = when(until, crate::now(), self.tz);
+            let ww = measure(&self.fonts.regular, 12.0, &w);
+            text(pix, &self.fonts.regular, 13.0, &title, row.x() + 8.0, row.y() + 27.0, tone(TEXT_1), row.width() - ww - 28.0, s, 0.0);
+            text(pix, &self.fonts.regular, 12.0, &w, row.right() - ww - 8.0, row.y() + 27.0, tone(TEXT_3), ww + 2.0, s, 0.0);
+            self.buttons.push((row, Act::Reopen(id)));
+        }
+
+        // Privacy.
+        y += closed_h + 16.0;
+        section(pix, y, 128.0);
+        text(pix, &self.fonts.bold, 14.0, "Privacy", x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
+        let note = if self.paused { "Recording is paused." } else { "Private windows and password apps are never recorded." };
+        text(pix, &self.fonts.regular, 12.0, note, x + 16.0, y + 50.0, tone(TEXT_3), inner, s, 0.0);
+        let half = (inner - 8.0) / 2.0;
+        let pause = if self.paused { "Resume" } else { "Pause" };
+        self.button(pix, Rect::from_xywh(x + 16.0, y + 68.0, half, 44.0).unwrap(), pause, 1, Act::Pause, a, ts);
+        self.button(pix, Rect::from_xywh(x + 24.0 + half, y + 68.0, half, 44.0).unwrap(), "Delete this hour", 3, Act::DeleteHour, a, ts);
     }
 
     fn card_x0(&self) -> f32 {
-        let cols = self.cols();
-        (self.w - (cols as f32 * (CW + GAP) - GAP)) / 2.0 + 4.0
+        PAD + 4.0
     }
+}
+
+/// `s` in lines at most `max_w` wide, broken between words.
+fn wrap(font: &FontVec, px: f32, s: &str, max_w: f32) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    for word in s.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if measure(font, px, &format!("{l} {word}")) <= max_w => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
 }
 
 fn measure(font: &FontVec, px: f32, s: &str) -> f32 {
@@ -568,8 +859,8 @@ impl W {
         if self.pix.as_ref().is_none_or(|p| (p.width(), p.height()) != (w, h)) {
             self.pix = Pixmap::new(w, h);
             let mut m = Mask::new(w, h).unwrap();
-            let top = (TOP - 34.0) * self.ui.scale as f32;
-            m.fill_path(&PathBuilder::from_rect(Rect::from_xywh(0.0, top, w as f32, h as f32 - top).unwrap()), FillRule::Winding, false, Transform::identity());
+            let (top, right) = ((TOP - 34.0) * self.ui.scale as f32, (PAD + self.ui.main_w() + 8.0) * self.ui.scale as f32);
+            m.fill_path(&PathBuilder::from_rect(Rect::from_xywh(0.0, top, right.min(w as f32), h as f32 - top).unwrap()), FillRule::Winding, false, Transform::identity());
             self.clip = Some(m);
             self.bufs.retain(|b| b.busy);
         }
@@ -630,7 +921,9 @@ pub fn run() {
             id: e["id"].as_u64().unwrap_or(0),
             title: e["title"].as_str().unwrap_or_default().to_string(),
             app: app_name(e["app_id"].as_str().unwrap_or_default()),
+            time: e["time"].as_u64().unwrap_or(0),
             until: e["until"].as_u64().unwrap_or(0),
+            color: activity(e["app_id"].as_str().unwrap_or_default(), e["title"].as_str().unwrap_or_default()),
             open: e["open"].as_bool().unwrap_or(false),
             thumb: e["thumb"].as_str().map(String::from),
         })
@@ -659,6 +952,9 @@ pub fn run() {
         shift: false,
         pointer: (-1.0, -1.0),
         quit: Quit::No,
+        buttons: vec![],
+        summary: None,
+        summarizing: None,
     };
     ui.filter();
 
@@ -684,7 +980,13 @@ pub fn run() {
     layer.destroy();
     w.surface.destroy();
     let _ = queue.roundtrip(&mut w);
-    if let Quit::Restore(id) = w.ui.quit {
+    let ids = match w.ui.quit {
+        Quit::Restore(id) => vec![id],
+        Quit::RestoreAll(ids) => ids,
+        _ => vec![],
+    };
+    // Oldest first, so the newest ends up on top.
+    for id in ids.into_iter().rev() {
         if let Err(e) = crate::call("history_restore", json!({"id": id})) {
             eprintln!("iskra-history: {e}");
         }

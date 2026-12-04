@@ -20,4 +20,6 @@
     (modifiers: [Super], key: "bracketleft"): Spawn("iskra-history back"),
     (modifiers: [Super], key: "bracketright"): Spawn("iskra-history forward"),
     (modifiers: [Super], key: "grave"): Spawn("iskra-history show"),
+    // Recently closed: the window closed last comes back, as a browser's closed tab does.
+    (modifiers: [Super, Shift], key: "t"): Spawn("iskra-history reopen"),
 }
