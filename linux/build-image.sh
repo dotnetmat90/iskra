@@ -69,7 +69,7 @@ for try in 1 2 3; do pacman -Syu \$C --noconfirm --needed \
     inter-font ttf-jetbrains-mono ttf-carlito ttf-caladea ttf-liberation noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
     mesa vulkan-swrast spice-vdagent qemu-guest-agent networkmanager \
     sudo polkit xdg-user-dirs btrfs-progs \
-    uutils-coreutils sudo-rs ntpd-rs fish starship ripgrep fd bat eza zoxide bottom ouch helix && break
+    zram-generator uutils-coreutils sudo-rs ntpd-rs fish starship ripgrep fd bat eza zoxide bottom ouch helix && break
     [ \$try = 3 ] && exit 1
 done
 
@@ -122,6 +122,8 @@ cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
 systemctl enable iskra-splash greetd NetworkManager spice-vdagentd qemu-guest-agent ntpd-rs
 systemctl disable systemd-timesyncd 2>/dev/null || true  # ntpd-rs keeps the time
+# NetworkManager runs the network: the base image's systemd-networkd would manage the same link (docs/MEMORY.md).
+systemctl disable systemd-networkd systemd-networkd.socket systemd-networkd-wait-online systemd-network-generator 2>/dev/null || true
 bootctl install --esp-path=/boot --no-variables >/dev/null
 cat > /boot/loader/loader.conf <<L
 timeout 0
