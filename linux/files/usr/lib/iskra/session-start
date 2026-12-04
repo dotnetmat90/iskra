@@ -16,6 +16,8 @@ keep cosmic-files-applet &
 keep cosmic-notifications &
 # Alt+Tab's switcher (system_actions' WindowSwitcher asks this one).
 keep cosmic-launcher &
+# The live medium (linux/build-live.sh) opens the installer by itself.
+grep -qw iskra.live /proc/cmdline && iskra-install &
 sleep 0.5
 while up; do
     iskra-desktop && break

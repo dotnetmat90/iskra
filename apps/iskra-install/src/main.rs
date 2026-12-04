@@ -1,0 +1,162 @@
+//! iskra-install: the window (no arguments) or the CLI for scripts, tests and iskra-agent.
+
+mod gui;
+
+use iskra_install::{self as ii, Config};
+use serde_json::json;
+use std::io::{BufRead, Read};
+
+const HELP: &str = "iskra-install                       the installer window
+iskra-install list [--json]         languages, keyboard layouts, time zones, disks
+iskra-install keyboard LAYOUT       try a keyboard layout now, in this session
+iskra-install --disk /dev/vdX --user NAME [options]          show what would be done
+iskra-install --disk /dev/vdX --user NAME [options] --yes    install (erases what it shows)
+  --alongside            keep the disk's partitions, use its largest free space
+  --encrypt              LUKS2 full-disk encryption
+  --full-name TEXT  --hostname NAME  --language pl_PL.UTF-8|en_US.UTF-8
+  --keymap pl|us|...  --timezone Europe/Warsaw
+  Secrets are read from stdin, never from the command line: line 1 the user's password,
+  line 2 the disk passphrase (with --encrypt).
+iskra-install --config-stdin [--yes]  the whole choice as JSON on stdin (the window, iskra-agent)
+--json: answers and progress as JSON lines";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if a.is_empty() {
+        return gui::run();
+    }
+    let json_out = a.contains(&"--json");
+    if let Err(e) = cli(&a, json_out) {
+        if json_out {
+            println!("{}", json!({ "error": e }));
+        } else {
+            eprintln!("iskra-install: {e}");
+        }
+        std::process::exit(1);
+    }
+}
+
+fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
+    let flag = |f: &str| a.contains(&f);
+    let opt = |f: &str| a.iter().position(|x| *x == f).and_then(|i| a.get(i + 1)).map(|s| s.to_string());
+    match a.first().copied() {
+        Some("-h" | "--help" | "help") => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        Some("list") => {
+            let v = json!({
+                "languages": ii::LANGUAGES.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+                "keymaps": ii::KEYMAPS.iter().map(|(id, _, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+                "timezones": ii::timezones(),
+                "disks": ii::disks()?,
+            });
+            if json_out {
+                println!("{v}");
+            } else {
+                for d in ii::disks()? {
+                    let why = d.refused.map(|r| format!("  (not usable: {r})")).unwrap_or_default();
+                    println!("{}  {} GB  {}{why}", d.path, d.size / 1_000_000_000, d.model);
+                    for p in d.parts {
+                        println!("    {}  {} GB  {} {}", p.path, p.size / 1_000_000_000, p.fstype, p.label);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        Some("keyboard") => return ii::preview_keyboard(a.get(1).ok_or("give a layout, e.g. pl")?),
+        _ => {}
+    }
+    let mut cfg = if flag("--config-stdin") {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
+        serde_json::from_str::<Config>(&s).map_err(|e| format!("configuration: {e}"))?
+    } else {
+        let mut c = Config {
+            disk: opt("--disk").ok_or(format!("give --disk\n{HELP}"))?,
+            alongside: flag("--alongside"),
+            encrypt: flag("--encrypt"),
+            user: opt("--user").ok_or("give --user")?,
+            full_name: opt("--full-name").unwrap_or_default(),
+            hostname: opt("--hostname").unwrap_or_default(),
+            language: opt("--language").unwrap_or_default(),
+            keymap: opt("--keymap").unwrap_or_default(),
+            timezone: opt("--timezone").unwrap_or_default(),
+            ..Default::default()
+        };
+        if flag("--yes") {
+            let mut lines = std::io::stdin().lock().lines();
+            c.password = lines.next().and_then(Result::ok).unwrap_or_default();
+            if c.encrypt {
+                c.passphrase = lines.next().and_then(Result::ok).unwrap_or_default();
+            }
+        }
+        c
+    };
+    if !flag("--yes") {
+        // Showing the plan needs no secrets yet.
+        if cfg.password.is_empty() {
+            cfg.password = "-".into();
+        }
+        if cfg.passphrase.is_empty() {
+            cfg.passphrase = "--------".into();
+        }
+    }
+    let plan = ii::plan(&cfg)?;
+    if !flag("--yes") {
+        if json_out {
+            println!("{}", json!({ "plan": plan }));
+        } else {
+            print_plan(&plan);
+            println!("\nNothing was written. Add --yes to install.");
+        }
+        return Ok(());
+    }
+    if !json_out {
+        print_plan(&plan);
+    }
+    ii::install(&cfg, &mut |p| {
+        if json_out {
+            println!("{}", json!({ "progress": p }));
+        } else {
+            println!("[{:>3}%] {}", p.percent, p.step);
+        }
+    })?;
+    if json_out {
+        println!("{}", json!({ "done": true }));
+    } else {
+        println!("Iskra Linux is installed on {}. Remove the live medium and restart.", plan.disk.path);
+    }
+    Ok(())
+}
+
+fn print_plan(p: &ii::Plan) {
+    let gb = |b: u64| b / 1_000_000_000;
+    println!("Disk {} ({} GB, {})", p.disk.path, gb(p.disk.size), if p.disk.model.is_empty() { "?" } else { &p.disk.model });
+    if p.alongside {
+        println!("Alongside: these partitions stay as they are:");
+        for x in &p.kept {
+            println!("  {} {} GB {} {}", x.path, gb(x.size), x.fstype, x.label);
+        }
+        println!("New: Iskra boot (1 GB, FAT32) and Iskra Linux ({} GB, btrfs) in the free space", gb(p.root_size));
+    } else {
+        println!("ERASE THE WHOLE DISK. Everything on it is deleted:");
+        for x in &p.erased {
+            println!("  {} {} GB {} {}", x.path, gb(x.size), x.fstype, x.label);
+        }
+        if p.erased.is_empty() {
+            println!("  (no partitions)");
+        }
+        println!("New: EFI system (1 GB) and Iskra Linux ({} GB, btrfs)", gb(p.root_size));
+    }
+    println!(
+        "Encrypted: {}  User: {}  Computer: {}  Language: {}  Keyboard: {}  Time zone: {}",
+        if p.encrypt { "yes (LUKS2)" } else { "no" },
+        p.user,
+        p.hostname,
+        p.language,
+        p.keymap,
+        p.timezone
+    );
+}

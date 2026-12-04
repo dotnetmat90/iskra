@@ -35,6 +35,8 @@ Iskra's desktop and apps on an Arch Linux ARM base, for daily use while the Redo
 matures (docs/LINUX-DESKTOP.md). It runs cosmic-comp with Iskra's own Rust shell and apps, no Qt
 or KDE. The desktop looks a bit like Windows 10, but Iskra draws it with its own assets:
 
+![The Iskra Linux desktop](docs/media/iskra-linux-desktop.jpg)
+
 - **Taskbar:** a full-width bottom bar with Start, a search box and task view. App tiles are
   underlined in the accent colour. On the right are the tray, a two-line clock and the bell, with
   a show-desktop strip at the far end.

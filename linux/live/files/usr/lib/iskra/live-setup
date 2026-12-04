@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs at boot on the live medium only (iskra-live.service). / is a RAM overlay over the medium's
+# read-only system (systemd.volatile=overlay) and fstab is ignored (fstab=no), so whatever happens
+# here is gone at the next boot.
+set -e
+if [ ! -d /home/iskra ]; then
+    cp -a /etc/skel /home/iskra
+    chown -R iskra:iskra /home/iskra
+fi
+# Installing needs root: no password on the live medium (it has none to ask for).
+echo 'iskra ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/live
+chmod 440 /etc/sudoers.d/live
+mkdir -p /etc/polkit-1/rules.d
+cat > /etc/polkit-1/rules.d/49-iskra-live.rules <<'R'
+// The live medium only (/usr/lib/iskra/live-setup): its user may do anything, e.g. install.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "iskra") return polkit.Result.YES;
+});
+R

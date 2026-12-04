@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install Iskra Linux
+Name[pl]=Zainstaluj Iskra Linux
+Comment=Put Iskra Linux on this computer's disk
+Comment[pl]=Zainstaluj Iskra Linux na dysku tego komputera
+Exec=iskra-install
+Icon=system-software-install
+Categories=System;

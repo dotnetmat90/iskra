@@ -1,0 +1,14 @@
+# The live medium (linux/build-live.sh): the live user "iskra" gets a home in RAM and may install
+# without a password. Only with iskra.live on the kernel command line, so it does nothing on an
+# installed system.
+[Unit]
+Description=Iskra Linux live medium: the live user
+ConditionKernelCommandLine=iskra.live
+Before=greetd.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/iskra/live-setup
+
+[Install]
+WantedBy=multi-user.target
