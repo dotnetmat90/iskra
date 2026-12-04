@@ -94,9 +94,9 @@ fn drawn(name: &str) -> Vec<u8> {
     }
 }
 
-/// The spark: Iskra's mark, on the launcher button.
+/// The spark: Iskra's mark, in ember (DESIGN.md), on the spark button and in the Hub.
 pub fn spark() -> Vec<u8> {
-    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="s" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6fd0ff"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><path fill="url(#s)" d="M12 1.5c.9 6.2 3.3 9.6 10.5 10.5C15.300 12.900 12.900 16.300 12 22.500 11.100 16.300 8.700 12.900 1.500 12 8.700 11.100 11.100 7.700 12 1.500z"/></svg>"##.to_vec()
+    br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="s" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb27f"/><stop offset="1" stop-color="#ff7a2f"/></linearGradient></defs><path fill="url(#s)" d="M12 1.5c.9 6.2 3.3 9.6 10.5 10.5C15.300 12.900 12.900 16.300 12 22.500 11.100 16.300 8.700 12.900 1.500 12 8.700 11.100 11.100 7.700 12 1.500z"/></svg>"##.to_vec()
 }
 
 macro_rules! symbols {

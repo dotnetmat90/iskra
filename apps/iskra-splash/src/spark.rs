@@ -1,10 +1,11 @@
-//! The spark, its halo and particles: the drawing of the Redox boot splash
+//! The spark, its halo and particles, in ember on graphite (DESIGN.md): the drawing of the Redox boot splash
 //! (system/base/fbbootlogd-splash.patch, splash.rs), as it is there. ponytail: copied, as that
 //! patch copied it from the greeter; the early-boot programs stay without dependencies.
 
 use std::f32::consts::TAU;
 
-const BLACK: u32 = 0xFF00_0000;
+/// DESIGN.md's `bg` (#101216); the spark is ember.
+const BLACK: u32 = 0xFF10_1216;
 
 fn blend(d: &mut u32, rgb: (f32, f32, f32), a: f32) {
     let ch = |shift: u32, s: f32| {
@@ -37,12 +38,12 @@ impl Canvas<'_> {
         }
     }
 
-    fn circle(&mut self, cx: f32, cy: f32, r: f32, a: f32) {
-        self.fill((cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0), |_, _| ((255.0, 255.0, 255.0), a), |px, py| (px - cx).hypot(py - cy) - r);
+    fn circle(&mut self, cx: f32, cy: f32, r: f32, rgb: (f32, f32, f32), a: f32) {
+        self.fill((cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0), |_, _| (rgb, a), |px, py| (px - cx).hypot(py - cy) - r);
     }
 
     fn star(&mut self, cx: f32, cy: f32, r: f32, a: f32) {
-        self.fill((cx - r, cy - r, cx + r, cy + r), |_, _| ((255.0, 255.0, 255.0), a), |px, py| {
+        self.fill((cx - r, cy - r, cx + r, cy + r), |_, _| ((255.0, 210.0, 179.0), a), |px, py| {
             let (dx, dy) = (((px - cx) / r).abs(), ((py - cy) / r).abs());
             ((dx.powf(0.55) + dy.powf(0.55)).powf(1.0 / 0.55) - 1.0) * r * 0.45
         });
@@ -73,10 +74,10 @@ pub fn frame(buf: &mut [u32], stride: usize, w: usize, h: usize, t: f32, particl
     let halo = (10.0 + 4.0 * breathe) * s * 1.9;
     c.fill((cx - halo, cy - halo, cx + halo, cy + halo), |px, py| {
         let d = (px - cx).hypot(py - cy) / halo;
-        ((150.0, 200.0, 255.0), (1.0 - d).max(0.0).powi(2) * (70.0 + 40.0 * breathe) / 255.0)
+        ((255.0, 122.0, 47.0), (1.0 - d).max(0.0).powi(2) * (70.0 + 40.0 * breathe) / 255.0)
     }, |px, py| (px - cx).hypot(py - cy) - halo);
     c.star(cx, cy, (8.0 + 3.0 * breathe) * s, 0.92);
-    c.circle(cx, cy, (2.2 + 0.6 * breathe) * s, 1.0);
+    c.circle(cx, cy, (2.2 + 0.6 * breathe) * s, (255.0, 255.0, 255.0), 1.0);
     if particles {
         for i in 0..12 {
             let fi = i as f32;
@@ -84,7 +85,7 @@ pub fn frame(buf: &mut [u32], stride: usize, w: usize, h: usize, t: f32, particl
             let speed = 0.25 + (fi * 0.37) % 0.3;
             let a = fi * 2.399 + t * speed * if i % 2 == 0 { 1.0 } else { -1.0 };
             let tw = 0.5 + 0.5 * (t * (1.3 + fi * 0.21) + fi).sin();
-            c.circle(cx + orbit * a.cos(), cy + orbit * a.sin(), (0.7 + 0.5 * tw) * s, 0.25 + 0.6 * tw);
+            c.circle(cx + orbit * a.cos(), cy + orbit * a.sin(), (0.7 + 0.5 * tw) * s, (255.0, 178.0, 127.0), 0.25 + 0.6 * tw);
         }
     }
     (x0 as u16, y0 as u16, x1 as u16, y1 as u16)
