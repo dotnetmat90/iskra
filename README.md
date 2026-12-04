@@ -33,20 +33,25 @@ downloaded (it blocks some datacenter IPs), `ISKRA_FROM_SOURCE=1` builds everyth
 
 Iskra's desktop and apps on an Arch Linux ARM base, for daily use while the Redox desktop
 matures (docs/LINUX-DESKTOP.md). It runs cosmic-comp with Iskra's own Rust shell and apps, no Qt
-or KDE. The desktop looks a bit like Windows 10, but Iskra draws it with its own assets:
+or KDE. It follows DESIGN.md, "ember on graphite": familiar to Windows users, drawn with Iskra's
+own assets:
 
 ![The Iskra Linux desktop](docs/media/iskra-linux-desktop.jpg)
 
-- **Taskbar:** a full-width bottom bar with Start, a search box and task view. App tiles are
-  underlined in the accent colour. On the right are the tray, a two-line clock and the bell, with
-  a show-desktop strip at the far end.
-- **Start menu:** an A–Z app list, pinned tiles and a rail with your account, settings and power.
-- **Action centre:** notifications plus Wi-Fi, Bluetooth, night light and do-not-disturb tiles,
-  with volume and brightness sliders.
+- **Taskbar:** the spark button, labelled window pills with an ember underline, History, the tray
+  and the clock.
+- **Hub** (the spark or Super): one ask bar for apps, files, commands and questions, "Pick up where
+  you left off" cards, pinned apps, AI suggestions, and your account, settings and power (Lock,
+  Log out, Restart, Shut down).
+- **History:** a timeline of your day; restore a window or a whole stretch of work, reopen what
+  you closed (Super+Shift+T), pause or delete.
+- **Settings:** appearance (accent, dark, light or by time of day, scale), history and privacy,
+  drivers, updates and snapshots, and the AI key; COSMIC Settings for the rest.
 - **Top bar:** the active window's title, a CPU graph, memory use and the busiest process. Click
   it for a process list with End buttons.
-- **Keys:** Super opens Start. Super+D shows the desktop. Super+arrows snap the window to that
-  side. Super+Tab is task view. Super+H starts dictation.
+- **Login and lock:** cosmic-greeter, in the same theme.
+- **Keys:** Super opens the Hub. Super+arrows snap the window to that side. Super+H starts
+  dictation.
 - **Apps:**
   - Iskra Writer (`.docx`, `.odt`, `.rtf` and PDF), Iskra Photos, Iskra Player and Iskra PDF.
   - Iskra Run, which runs Windows `.exe` and `.msi` files.
@@ -69,7 +74,7 @@ In UTM, turn Retina on and auto-resize off. The image boots at 2560×1600 at 2×
 
 | Path | What |
 |---|---|
-| `apps/` | Iskra's Rust programs: on Redox `iskra-shell`, `iskra-comp`, `iskra-vmm` and `iskra-tools`; on Iskra Linux `iskra-desktop` (taskbar, start menu, action centre and top bar), `iskra-agent`, `iskra-writer`, `iskra-photos`, `iskra-player`, `iskra-pdf`, `iskra-run`, `iskra-voice`, `iskra-history`, `iskra-snap`, `iskra-splash` and `iskra-desktop-test` |
+| `apps/` | Iskra's Rust programs: on Redox `iskra-shell`, `iskra-comp`, `iskra-vmm` and `iskra-tools`; on Iskra Linux `iskra-desktop` (taskbar, Hub and top bar), `iskra-agent`, `iskra-settings`, `iskra-theme`, `iskra-writer`, `iskra-photos`, `iskra-player`, `iskra-pdf`, `iskra-run`, `iskra-voice`, `iskra-history`, `iskra-snap`, `iskra-splash` and `iskra-desktop-test` |
 | `linux/` | Iskra Linux: `build-image.sh` and the files it adds to the image (`files/`) |
 | `recipes/` | Cookbook recipes for Iskra packages (`font-inter`, `iskra-shell`, …) |
 | `system/` | Patches to Redox components: `kernel` (hypervisor), `base` (boot splash), `orbital` (pointer) |

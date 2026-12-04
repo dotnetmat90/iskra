@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Iskra
+Comment=Iskra's desktop on cosmic-comp
+Exec=iskra-session
+Type=Application
+DesktopNames=COSMIC

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[pl]=Ustawienia
+Comment=Appearance, history and privacy, drivers, updates and snapshots
+Comment[pl]=Wygląd, historia i prywatność, sterowniki, aktualizacje i migawki
+Exec=iskra-settings
+Icon=preferences-system
+Keywords=settings;appearance;theme;accent;dark;light;scale;history;privacy;drivers;updates;snapshots;
+Categories=Settings;System;

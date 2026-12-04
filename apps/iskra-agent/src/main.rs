@@ -8,6 +8,7 @@
 //!
 //! See docs/LINUX-DESKTOP.md ("For AI agents").
 
+mod ai;
 mod capture;
 mod clip;
 mod keys;
@@ -50,6 +51,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("gpu_info", "The GPUs (vendor, model, PCI ID, kernel driver in use), whether apps can run on a discrete GPU (hybrid), and for NVIDIA the driver chosen, the recommended one and whether NVIDIA's own can be used.", json!({}), vec![]),
         ("gpu_driver", "Switch the NVIDIA driver: proprietary (NVIDIA's, Turing/GTX 16xx and newer) or open (nouveau + NVK). Installs and removes packages; asks the user for their password. Ask the user first; then offer to reboot when it says reboot.",
             json!({"nvidia": {"type": "string", "enum": ["proprietary", "open"]}}), vec!["nvidia"]),
+        ("ai_ask", "Ask Claude one question with the user's key (Settings › AI), for apps: a prompt, optional text and image files; json asks for a JSON-only answer. Returns {text, json}. Error no_key: the user has not added a key.",
+            json!({"prompt": s("What to do"), "text": s("The text to work on (a selection or document)"), "images": {"type": "array", "items": {"type": "string"}, "description": "Image file paths (PNG, JPEG, WebP, GIF)"}, "json": {"type": "boolean"}}), vec!["prompt"]),
         ("open", "Open a URL in the browser or a file/folder in its app (xdg-open).", json!({"target": s("URL or absolute path")}), vec!["target"]),
         ("screenshot", "Take a screenshot of the whole screen, or of one window by id. Returns the image.",
             json!({"window_id": int("Optional window id"), "save_to": s("Optional file to also save the PNG to, or a folder ending in / (~/ is the home folder)")}), vec![]),
@@ -70,7 +73,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             json!({"seconds": int("Longest recording, default 15; it stops at silence"), "keep_fillers": {"type": "boolean"}}), vec![]),
         ("search", "Search as the launcher does (Super): apps, open windows, a calculator and unit conversion (\"2*21\", \"10 km in mi\"), session actions, settings pages, files by name, URLs and web search; \"> cmd\" is a shell command. Each result says which tool call runs it (\"do\"); run=N runs result N now.",
             json!({"query": s("What to look for"), "run": int("Optional: run this result (index) at once")}), vec!["query"]),
-        ("session", "Log out, restart or shut down. Ask the user first.", json!({"action": {"type": "string", "enum": ["logout", "reboot", "poweroff"]}}), vec!["action"]),
+        ("session", "Lock the screen, or log out, restart or shut down (ask the user first for those).", json!({"action": {"type": "string", "enum": ["lock", "logout", "reboot", "poweroff"]}}), vec!["action"]),
         ("snapshots", "System snapshots (taken before every update) and hourly /home snapshots: id, when, kind, description, packages, which one is running.", json!({}), vec![]),
         ("snapshot_create", "Snapshot the system now, e.g. before a risky change. Kept until deleted. Asks the user for their password.",
             json!({"description": s("What it is for")}), vec![]),
@@ -79,14 +82,18 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             json!({"id": int("Snapshot id")}), vec!["id"]),
         ("snapshot_restore", "Copy a file or folder under /home back from an hourly /home snapshot (what is there now is kept as path.~1~).",
             json!({"id": int("/home snapshot id"), "path": s("Absolute path under /home")}), vec!["id", "path"]),
-        ("history_list", "The user's window history, newest first: id, time and until (ms since epoch), app_id, title, workspace, open (still open), saved (pid, argv, cwd, file, url, command) and thumb (PNG path).",
+        ("history_list", "The user's window history, newest first: id, time and until (ms since epoch), app_id, title, workspace, open (still open), saved (pid, argv, cwd, file, url, command), thumb (PNG path), category (writing, research, media) and moment (the id of its stretch of work); plus closed (ids of closed windows, newest first).",
             json!({"since": int("Only entries seen since this time (ms since epoch)"), "app": s("Only this app (substring of app_id)"), "query": s("Search titles and app ids"), "limit": int("At most this many, default 50")}), vec![]),
+        ("history_search", "Search the window history by words in titles and app ids (like history_list with query).",
+            json!({"query": s("Words to find"), "since": int("Only entries seen since this time (ms since epoch)"), "limit": int("At most this many, default 50")}), vec!["query"]),
         ("hub", "Open the Hub (the spark button: ask bar, recent work, pinned apps), or close it if it is open.", json!({}), vec![]),
         ("history_show", "Open the History timeline on the screen (the taskbar's History button).", json!({}), vec![]),
         ("history_back", "Go back to the previous window in the history (activates it, or reopens it with its file, folder, URL or directory).", json!({}), vec![]),
         ("history_forward", "Go forward again after history_back.", json!({}), vec![]),
-        ("history_restore", "Bring back one history entry by id: activate its window, or relaunch the app with its saved state.", json!({"id": int("Entry id from history_list")}), vec!["id"]),
-        ("history_delete", "Remove one entry (and its thumbnail) from the history.", json!({"id": int("Entry id")}), vec!["id"]),
+        ("history_restore", "Bring back one history entry by id (activate its window, or relaunch the app with its saved state), or with moment, every window of that moment (Restore all).",
+            json!({"id": int("Entry id from history_list"), "moment": int("Moment id from history_list")}), vec![]),
+        ("history_delete", "Remove one entry by id, or every entry seen between from and to (ms since epoch, e.g. Delete this hour), with thumbnails. Ask the user first for a range.",
+            json!({"id": int("Entry id"), "from": int("Start of a time range"), "to": int("End of a time range")}), vec![]),
         ("history_pause", "Pause (on=true) or resume (on=false) recording; without on, says whether it is paused.", json!({"on": {"type": "boolean"}}), vec![]),
         ("windows_apps", "Windows programs installed with Iskra Run (Wine): id, name, entries, settings.", json!({}), vec![]),
         ("windows_app_install", "Install or run a Windows .exe/.msi. The user is shown the file and where it came from and must click Install; returns what was installed, or an error if they did not.", json!({"file": s("Path of the .exe or .msi")}), vec!["file"]),
@@ -394,6 +401,7 @@ impl Daemon {
             "windows_app_run" => iskra_run(&["run", need("id")?, &int("entry").unwrap_or(0).to_string()]),
             "windows_app_logs" => iskra_run(&["logs", need("id")?]),
             "windows_app_uninstall" => iskra_run(&["uninstall", need("id")?]),
+            "ai_ask" => ai::ask(p),
             _ => Err(format!("unknown tool {name}")),
         }
     }
@@ -456,6 +464,8 @@ fn session(action: &str) {
     let _ = match action {
         "reboot" => spawn("systemctl reboot"),
         "poweroff" => spawn("systemctl poweroff"),
+        // cosmic-greeter's lock screen (session-start) answers logind's Lock.
+        "lock" => spawn("loginctl lock-session \"$XDG_SESSION_ID\""),
         _ => spawn("loginctl terminate-session \"$XDG_SESSION_ID\""),
     };
 }

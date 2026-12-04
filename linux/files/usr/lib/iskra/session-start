@@ -16,6 +16,11 @@ keep cosmic-files-applet &
 keep cosmic-notifications &
 # Alt+Tab's switcher (system_actions' WindowSwitcher asks this one).
 keep cosmic-launcher &
+# The lock screen (cosmic-greeter, ext-session-lock): locks on logind's Lock (Lock in the Hub).
+keep cosmic-greeter &
+# The polkit agent (cosmic-osd): asks for the password when Settings, Drivers or the assistant
+# change the system through pkexec.
+keep cosmic-osd &
 # The live medium (linux/build-live.sh) opens the installer by itself.
 grep -qw iskra.live /proc/cmdline && iskra-install &
 sleep 0.5

@@ -91,29 +91,32 @@ pub fn score(q: &str, text: &str) -> Option<i32> {
     q.chars().filter(|c| !c.is_whitespace()).all(|c| chars.any(|x| x == c)).then_some(20 - t.len().min(19) as i32)
 }
 
-// ponytail: no "Lock" until the image has a screen locker.
-const ACTIONS: [(&str, &str, &str); 4] = [
+const ACTIONS: [(&str, &str, &str); 5] = [
+    ("Lock", "lock screen", "lock"),
     ("Log out", "log out sign out logout", "logout"),
     ("Restart", "restart reboot", "reboot"),
     ("Shut down", "shut down power off poweroff turn off", "poweroff"),
     ("Take a screenshot", "screenshot print screen capture", "screenshot"),
 ];
 
-/// COSMIC Settings' pages (`cosmic-settings <page>`), with words people search for.
-const SETTINGS: [(&str, &str, &str); 13] = [
-    ("Wi-Fi", "wifi wireless network internet", "wifi"),
-    ("Network", "network ethernet vpn internet", "network"),
-    ("Bluetooth", "bluetooth headphones", "bluetooth"),
-    ("Sound", "sound audio volume speaker microphone", "sound"),
-    ("Displays", "display screen monitor resolution scale", "displays"),
-    ("Appearance", "appearance theme dark light colour color accent", "appearance"),
-    ("Wallpaper", "wallpaper background", "wallpaper"),
-    ("Keyboard", "keyboard layout language shortcuts", "keyboard"),
-    ("Mouse", "mouse pointer cursor", "mouse"),
-    ("Power", "power battery suspend sleep", "power"),
-    ("Users", "users accounts password", "users"),
-    ("Date and time", "date time clock timezone", "date-time"),
-    ("About", "about system version", "about"),
+/// Settings pages, with words people search for: Iskra Settings' own, COSMIC Settings' for the rest.
+const SETTINGS: [(&str, &str, &str); 16] = [
+    ("Wi-Fi", "wifi wireless network internet", "cosmic-settings wifi"),
+    ("Network", "network ethernet vpn internet", "cosmic-settings network"),
+    ("Bluetooth", "bluetooth headphones", "cosmic-settings bluetooth"),
+    ("Sound", "sound audio volume speaker microphone", "cosmic-settings sound"),
+    ("Displays", "display screen monitor resolution scale", "cosmic-settings displays"),
+    ("Appearance", "appearance theme dark light colour color accent", "iskra-settings appearance"),
+    ("Wallpaper", "wallpaper background", "cosmic-settings wallpaper"),
+    ("Keyboard", "keyboard layout language shortcuts", "cosmic-settings keyboard"),
+    ("Mouse", "mouse pointer cursor", "cosmic-settings mouse"),
+    ("Power", "power battery suspend sleep", "cosmic-settings power"),
+    ("Users", "users accounts password", "cosmic-settings users"),
+    ("Date and time", "date time clock timezone", "cosmic-settings date-time"),
+    ("About", "about system version", "cosmic-settings about"),
+    ("History and privacy", "history privacy pause delete", "iskra-settings history"),
+    ("Drivers", "drivers gpu graphics nvidia amd intel", "iskra-settings drivers"),
+    ("Updates and snapshots", "updates update upgrade snapshots rollback", "iskra-settings updates"),
 ];
 
 /// Everything the query finds. `files` are paths to match by name (recent files and names under
@@ -160,7 +163,7 @@ pub fn search(query: &str, apps: &[App], windows: &[Window], files: &[String], s
             for (name, words, page) in SETTINGS {
                 let s = score(&q, name).or_else(|| words.split(' ').filter_map(|w| score(&q, w)).max().map(|s| s - 10));
                 if let Some(s) = s {
-                    hits.push(hit(Source::Setting, name, "Settings", Run::Launch(format!("cosmic-settings {page}")), s));
+                    hits.push(hit(Source::Setting, name, "Settings", Run::Launch(page.to_string()), s));
                 }
             }
         }

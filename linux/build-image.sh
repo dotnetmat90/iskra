@@ -45,9 +45,10 @@ mkdir -p "$MNT/etc/skel/.config/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosm
 # the agent API and dictation as they are.
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
-for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-settings; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
 # Windows apps (docs/ISKRA-RUN.md): Iskra Run opens .exe/.msi files; Hangover (Wine) is built below.
 install -Dm644 "$REPO/apps/iskra-run/data/org.iskra.Run.desktop" "$MNT/usr/share/applications/org.iskra.Run.desktop"
+install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT/usr/share/applications/org.iskra.Settings.desktop"
 install -Dm644 "$HERE/hangover/PKGBUILD" "$B/hangover/PKGBUILD"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs
 cp -r "$REPO/system/polling" "$B/polling"
@@ -63,7 +64,7 @@ pacman-key --init >/dev/null; pacman-key --populate archlinuxarm >/dev/null
 C=\$([ -d /var/cache/iskra-pkg ] && echo --cachedir=/var/cache/iskra-pkg)
 # Three tries: a mirror may stall; what was downloaded stays.
 for try in 1 2 3; do pacman -Syu \$C --noconfirm --needed \
-    cosmic-comp cosmic-bg greetd \
+    cosmic-comp cosmic-bg greetd cosmic-greeter cosmic-osd \
     pipewire pipewire-pulse wireplumber \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings cosmic-workspaces cosmic-notifications cosmic-launcher cosmic-screenshot \
     inter-font ttf-jetbrains-mono ttf-carlito ttf-caladea ttf-liberation noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
@@ -76,11 +77,11 @@ done
 # Build the panel, the agent API and dictation here (same libraries as they run with), then drop
 # the toolchain.
 pacman -S \$C --noconfirm --needed --asdeps rust pkgconf git
-for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer; do
+for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-settings; do
     CARGO_HOME=/var/tmp/cargo CARGO_NET_RETRY=10 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build -q --release --manifest-path /var/tmp/panel/\$crate/Cargo.toml \
         --target-dir /var/tmp/panel/target
 done
-install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer}
+install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-settings}
 # Hangover: Wine with FEX/box64 (Arch Linux ARM has no Wine), from linux/hangover/PKGBUILD.
 # makepkg will not run as root: a throwaway user builds it.
 pacman -S \$C --noconfirm --needed --asdeps llvm fakeroot
@@ -120,7 +121,7 @@ F
 mkdir -p /usr/share/icons/Iskra/64
 cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
-systemctl enable iskra-splash greetd NetworkManager spice-vdagentd qemu-guest-agent ntpd-rs
+systemctl enable iskra-splash greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent ntpd-rs
 systemctl disable systemd-timesyncd 2>/dev/null || true  # ntpd-rs keeps the time
 # NetworkManager runs the network: the base image's systemd-networkd would manage the same link (docs/MEMORY.md).
 systemctl disable systemd-networkd systemd-networkd.socket systemd-networkd-wait-online systemd-network-generator 2>/dev/null || true

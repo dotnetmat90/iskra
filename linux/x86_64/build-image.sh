@@ -55,7 +55,7 @@ sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /et
 # x86_64: the bootstrap has no kernel; linux + mkinitcpio, and the Intel/AMD microcode for PCs.
 \$P -Syu --noconfirm --needed \
     linux mkinitcpio intel-ucode amd-ucode \
-    cosmic-comp cosmic-bg greetd \
+    cosmic-comp cosmic-bg greetd cosmic-greeter cosmic-osd \
     pipewire pipewire-pulse wireplumber \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings \
     inter-font ttf-jetbrains-mono noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
@@ -101,7 +101,7 @@ F
 mkdir -p /usr/share/icons/Iskra/64
 cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
-systemctl enable greetd NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
+systemctl enable greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
 bootctl install --esp-path=/boot --no-variables >/dev/null
 cat > /boot/loader/loader.conf <<L
 default iskra.conf

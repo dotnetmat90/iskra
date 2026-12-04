@@ -17,14 +17,16 @@ cosmic-bg 16 MB); with Hyprland it was 0.37 GB. Whisper is loaded only while it 
 | Dictation | `apps/iskra-voice`: OpenAI's Whisper on the CPU, in Rust (candle), offline |
 | Wallpaper | cosmic-bg |
 | Boot splash | `apps/iskra-splash`: the spark and its particles, as on Redox, on the framebuffer (std only) |
+| Settings | `apps/iskra-settings`: Appearance (accent, dark, light or by time of day, scale), History and privacy, Drivers, Updates and snapshots; COSMIC Settings for the rest |
 | Apps | COSMIC Terminal, Files, Text Editor and Settings (Rust), and Chromium |
 | Look | Dusk wallpaper, Papirus icons, Inter and JetBrains Mono, COSMIC apps in Iskra's colours |
-| Login | greetd: straight into the desktop as `iskra` |
+| Login and lock | greetd: straight into the desktop as `iskra`; cosmic-greeter (Rust) is the login screen after logging out and the lock screen (Lock in the power menu, `iskra-agent session action=lock`); cosmic-osd asks for passwords (polkit) |
 | Shell and tools | fish (with starship) and Rust tools: uutils coreutils, sudo-rs, ntpd-rs, ripgrep, fd, bat, eza, zoxide, bottom, ouch, helix (below) |
 
 Safer than the stock Arch Linux ARM image: the default `alarm`/`root` logins are removed or
 locked. The `iskra` user starts with **no password**: run `passwd` first, then in
-`/etc/greetd/config.toml` remove `[initial_session]` to get a login prompt.
+`/etc/greetd/config.toml` remove `[initial_session]` to get the login screen. Until then the lock
+screen opens on an empty password at once.
 
 Why not KDE Plasma: KWin and Plasma are C++ and Qt and need several times the memory. The ideas
 worth having are written again in Rust instead, such as KRunner (below).

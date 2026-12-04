@@ -64,7 +64,7 @@ const PILL_GAP: u32 = 4;
 #[cfg(target_os = "redox")]
 const VOLUME: &str = "/scheme/audio/volume";
 /// A pinned tile in the start menu.
-const SETTINGS: &str = "cosmic-settings";
+const SETTINGS: &str = "iskra-settings";
 const USER_SETTINGS: &str = "cosmic-settings users";
 /// Linux's `shutdown` waits a minute; Redox's acts at once.
 #[cfg(target_os = "redox")]
@@ -75,6 +75,9 @@ const REBOOT: &str = "shutdown -r";
 const POWEROFF: &str = "systemctl poweroff";
 #[cfg(not(target_os = "redox"))]
 const REBOOT: &str = "systemctl reboot";
+/// cosmic-greeter's lock screen (session-start) answers logind's Lock.
+#[cfg(not(target_os = "redox"))]
+const LOCK: &str = "loginctl lock-session";
 #[cfg(not(target_os = "redox"))]
 const SCREENSHOT: &str = "iskra-agent screenshot save_to=~/Pictures/";
 
@@ -218,6 +221,7 @@ struct Icons {
     power: svg::Handle,
     restart: svg::Handle,
     logout: svg::Handle,
+    lock: svg::Handle,
     close: svg::Handle,
     minimize: svg::Handle,
     add: svg::Handle,
@@ -606,6 +610,21 @@ const MONTHS: [&str; 12] = [
 ];
 
 /// The time and date shown in the top bar.
+/// Iskra Settings' "Follow time of day": COSMIC's auto_switch needs cosmic-settings-daemon, which
+/// the image does not have, so the panel flips is_dark itself: light from 7:00 to 19:00.
+#[cfg(not(target_os = "redox"))]
+fn follow_day() {
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/cosmic/com.system76.CosmicTheme.Mode/v1");
+    let read = |key: &str| std::fs::read_to_string(dir.join(key)).unwrap_or_default().trim().to_string();
+    if read("auto_switch") != "true" {
+        return;
+    }
+    let dark = if (7..19).contains(&(local_now().rem_euclid(86_400) / 3600)) { "false" } else { "true" };
+    if read("is_dark") != dark {
+        let _ = std::fs::write(dir.join("is_dark"), dark);
+    }
+}
+
 fn clock() -> (String, String) {
     let t = local_now();
     let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
@@ -897,6 +916,7 @@ impl App {
                 power: load(icons::power()),
                 restart: load(icons::restart()),
                 logout: load(icons::logout()),
+                lock: load(icons::lock()),
                 close: load(icons::close()),
                 minimize: load(icons::minimize()),
                 add: load(icons::add()),
@@ -1192,7 +1212,7 @@ impl App {
             // Under the top bar's numbers.
             Popup::Processes => ("iskra-processes", Anchor::TOP | Anchor::RIGHT, (400, 110 + PROCS as u32 * (ROW_H + 4))),
             // The start button's other menu (its right click).
-            Popup::Power => ("iskra-power", Anchor::BOTTOM | Anchor::LEFT, (190, 16 + 3 * ROW_H)),
+            Popup::Power => ("iskra-power", Anchor::BOTTOM | Anchor::LEFT, (190, 16 + 4 * ROW_H)),
             Popup::Menu(n) => {
                 left = self.above_tile(n, MENU_W);
                 let rows = self.menu_items(n).len() as u32;
@@ -1228,6 +1248,8 @@ impl App {
             Message::Tick => {
                 (self.time, self.date) = clock();
                 self.listening = listening();
+                #[cfg(not(target_os = "redox"))]
+                follow_day();
                 self.starting.retain(|(_, since)| since.elapsed() < STARTING);
             }
             Message::Tile(n) => return self.tile_clicked(n),
@@ -1452,6 +1474,8 @@ impl App {
             Run::Shell(cmd) => self.launch(&format!("!{cmd}")),
             Run::Copy(text) => self.launch(&format!("!iskra-agent clipboard_set text={}", quote(&text))),
             Run::Session("logout") => self.update(Message::LogOut),
+            #[cfg(not(target_os = "redox"))]
+            Run::Session("lock") => self.launch(LOCK),
             Run::Session("reboot") => self.launch(REBOOT),
             Run::Session("poweroff") => self.launch(POWEROFF),
             #[cfg(not(target_os = "redox"))]
@@ -1929,11 +1953,13 @@ impl App {
             let label = row![icon(handle, 17.0), text(label).size(13)].spacing(10).align_y(alignment::Vertical::Center);
             button(label).width(Length::Fill).height(ROW_H as f32).padding([9, 10]).style(flat(false)).on_press(message)
         };
-        let body = column![
-            item(&self.icons.logout, "Log out", Message::LogOut),
-            item(&self.icons.restart, "Restart", Message::Launch(REBOOT.into())),
-            item(&self.icons.power, "Shut down", Message::Launch(POWEROFF.into())),
-        ];
+        let body = column![];
+        #[cfg(not(target_os = "redox"))]
+        let body = body.push(item(&self.icons.lock, "Lock", Message::Launch(LOCK.into())));
+        let body = body
+            .push(item(&self.icons.logout, "Log out", Message::LogOut))
+            .push(item(&self.icons.restart, "Restart", Message::Launch(REBOOT.into())))
+            .push(item(&self.icons.power, "Shut down", Message::Launch(POWEROFF.into())));
         container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 

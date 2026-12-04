@@ -1,11 +1,12 @@
-# Straight into the desktop as "iskra" (no password yet). After `passwd`, switch default_session
-# to a greeter, e.g. agreety: command = "agreety --cmd iskra-session"
+# Straight into the desktop as "iskra" at boot (no password yet). After logging out, and once
+# autologin is turned off, cosmic-greeter (Rust, on cosmic-comp, the COSMIC theme) is the login
+# screen: it offers the sessions in /usr/share/wayland-sessions (iskra.desktop).
 [terminal]
 vt = 1
 
 [default_session]
-command = "agreety --cmd iskra-session"
-user = "greeter"
+command = "cosmic-greeter-start"
+user = "cosmic-greeter"
 
 [initial_session]
 command = "iskra-session"

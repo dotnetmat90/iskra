@@ -112,6 +112,7 @@ symbols! {
     network: "network",
     power: "power",
     logout: "log-out",
+    lock: "lock",
     restart: "rotate-cw",
     close: "x",
     minimize: "minus",

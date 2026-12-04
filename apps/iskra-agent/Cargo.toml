@@ -14,6 +14,8 @@ cosmic-protocols = { git = "https://github.com/pop-os/cosmic-protocols", default
 serde_json = "1"
 png = "0.17"
 base64 = "0.22"
+# ai_ask: the same HTTPS stack as iskra-desktop (rustls, ring).
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 rustix = { version = "1", features = ["fs", "pipe"] }
 evdev = "0.13"
 

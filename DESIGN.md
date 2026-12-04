@@ -85,6 +85,8 @@ Rules:
 - **Window title bars (cosmic-comp theme):** 36 px, `surface-1`, title 13/500.
   - Minimise, maximise and close are on the right, as 40 px-wide flat hit areas.
   - Close hovers to `#C4453A`.
+  - Known gap: libcosmic draws its own header buttons (narrower, and close hovers like the
+    others), so the 40 px width and the red close need a libcosmic patch. Not done yet.
   - The active window has a 1 px ember border and the inactive one a `line` border.
   - Corner radius 10.
 - **Settings and forms:** label above the field; fields are `surface-3`, 44 px tall, 14 radius;
