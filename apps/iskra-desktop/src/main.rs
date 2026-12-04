@@ -51,7 +51,17 @@ const POPUP_R: u32 = 8;
 const TOP_H: u32 = 28;
 /// The processes list under the top bar's numbers.
 const PROCS: usize = 8;
-const ACCENT: Color = Color::from_rgb(0.561, 0.549, 1.0); // #8f8cff, from the wallpaper's dusk
+// DESIGN.md §2 ("ember on graphite"): the one accent and the surfaces, lines and text around it.
+const ACCENT: Color = Color::from_rgb(1.0, 0.478, 0.184); // ember #FF7A2F
+const EMBER_SOFT: u32 = 0x3a2a20;
+const SURFACE_3: u32 = 0x22252d;
+const LINE: u32 = 0x2c3039;
+const LINE_STRONG: u32 = 0x3a3e48;
+const TEXT_1: u32 = 0xecedef;
+const TEXT_2: u32 = 0xc9ccd3;
+/// A window pill on the taskbar, and the gap between pills.
+const PILL_W: u32 = 200;
+const PILL_GAP: u32 = 4;
 #[cfg(target_os = "redox")]
 const VOLUME: &str = "/scheme/audio/volume";
 /// A pinned tile in the start menu.
@@ -221,6 +231,7 @@ struct Icons {
     moon: svg::Handle,
     bell_off: svg::Handle,
     sun: svg::Handle,
+    history: svg::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -361,8 +372,27 @@ fn task(open: bool, active: bool) -> impl Fn(&Theme, button::Status) -> button::
 fn square(lit: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let a = if lit { 0.14 } else { 0.0 } + if hover { 0.08 } else { 0.0 };
-        button::Style { background: Some(Background::Color(white(a))), text_color: white(0.95), ..Default::default() }
+        button::Style {
+            background: (lit || hover).then(|| Background::Color(rgb(SURFACE_3))),
+            text_color: rgb(TEXT_1),
+            border: Border { color: if lit { rgb(LINE_STRONG) } else { Color::TRANSPARENT }, width: 1.0, radius: border::radius(10.0) },
+            ..Default::default()
+        }
+    }
+}
+
+/// A window pill (DESIGN.md §4): `surface-3` and a strong line when active, under the pointer a
+/// quiet one.
+fn pill(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let edge = if active { rgb(LINE_STRONG) } else if hover { rgb(LINE) } else { Color::TRANSPARENT };
+        button::Style {
+            background: (active || hover).then(|| Background::Color(rgb(SURFACE_3))),
+            text_color: rgb(TEXT_1),
+            border: Border { color: edge, width: 1.0, radius: border::radius(10.0) },
+            ..Default::default()
+        }
     }
 }
 
@@ -809,6 +839,7 @@ impl App {
                 moon: load(icons::moon()),
                 bell_off: load(icons::bell_off()),
                 sun: load(icons::sun()),
+                history: load(icons::history()),
             },
         };
         app.dock_h = app.config.size;
@@ -863,10 +894,6 @@ impl App {
         self.make_panels().chain(Task::batch(old.map(destroy)))
     }
 
-    fn tile_w(&self) -> u32 {
-        self.config.size
-    }
-
     /// The compositor's state changed (sent by `watch`).
     fn changed(&mut self, taps: Option<u32>, windows: Vec<Window>) -> Task<Message> {
         // A new window ends the wait for its app; one of unknown kind, the longest wait.
@@ -894,15 +921,21 @@ impl App {
         if tapped { Task::batch([resize, self.toggle(Popup::Launcher)]) } else { resize }
     }
 
-    /// The dock's icons: the pinned apps, then whatever else is open.
+    /// The taskbar's pills: one per app with windows, then the apps still starting. (Pinned apps
+    /// are in the Hub: DESIGN.md has no bare icons on the taskbar.)
     fn tiles(&self) -> Vec<Tile> {
-        let pinned = PINNED.iter().filter_map(|k| self.apps.iter().position(|a| a.kind == *k));
-        let mut tiles: Vec<Tile> = pinned.map(|i| Tile { app: Some(i), windows: Vec::new() }).collect();
+        let mut tiles: Vec<Tile> = Vec::new();
         for (n, w) in self.windows.iter().enumerate() {
             let app = self.app_of(w);
             match tiles.iter_mut().find(|t| t.app.is_some() && t.app == app) {
                 Some(t) => t.windows.push(n),
                 None => tiles.push(Tile { app, windows: vec![n] }),
+            }
+        }
+        for (exec, _) in &self.starting {
+            let app = self.apps.iter().position(|a| &a.exec == exec);
+            if app.is_some() && !tiles.iter().any(|t| t.app == app) {
+                tiles.push(Tile { app, windows: Vec::new() });
             }
         }
         tiles
@@ -920,7 +953,7 @@ impl App {
 
     /// Where something `w` wide starts, centred above tile `n` but on the screen.
     fn above_tile(&self, n: usize, w: u32) -> i32 {
-        let middle = (START_W + SEARCH_W + START_W + n as u32 * self.tile_w() + self.tile_w() / 2) as i32;
+        let middle = (START_W + n as u32 * (PILL_W + PILL_GAP) + PILL_W / 2) as i32;
         (middle - w as i32 / 2).min(self.screen.0 as i32 - w as i32).max(0)
     }
 
@@ -1006,7 +1039,8 @@ impl App {
         let windows: Vec<(u64, bool)> =
             tile.windows.iter().map(|i| (self.windows[*i].id, self.windows[*i].active)).collect();
         if windows.is_empty() {
-            let exec = tile.app.map(|a| self.apps[a].exec.clone());
+            // Still starting: a second click would start it twice.
+            let exec = tile.app.map(|a| self.apps[a].exec.clone()).filter(|e| !self.starting.iter().any(|(s, _)| s == e));
             return exec.map_or_else(Task::none, |exec| self.launch(&exec));
         }
         // One window: show or hide it. Several: each click goes to the next one.
@@ -1477,98 +1511,76 @@ impl App {
 
     /// The taskbar, left to right: start, search, task view, the apps; then the tray, the clock,
     /// notifications and a strip that shows the desktop.
+    /// The taskbar (DESIGN.md §4): the spark, labelled window pills, History, then the tray.
     fn panel(&self) -> Element<'_, Message> {
         let open = |p| self.popup.is_some_and(|(q, _)| q == p);
         let middle = alignment::Vertical::Center;
-        let (size, tile_w) = (self.config.size as f32, self.tile_w() as f32);
-        let wide = |handle, icon_size: f32, w: f32, lit: bool, message| {
-            button(container(icon(handle, icon_size)).center_x(w).center_y(size)).padding(0).style(square(lit)).on_press(message)
-        };
+        let size = self.config.size as f32;
+        let h = (size - 16.0).max(28.0);
+        let label = |t: String, color: u32| text(t).size(13).color(rgb(color)).wrapping(iced::widget::text::Wrapping::None);
 
-        let start = mouse_area(wide(&self.icons.spark, 24.0, START_W as f32, open(Popup::Launcher), Message::Toggle(Popup::Launcher)))
-            .on_right_press(Message::Toggle(Popup::Power));
-        // Looks like a field; the runner has the real one.
-        let hint = row![icon(&self.icons.search, 16.0), text("Search apps, files and settings").size(13).color(white(0.6))]
-            .spacing(10)
-            .align_y(middle);
-        let search = button(container(hint).padding([0, 12]).center_y(Length::Fill))
-            .width(SEARCH_W as f32 - 8.0)
-            .height(size - 12.0)
+        let spark = button(container(icon(&self.icons.spark, 22.0)).center_x(h).center_y(h))
             .padding(0)
             .style(move |_: &Theme, status| {
                 let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
-                    background: Some(Background::Color(white(if hover { 0.14 } else { 0.09 }))),
-                    border: Border { color: white(0.16), width: 1.0, radius: border::radius(2.0) },
-                    text_color: white(0.95),
+                    background: Some(Background::Color(rgb(if hover { 0x4a3526 } else { EMBER_SOFT }))),
+                    border: Border { color: ACCENT, width: 1.0, radius: border::radius(10.0) },
                     ..Default::default()
                 }
             })
-            .on_press(Message::Toggle(Popup::Runner));
-        let search = container(search).center_x(SEARCH_W as f32).center_y(size);
-        let task_view = wide(&self.icons.layers, 20.0, START_W as f32, false, Message::Launch(TASK_VIEW.into()));
+            .on_press(Message::Toggle(Popup::Launcher));
+        let start = mouse_area(container(spark).center_x(START_W as f32).center_y(size)).on_right_press(Message::Toggle(Popup::Power));
 
-        let tiles = Row::with_children(self.tiles().iter().enumerate().map(|(n, tile)| {
-            let (handle, _, windows) = self.describe(tile);
+        let pills = Row::with_children(self.tiles().iter().enumerate().map(|(n, tile)| {
+            let (handle, name, windows) = self.describe(tile);
             let active = windows.iter().any(|w| w.active);
-            let starting = tile.app.is_some_and(|a| self.starting.iter().any(|(e, _)| *e == self.apps[a].exec));
-            // Along the bottom edge: the whole tile when focused, shorter when open, amber while
-            // the app starts.
-            let (width, color) = match (starting, active, windows.is_empty()) {
-                (true, ..) => (tile_w * 0.5, Color::from_rgb(1.0, 0.75, 0.45)),
-                (_, true, _) => (tile_w, ACCENT),
-                (_, _, false) => (tile_w * 0.6, ACCENT),
-                _ => (0.0, Color::TRANSPARENT),
+            let title = match windows.iter().find(|w| w.active).or(windows.first()) {
+                Some(w) if !w.title.is_empty() => w.title.clone(),
+                Some(_) => name,
+                None => format!("Starting {name}…"),
             };
-            let face = container(icon(&handle, size * 0.5)).center_x(tile_w).center_y(size - 2.0);
-            let press = button(column![face, filled(width, 2.0, color)].align_x(alignment::Horizontal::Center))
-                .width(tile_w)
-                .height(size)
-                .padding(0)
-                .style(move |_: &Theme, status| {
-                    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-                    let a = if active { 0.14 } else { 0.0 } + if hover { 0.08 } else { 0.0 };
-                    button::Style { background: Some(Background::Color(white(a))), ..Default::default() }
-                })
-                .on_press(Message::Tile(n));
+            let more = if windows.len() > 1 { format!(" ({})", windows.len()) } else { String::new() };
+            let face = row![icon(&handle, 20.0), label(short(&title, 22) + &more, if active { TEXT_1 } else { TEXT_2 })]
+                .spacing(8)
+                .align_y(middle);
+            // The active pill's 2 px ember line, along its bottom.
+            let under = filled(PILL_W as f32 - 28.0, 2.0, if active { ACCENT } else { Color::TRANSPARENT });
+            let face = column![container(face).padding([0, 10]).width(Length::Fill).center_y(h - 2.0), under]
+                .align_x(alignment::Horizontal::Center);
+            let press = button(face).width(PILL_W as f32).height(h).padding(0).style(pill(active)).on_press(Message::Tile(n));
             let ids = windows.iter().map(|w| w.id).collect();
-            hovered(container(press), n)
+            hovered(container(press).center_y(size), n)
                 .on_right_press(Message::Toggle(Popup::Menu(n)))
                 .on_middle_press(Message::CloseWindows(ids))
                 .into()
-        }));
+        }))
+        .spacing(PILL_GAP as f32);
 
-        let mut right = row![].align_y(middle);
+        let mut right = row![].spacing(4).align_y(middle);
         if self.listening {
             let red = Color::from_rgb(1.0, 0.42, 0.45);
-            let sign = row![filled(8.0, 8.0, red), text("Listening").size(12)].spacing(6).align_y(middle);
-            let sign = button(container(sign).padding([0, 10]).center_y(size)).padding(0).style(square(true));
+            let sign = row![filled(8.0, 8.0, red), label("Listening".into(), TEXT_1)].spacing(6).align_y(middle);
+            let sign = button(container(sign).padding([0, 12]).center_y(h)).padding(0).style(square(true));
             right = right.push(sign.on_press(Message::Launch("iskra-voice toggle".into())));
         }
-        right = right.push(wide(&self.icons.sparkles, 18.0, 40.0, open(Popup::Ai), Message::Toggle(Popup::Ai)));
+        let history = row![icon(&self.icons.history, 18.0), label("History".into(), TEXT_2)].spacing(8).align_y(middle);
+        let history = button(container(history).padding([0, 12]).center_y(h)).padding(0).style(pill(false));
+        right = right.push(history.on_press(Message::Launch("iskra-history show".into())));
         // Green: the driver VM answers. Amber: it is starting, or starting again.
         let mut tray = row![].spacing(12).align_y(middle);
         if let Some(status) = &self.drivers {
             let color = if status.starts_with("up") { Color::from_rgb(0.4, 0.88, 0.62) } else { Color::from_rgb(1.0, 0.75, 0.45) };
             tray = tray.push(filled(8.0, 8.0, color));
         }
-        let tray = tray.push(icon(&self.icons.network, 17.0)).push(icon(&self.icons.volume, 17.0));
-        let tray = button(container(tray).padding([0, 10]).center_y(size)).padding(0).style(square(open(Popup::Settings)));
-        let clock = column![text(&self.time).size(12), text(&self.date).size(12)].align_x(alignment::Horizontal::Right);
-        let clock = button(container(clock).padding([0, 10]).center_y(size)).padding(0).style(square(open(Popup::Calendar)));
-        let strip = button(horizontal_space()).width(7).height(size).padding(0).style(|_: &Theme, status| button::Style {
-            background: Some(Background::Color(white(if matches!(status, button::Status::Hovered) { 0.16 } else { 0.0 }))),
-            border: Border { color: white(0.25), width: 0.0, radius: border::radius(0.0) },
-            ..Default::default()
-        });
-        let right = right
-            .push(tray.on_press(Message::Toggle(Popup::Settings)))
-            .push(clock.on_press(Message::Toggle(Popup::Calendar)))
-            .push(wide(&self.icons.bell, 18.0, 44.0, open(Popup::Settings), Message::Toggle(Popup::Settings)))
-            .push(filled(1.0, size * 0.6, white(0.25)))
-            .push(strip.on_press(Message::ShowDesktop));
+        let tray = tray.push(icon(&self.icons.network, 18.0)).push(icon(&self.icons.volume, 18.0));
+        let tray = button(container(tray).padding([0, 12]).center_y(h)).padding(0).style(square(open(Popup::Settings)));
+        let clock = column![label(self.time.clone(), TEXT_1), text(&self.date).size(12).color(rgb(TEXT_2))]
+            .align_x(alignment::Horizontal::Right);
+        let clock = button(container(clock).padding([0, 12]).center_y(h)).padding(0).style(square(open(Popup::Calendar)));
+        let right = right.push(tray.on_press(Message::Toggle(Popup::Settings))).push(clock.on_press(Message::Toggle(Popup::Calendar)));
 
-        let bar = row![start, search, task_view, tiles, horizontal_space(), right].align_y(middle);
+        let bar = row![start, pills, horizontal_space(), right, horizontal_space().width(8)].align_y(middle);
         let c = &self.config;
         let bar = container(bar).width(Length::Fill).height(Length::Fill).style(tinted(0.0, c.color, c.opacity));
         // Where no app is (they have their own menus): the taskbar's settings.

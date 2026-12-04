@@ -132,4 +132,5 @@ symbols! {
     moon: "moon",
     bell_off: "bell-off",
     sun: "sun",
+    history: "history",
 }

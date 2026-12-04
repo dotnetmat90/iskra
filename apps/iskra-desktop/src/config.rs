@@ -15,13 +15,13 @@ pub struct Config {
 }
 
 /// Tints to choose from.
-pub const COLORS: [u32; 6] = [0x22213e, 0x14151f, 0x1d3350, 0x3d2350, 0x4d2440, 0x1f3d3c];
+pub const COLORS: [u32; 6] = [0x14161b, 0x14151f, 0x1d3350, 0x3d2350, 0x4d2440, 0x1f3d3c];
 
 impl Default for Config {
     fn default() -> Self {
         Config {
-            size: 48,
-            opacity: 80,
+            size: 56,
+            opacity: 94,
             color: COLORS[0],
             blur: true,
             top_bar: true,
