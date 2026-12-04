@@ -77,7 +77,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             json!({"since": int("Only entries seen since this time (ms since epoch)"), "app": s("Only this app (substring of app_id)"), "query": s("Search titles and app ids"), "limit": int("At most this many, default 50")}), vec![]),
         ("history_back", "Go back to the previous window in the history (activates it, or reopens it with its file, folder, URL or directory).", json!({}), vec![]),
         ("history_forward", "Go forward again after history_back.", json!({}), vec![]),
-        ("history_restore", "Bring back one history entry by id: activate its window, or relaunch the app with its saved state.", json!({"id": int("Entry id from history_list")}), vec!["id"]),
+        ("history_restore", "Bring back one history entry by id (activate its window, or relaunch the app with its saved state), or every window of a moment.", json!({"id": int("Entry id from history_list"), "moment": int("Moment id (an entry's moment in history_list)")}), vec![]),
+        ("history_search", "Search the history: like history_list, with query matched against titles and app ids.", json!({"query": s("Words to find"), "since": int("Only entries seen since this time (ms since epoch)"), "limit": int("At most this many, default 50")}), vec!["query"]),
         ("history_delete", "Remove one entry by id, or every entry seen between from and to (ms since epoch), with thumbnails.", json!({"id": int("Entry id"), "from": int("Start of a time range"), "to": int("End of a time range")}), vec![]),
         ("history_pause", "Pause (on=true) or resume (on=false) recording; without on, says whether it is paused.", json!({"on": {"type": "boolean"}}), vec![]),
     ]
@@ -235,7 +236,7 @@ impl Daemon {
         let int = |k: &str| p.get(k).and_then(Value::as_u64);
         let st = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default();
         match name {
-            "history_list" => {
+            "history_list" | "history_search" => {
                 let h = self.h.lock().unwrap();
                 let windows = self.wl.windows.lock().unwrap().clone();
                 let is_open = |w: &str, a: &str| windows.iter().any(|x| x.identifier == w && x.app_id == a);
@@ -267,6 +268,19 @@ impl Daemon {
                     Some(e) => self.bring(&e),
                     None => Err(format!("nothing to go {}", if dir < 0 { "back to" } else { "forward to" })),
                 }
+            }
+            // A whole moment: each of its windows, the longest-used last so it ends up in front.
+            "history_restore" if p.contains_key("moment") => {
+                let m = int("moment").ok_or("moment?")?;
+                let wins = history::moments(&self.h.lock().unwrap().entries).into_iter().find(|x| x.id == m).ok_or(format!("no moment {m}"))?.windows;
+                let mut done = vec![];
+                for id in wins.iter().rev() {
+                    let e = self.h.lock().unwrap().get(*id).cloned();
+                    if let Some(e) = e {
+                        done.push(self.bring(&e).unwrap_or_else(|err| json!({"id": id, "error": err})));
+                    }
+                }
+                Ok(json!({"moment": m, "restored": done}))
             }
             "history_restore" => {
                 let id = int("id").ok_or("id?")?;
