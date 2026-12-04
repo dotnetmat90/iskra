@@ -184,7 +184,10 @@ pub fn load(path: &Path) -> Result<Pic, String> {
 }
 
 pub fn thumb(path: &Path) -> Option<Handle> {
-    let t = small(path, 128)?.into_rgba8();
+    // Square, centre-cropped: the filmstrip slot is square and a Cover fit would draw past it.
+    let i = small(path, 128)?;
+    let s = i.width().min(i.height());
+    let t = i.crop_imm((i.width() - s) / 2, (i.height() - s) / 2, s, s).into_rgba8();
     Some(Handle::from_rgba(t.width(), t.height(), t.into_raw()))
 }
 

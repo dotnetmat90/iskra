@@ -819,7 +819,7 @@ impl cosmic::Application for App {
             let mut row = Row::new().spacing(8);
             for f in &list[lo..(lo + n).min(list.len())] {
                 let inner: Element<Msg> = match self.thumbs.get(f) {
-                    Some(Some(h)) => widget::container(widget::image(h.clone()).content_fit(ContentFit::Cover).width(64).height(64).border_radius([8.; 4]))
+                    Some(Some(h)) => widget::container(widget::image(h.clone()).width(64).height(64).border_radius([8.; 4]))
                         .width(64)
                         .height(64)
                         .clip(true)

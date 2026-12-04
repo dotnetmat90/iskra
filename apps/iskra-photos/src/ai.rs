@@ -1,4 +1,4 @@
-//! AI for Photos, Player and PDF through iskra-agent's `ai.ask` tool. The agent alone holds the
+//! AI for Photos, Player and PDF through iskra-agent's `ai_ask` tool. The agent alone holds the
 //! user's API key and makes the web calls, so the apps have no HTTP or TLS code. Player and PDF
 //! include this file by path, like ipc.rs.
 #![allow(dead_code)]
@@ -41,13 +41,13 @@ pub fn ask(prompt: &str, text: Option<&str>, images: &[PathBuf], want_json: bool
         p["images"] = json!(images);
     }
     let _ = conn.set_read_timeout(Some(Duration::from_secs(240)));
-    conn.write_all(format!("{}\n", json!({"tool": "ai.ask", "params": p})).as_bytes()).map_err(|e| e.to_string())?;
+    conn.write_all(format!("{}\n", json!({"tool": "ai_ask", "params": p})).as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(conn).read_line(&mut line).map_err(|e| format!("no answer from the AI: {e}"))?;
     let reply: Value = serde_json::from_str(&line).map_err(|_| "the AI's answer could not be read".to_string())?;
     if let Some(e) = reply.get("error") {
         let e = e.as_str().unwrap_or("error");
-        // The agent without ai.ask, or without a key.
+        // The agent without ai_ask, or without a key.
         return Err(if e.contains("no_key") || e.contains("unknown tool") { NO_KEY.into() } else { e.into() });
     }
     let ok = &reply["ok"];
