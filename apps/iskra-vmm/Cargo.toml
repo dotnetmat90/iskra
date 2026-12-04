@@ -6,7 +6,9 @@ license = "MIT"
 description = "Minimal VMMs for Iskra's /scheme/sys/vmm"
 
 [dependencies]
+libredox = "0.1.18"
 orbclient = "0.4.4"
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp"] }
 
 [[bin]]
 name = "iskra-vmm-hello"
@@ -23,3 +25,15 @@ path = "src/bin/iskra-vmm-long.rs"
 [[bin]]
 name = "iskra-vmm-linux"
 path = "src/bin/iskra-vmm-linux.rs"
+
+[[bin]]
+name = "iskra-vmmd"
+path = "src/bin/iskra-vmmd.rs"
+
+[[bin]]
+name = "iskra-chromium"
+path = "src/bin/iskra-chromium.rs"
+
+[[bin]]
+name = "iskra-keep"
+path = "src/bin/iskra-keep.rs"

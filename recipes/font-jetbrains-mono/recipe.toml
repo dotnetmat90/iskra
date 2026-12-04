@@ -1,0 +1,18 @@
+# JetBrains Mono, the terminal's font (SIL Open Font License 1.1).
+[package]
+description = "JetBrains Mono font"
+
+[source]
+tar = "https://github.com/JetBrains/JetBrainsMono/archive/refs/tags/v2.304.tar.gz"
+blake3 = "ca270ece7fe1d5ce3b7431acca123cb3615b9c38e984d119a2062dcd98de0125"
+
+[build]
+template = "custom"
+script = """
+DEST="${COOKBOOK_STAGE}/usr/share/fonts/Mono/JetBrainsMono"
+mkdir -p "${DEST}"
+cp "${COOKBOOK_SOURCE}/OFL.txt" "${DEST}/"
+for style in Regular Bold Italic BoldItalic; do
+    cp "${COOKBOOK_SOURCE}/fonts/ttf/JetBrainsMono-${style}.ttf" "${DEST}/"
+done
+"""

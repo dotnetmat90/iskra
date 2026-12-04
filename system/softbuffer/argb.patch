@@ -1,0 +1,21 @@
+diff --git a/src/backends/wayland/buffer.rs b/src/backends/wayland/buffer.rs
+--- a/src/backends/wayland/buffer.rs
++++ b/src/backends/wayland/buffer.rs
+@@ -98,7 +98,7 @@
+             width,
+             height,
+             width * 4,
+-            wl_shm::Format::Xrgb8888,
++            wl_shm::Format::Argb8888,
+             qh,
+             released.clone(),
+         );
+@@ -138,7 +138,7 @@
+                 width,
+                 height,
+                 width * 4,
+-                wl_shm::Format::Xrgb8888,
++                wl_shm::Format::Argb8888,
+                 &self.qh,
+                 self.released.clone(),
+             );

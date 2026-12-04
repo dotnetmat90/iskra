@@ -1,0 +1,7 @@
+[package]
+name="themegen"
+version="0.1.0"
+edition="2021"
+[dependencies]
+cosmic-theme = { git = "https://github.com/pop-os/libcosmic.git", rev = "dd108aa99d7306110eef06da43eafc109e1ab151" }
+cosmic-config = { git = "https://github.com/pop-os/libcosmic.git", rev = "dd108aa99d7306110eef06da43eafc109e1ab151" }

@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+# First /init of the dev VM: the system is a read-only squashfs (/dev/vda) under a tmpfs, so it
+# is the same at every start; what has to stay is on the data disk (/dev/vdb, see ../dev/init).
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+for m in virtio_blk squashfs overlay; do modprobe $m || echo "[dev] no module $m"; done
+for _ in $(seq 50); do [ -b /dev/vda ] && break; sleep 0.1; done
+mkdir -p /system /rw /root
+mount -t squashfs -o ro /dev/vda /system || { echo "[dev] no system disk"; poweroff -f; }
+mount -t tmpfs -o size=25% tmpfs /rw
+mkdir -p /rw/upper /rw/work
+mount -t overlay -o lowerdir=/system,upperdir=/rw/upper,workdir=/rw/work overlay /root || poweroff -f
+for d in proc sys dev; do mount --move /$d /root/$d; done
+exec switch_root /root /sbin/dev-init

@@ -1,0 +1,36 @@
+#!/bin/busybox sh
+# /init of the driver VM: load the drivers of the devices that are here, then tell iskra-vmmd
+# every 5 s that all is well. It must never exit: if it does, the kernel panics, the VM ends and
+# iskra-vmmd starts a new one.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t tmpfs -o size=4m,mode=755 tmpfs /run
+hostname iskra-drivers
+
+# The module pack is only there when a device is passed through. A module that fails to load must
+# not stop the rest. Devices that modules add (USB) are found in the next round.
+load_drivers() {
+    [ -d /lib/modules ] || return 0
+    for m in $(find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u); do
+        modprobe -q "$m" 2>/dev/null
+    done
+}
+
+load_drivers
+load_drivers
+echo "iskra-driver-vm: $(uname -r), $(wc -l < /proc/modules) modules," \
+    "$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) MiB free, up $(cut -d' ' -f1 /proc/uptime) s"
+for d in /sys/bus/pci/devices/*; do
+    [ -e "$d/vendor" ] || continue
+    drv=none; [ -e "$d/driver" ] && drv=$(basename "$(readlink "$d/driver")")
+    echo "iskra-driver-vm: pci ${d##*/} $(cat "$d/vendor"):$(cat "$d/device") driver $drv"
+done
+
+# The heartbeat needs a working scheduler, timer, process start and memory allocation.
+while :; do
+    n=$(cat /proc/uptime) && echo "iskra-driver-vm: alive ${n%% *}"
+    sleep 5
+done

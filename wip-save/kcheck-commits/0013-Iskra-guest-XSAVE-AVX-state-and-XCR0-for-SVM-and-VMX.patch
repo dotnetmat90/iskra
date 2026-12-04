@@ -1,0 +1,412 @@
+From f37955acbb8ff7a2c6d0f3f36b6791a85390d636 Mon Sep 17 00:00:00 2001
+From: iskra <iskra@localhost>
+Date: Sun, 29 Nov 2026 20:59:52 +0100
+Subject: [PATCH 13/13] Iskra: guest XSAVE/AVX state and XCR0 for SVM and VMX
+ guests
+
+Neither VMRUN nor VM entry switches XCR0 or the extended register state:
+around each run the host's state is saved with XSAVE, the guest's XCR0 and
+state are loaded, and the reverse after the exit (FXSAVE fallback without
+XSAVE). Guest XSETBV is checked in the kernel (x87, SSE, AVX only; #GP
+otherwise) instead of being skipped by the VMM.
+---
+ src/arch/x86_shared/mod.rs    |   2 +
+ src/arch/x86_shared/svm.rs    |  55 +++++++-------
+ src/arch/x86_shared/vmx.rs    |  35 ++++-----
+ src/arch/x86_shared/xstate.rs | 138 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 184 insertions(+), 46 deletions(-)
+ create mode 100644 src/arch/x86_shared/xstate.rs
+
+diff --git a/src/arch/x86_shared/mod.rs b/src/arch/x86_shared/mod.rs
+index dfdaf1c1..6e8c3af5 100644
+--- a/src/arch/x86_shared/mod.rs
++++ b/src/arch/x86_shared/mod.rs
+@@ -32,6 +32,8 @@ pub mod svm;
+ pub mod amd_vi;
+ #[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
+ pub mod vmx;
++#[cfg(all(target_arch = "x86_64", feature = "iskra_svm_selftest"))]
++pub mod xstate;
+ 
+ /// Stop function
+ pub mod stop;
+diff --git a/src/arch/x86_shared/svm.rs b/src/arch/x86_shared/svm.rs
+index c16d7376..7d57d09d 100644
+--- a/src/arch/x86_shared/svm.rs
++++ b/src/arch/x86_shared/svm.rs
+@@ -460,7 +460,7 @@ fn test_io_exits() -> Result<(), &'static str> {
+ // Step 4: a VM that userspace drives through /scheme/sys/vmm (see scheme/sys/vmm.rs).
+ // ---------------------------------------------------------------------------------------------
+ 
+-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
++use alloc::{collections::BTreeMap, vec::Vec};
+ use core::sync::atomic::{AtomicU64, Ordering};
+ 
+ use crate::{
+@@ -490,6 +490,7 @@ const INTCPT_MSR: u32 = 1 << 28;
+ const INTCPT_SVM_INSNS: u32 = 0x7F; // VMRUN VMMCALL VMLOAD VMSAVE STGI CLGI SKINIT
+ const INTCPT_XSETBV: u32 = 1 << 13; // in INST2: guest must not change the host's XCR0
+ const EXIT_MSR: u64 = 0x7C;
++const EXIT_XSETBV: u64 = 0x8D;
+ // VMCB state-save fields behind MSRs that VMLOAD/VMRUN switch.
+ const STATE_STAR: usize = STATE + 0x200;
+ const STATE_LSTAR: usize = STATE + 0x208;
+@@ -519,19 +520,6 @@ fn vmcb_msr(msr: u32) -> Option<usize> {
+     })
+ }
+ 
+-/// FXSAVE area: x87/MMX/SSE state.
+-#[repr(C, align(64))]
+-struct FxArea([u8; 512]);
+-
+-impl FxArea {
+-    /// Power-on-like state: FCW 0x37F, MXCSR 0x1F80.
+-    fn reset() -> Self {
+-        let mut a = FxArea([0; 512]);
+-        a.0[0..2].copy_from_slice(&0x037Fu16.to_le_bytes());
+-        a.0[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
+-        a
+-    }
+-}
+ 
+ /// Highest guest-physical address userspace may populate (1 TiB).
+ pub const VM_GPA_LIMIT: u64 = 1 << 40;
+@@ -603,8 +591,8 @@ pub struct Vm {
+     owned: Vec<(Frame, u32)>,
+     /// External interrupt queued by userspace, delivered as soon as the guest can take it.
+     pending_irq: Option<u8>,
+-    /// Guest x87/SSE state; VMRUN does not switch it, so it is swapped with the host's per run.
+-    fpu: Box<FxArea>,
++    /// Guest x87/SSE/AVX state and XCR0; VMRUN does not switch them (xstate.rs).
++    xs: super::xstate::Guest,
+     /// I/O permission map (12 KiB): a set bit makes the port exit to userspace.
+     iopm: u64,
+     /// PCI device given to this VM (bus << 8 | dev << 3 | fn) and the root of its I/O page table.
+@@ -657,7 +645,7 @@ impl Vm {
+             pages: BTreeMap::new(),
+             owned,
+             pending_irq: None,
+-            fpu: Box::new(FxArea::reset()),
++            xs: super::xstate::Guest::new(),
+             iopm,
+             device: None,
+         })
+@@ -910,6 +898,19 @@ impl Vm {
+             if exit.code == EXIT_MSR && self.vmcb_msr_access(exit.info1 == 1) {
+                 continue;
+             }
++            if exit.code == EXIT_XSETBV {
++                // Guest XCR0: checked and kept here (xstate.rs), loaded around each run.
++                let value = (self.gpr[2] << 32) | unsafe { self.vmcb.r64(STATE_RAX) } & 0xFFFF_FFFF;
++                unsafe {
++                    if self.xs.xsetbv(self.gpr[1] as u32, value) {
++                        self.vmcb.w64(STATE_RIP, self.vmcb.r64(STATE_RIP) + 3); // XSETBV is 3 bytes
++                    } else {
++                        // #GP(0): vector 13, type 3 (exception), error code valid.
++                        self.vmcb.w64(CTRL_EVENTINJ, 13 | (3 << 8) | (1 << 11) | EVENT_VALID);
++                    }
++                }
++                continue;
++            }
+             return Some(exit);
+         }
+     }
+@@ -948,11 +949,9 @@ impl Vm {
+                 }
+                 return None;
+             };
+-            // x87/SSE state: VMRUN leaves it alone, so save the host's (the VMM process') and load
+-            // the guest's, then the reverse after the exit.
+-            let mut host_fpu = FxArea([0; 512]);
+-            asm!("fxsave64 [{}]", in(reg) host_fpu.0.as_mut_ptr());
+-            asm!("fxrstor64 [{}]", in(reg) self.fpu.0.as_ptr());
++            // x87/SSE/AVX state and XCR0: VMRUN leaves them alone, so save the host's (the VMM
++            // process') and load the guest's, then the reverse after the exit.
++            let host_x = self.xs.enter();
+             // VMSAVE/VMLOAD swap FS, GS, TR, LDTR, KernelGsBase and the syscall MSRs, which VMRUN
+             // leaves alone; the kernel keeps per-CPU data behind GS. Guest GPRs other than
+             // RAX/RSP are loaded from and stored back to `self.gpr` around VMRUN.
+@@ -1008,6 +1007,9 @@ impl Vm {
+                 "vmsave rax",
+                 "pop rax",               // host VMSAVE area
+                 "vmload rax",
++                // IF is still set from before VMRUN: mask interrupts before GIF=1, so none is taken
++                // while the guest's XCR0 and FPU state are still loaded (xs.exit below).
++                "cli",
+                 "stgi",
+                 "pop rbp",
+                 "pop rbx",
+@@ -1018,11 +1020,10 @@ impl Vm {
+                 out("r8") _, out("r9") _, out("r10") _, out("r11") _,
+                 out("r12") _, out("r13") _, out("r14") _, out("r15") _,
+             );
+-            asm!("fxsave64 [{}]", in(reg) self.fpu.0.as_mut_ptr());
+-            asm!("fxrstor64 [{}]", in(reg) host_fpu.0.as_ptr());
+-            // Interrupts are on after the run (IF was set before VMRUN); keep the caller's state.
+-            if rflags & (1 << 9) == 0 {
+-                asm!("cli");
++            self.xs.exit(host_x);
++            // Interrupts are off here (cli above); restore the caller's state.
++            if rflags & (1 << 9) != 0 {
++                asm!("sti");
+             }
+             Some(VmExit {
+                 code: self.vmcb.r64(CTRL_EXITCODE),
+diff --git a/src/arch/x86_shared/vmx.rs b/src/arch/x86_shared/vmx.rs
+index a41d6fa3..9d7454b1 100644
+--- a/src/arch/x86_shared/vmx.rs
++++ b/src/arch/x86_shared/vmx.rs
+@@ -15,11 +15,10 @@
+ //! | 30 I/O instruction         | `0x7B` IOIO, info1 in SVM's IOIO format, info2 = next RIP |
+ //! | 31/32 RDMSR/WRMSR          | `0x7C` MSR (info1 0 = read, 1 = write), unless answered here |
+ //! | 48 EPT violation           | `0x400` NPF, info2 = guest-physical address              |
+-//! | 55 XSETBV                  | `0x8D` XSETBV                                            |
+ //! | VM-entry failure           | `u64::MAX`, info1 = exit reason, info2 = qualification   |
+ //! | anything else              | `0x1000_0000 + reason`, info1 = qualification            |
+ //!
+-//! Interrupt windows, CR0/CR4 writes that touch bits VMX owns, the MSRs that live in the VMCS
++//! XSETBV (the guest's XCR0, xstate.rs), interrupt windows, CR0/CR4 writes that touch bits VMX owns, the MSRs that live in the VMCS
+ //! (as SVM's VMCB MSRs), host NMIs and VMX instructions in the guest (#UD) are handled here.
+ //!
+ //! The kernel keeps the guest's state itself; each run loads the VMCS on the current CPU
+@@ -31,7 +30,7 @@
+ //! Field encodings and checks follow the Intel SDM vol. 3C (chapters 24-28) and FreeBSD bhyve's
+ //! sys/amd64/vmm/intel/ (vmx.c, vmcs.c, ept.c; BSD-2-Clause). No Linux KVM code is used.
+ 
+-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
++use alloc::{collections::BTreeMap, vec::Vec};
+ use core::{
+     arch::{asm, x86_64::__cpuid},
+     sync::atomic::{AtomicU64, Ordering},
+@@ -125,7 +124,6 @@ const SVM_EXIT_IOIO: u64 = 0x7B;
+ const SVM_EXIT_MSR: u64 = 0x7C;
+ const SVM_EXIT_SHUTDOWN: u64 = 0x7F;
+ const SVM_EXIT_VMMCALL: u64 = 0x81;
+-const SVM_EXIT_XSETBV: u64 = 0x8D;
+ const SVM_EXIT_NPF: u64 = 0x400;
+ const SVM_EXIT_INVALID: u64 = u64::MAX;
+ const OTHER_EXIT: u64 = 0x1000_0000;
+@@ -324,10 +322,6 @@ fn r(field: u32) -> u64 {
+     unsafe { vmread(field) }.unwrap_or(0)
+ }
+ 
+-/// FXSAVE area: x87/MMX/SSE state.
+-#[repr(C, align(64))]
+-struct FxArea([u8; 512]);
+-
+ /// Guest state the VMCS does not hold, or that is kept here between runs.
+ #[derive(Default)]
+ struct Msrs {
+@@ -360,7 +354,8 @@ pub struct Vm {
+     pending_irq: Option<u8>,
+     /// An event whose delivery an exit cut off: (interruption info, error code, instruction length).
+     reinject: Option<(u32, u32, u32)>,
+-    fpu: Box<FxArea>,
++    /// Guest x87/SSE/AVX state and XCR0 (xstate.rs).
++    xs: super::xstate::Guest,
+     /// CPUs that have flushed EPT translations for this EPT root since the VM was created (a
+     /// freed VM's root may come back as ours).
+     invept_done: u64,
+@@ -385,9 +380,6 @@ impl Vm {
+         let (vmcs, vmcs_pa, va) = zeroed_page()?;
+         unsafe { va.cast::<u32>().write(ctl.revision) };
+         let (ept_frame, ept, _) = zeroed_page()?;
+-        let mut fx = FxArea([0; 512]);
+-        fx.0[0..2].copy_from_slice(&0x037Fu16.to_le_bytes()); // FCW
+-        fx.0[24..28].copy_from_slice(&0x1F80u32.to_le_bytes()); // MXCSR
+         let mut regs = VmRegs { rflags: 0x2, cr0: 0x10, ..Default::default() };
+         // Reset-like real mode, as svm.rs starts; userspace sets real registers before running.
+         for i in [0, 2, 3, 4, 5] {
+@@ -410,7 +402,7 @@ impl Vm {
+             owned: alloc::vec![ept_frame],
+             pending_irq: None,
+             reinject: None,
+-            fpu: Box::new(fx),
++            xs: super::xstate::Guest::new(),
+             invept_done: 0,
+             last_gpa: 0,
+             host_irqs: true,
+@@ -531,7 +523,15 @@ impl Vm {
+                 REASON_CPUID => return exit(SVM_EXIT_CPUID, 0, 0),
+                 REASON_HLT => return exit(SVM_EXIT_HLT, 0, 0),
+                 REASON_VMCALL => return exit(SVM_EXIT_VMMCALL, 0, 0),
+-                REASON_XSETBV => return exit(SVM_EXIT_XSETBV, 0, 0),
++                REASON_XSETBV => {
++                    // Guest XCR0: checked and kept here (xstate.rs), loaded around each run.
++                    let value = (self.regs.gpr[2] << 32) | (self.regs.gpr[0] & 0xFFFF_FFFF);
++                    if self.xs.xsetbv(self.regs.gpr[1] as u32, value) {
++                        self.regs.rip = next_rip;
++                    } else {
++                        self.reinject = Some((13 | (3 << 8) | (1 << 11) | INFO_VALID, 0, 0)); // #GP(0)
++                    }
++                }
+                 REASON_IO => {
+                     // Qualification: size-1 (bits 0-2), IN (3), string (4), REP (5), port (16-31).
+                     // SVM IOIO: IN (0), string (2), REP (3), one-hot size (4-6), port (16-31).
+@@ -693,17 +693,14 @@ impl Vm {
+             wrmsr(IA32_CSTAR, self.msrs.cstar);
+             wrmsr(IA32_FMASK, self.msrs.fmask);
+             wrmsr(IA32_KERNEL_GS_BASE, self.msrs.kernel_gs_base);
+-            let mut host_fpu = FxArea([0; 512]);
+-            asm!("fxsave64 [{}]", in(reg) host_fpu.0.as_mut_ptr());
+-            asm!("fxrstor64 [{}]", in(reg) self.fpu.0.as_ptr());
++            let host_x = self.xs.enter();
+             asm!("mov cr2, {}", in(reg) self.regs.cr2);
+ 
+             let failed = launch(self.regs.gpr.as_mut_ptr());
+ 
+             let cr2: u64;
+             asm!("mov {}, cr2", out(reg) cr2);
+-            asm!("fxsave64 [{}]", in(reg) self.fpu.0.as_mut_ptr());
+-            asm!("fxrstor64 [{}]", in(reg) host_fpu.0.as_ptr());
++            self.xs.exit(host_x);
+             self.msrs.kernel_gs_base = rdmsr(IA32_KERNEL_GS_BASE); // SWAPGS changes it
+             wrmsr(IA32_STAR, host_msrs[0]);
+             wrmsr(IA32_LSTAR, host_msrs[1]);
+diff --git a/src/arch/x86_shared/xstate.rs b/src/arch/x86_shared/xstate.rs
+new file mode 100644
+index 00000000..825220a2
+--- /dev/null
++++ b/src/arch/x86_shared/xstate.rs
+@@ -0,0 +1,138 @@
++//! Iskra: guest extended state (x87, SSE, AVX) for the hypervisor back ends (svm.rs, vmx.rs).
++//!
++//! Neither VMRUN nor VM entry switches XCR0 or the extended register state, so around each guest
++//! run the kernel saves the host's (the VMM process') state, loads the guest's XCR0 and state,
++//! and reverses that after the exit. With XSAVE the guest can use AVX like the host; without it
++//! (old CPUs) this falls back to FXSAVE (x87/SSE only), as before.
++//!
++//! The guest sets XCR0 with XSETBV, which exits on both SVM (intercepted) and VMX (always);
++//! `Guest::xsetbv` checks the value against what the host allows (x87, SSE, AVX).
++
++use alloc::boxed::Box;
++use core::arch::{asm, x86_64::__cpuid_count};
++
++/// XCR0 bits a guest may enable: x87, SSE, AVX.
++const GUEST_XCR0_MAX: u64 = 0b111;
++
++/// An XSAVE/FXSAVE area. 4 KiB covers x87+SSE+AVX (832 bytes) with room to spare.
++#[repr(C, align(64))]
++pub struct Area(pub [u8; 4096]);
++
++impl Area {
++    /// Power-on-like state: FCW 0x37F, MXCSR 0x1F80, XSAVE header zero (all components in
++    /// their initial state).
++    pub fn reset() -> Box<Self> {
++        let mut a = Box::new(Area([0; 4096]));
++        a.0[0..2].copy_from_slice(&0x037Fu16.to_le_bytes());
++        a.0[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
++        a
++    }
++}
++
++/// CPUID.1:ECX.OSXSAVE: the kernel turned XSAVE on (CR4.OSXSAVE). Cached: CPUID exits to the
++/// outer hypervisor when Iskra itself runs nested.
++fn has_xsave() -> bool {
++    use core::sync::atomic::{AtomicU8, Ordering};
++    static XSAVE: AtomicU8 = AtomicU8::new(0); // 0 unknown, 1 yes, 2 no
++    match XSAVE.load(Ordering::Relaxed) {
++        1 => true,
++        2 => false,
++        _ => {
++            let yes = __cpuid_count(1, 0).ecx & (1 << 27) != 0;
++            XSAVE.store(if yes { 1 } else { 2 }, Ordering::Relaxed);
++            yes
++        }
++    }
++}
++
++fn xgetbv0() -> u64 {
++    let (lo, hi): (u32, u32);
++    unsafe { asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
++    (hi as u64) << 32 | lo as u64
++}
++
++fn xsetbv0(v: u64) {
++    unsafe { asm!("xsetbv", in("ecx") 0u32, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nomem, nostack)) };
++}
++
++/// The guest's extended state and XCR0, and room for the host's while the guest runs.
++pub struct Guest {
++    pub area: Box<Area>,
++    pub xcr0: u64,
++    host_area: Box<Area>,
++}
++
++/// What `Guest::enter` saved of the host, for `Guest::exit`.
++pub struct Host {
++    xcr0: u64,
++    xsave: bool,
++}
++
++impl Guest {
++    pub fn new() -> Self {
++        Guest { area: Area::reset(), xcr0: 1, host_area: Box::new(Area([0; 4096])) }
++    }
++
++    /// Guest XSETBV of `value` into XCR`index`. Returns false if it must fault (#GP).
++    pub fn xsetbv(&mut self, index: u32, value: u64) -> bool {
++        let allowed = if has_xsave() { xgetbv0() & GUEST_XCR0_MAX } else { 0 };
++        let ok = index == 0
++            && value & 1 != 0                    // x87 must stay on
++            && value & !allowed == 0             // only what the host has
++            && (value & 4 == 0 || value & 2 != 0); // AVX needs SSE
++        if ok {
++            self.xcr0 = value;
++        }
++        ok
++    }
++
++    /// Before entering the guest (interrupts off): host state out, guest state in.
++    ///
++    /// Saves and restores use the host's XCR0 as the mask for both sides: XSAVE only handles
++    /// components enabled in the current XCR0, and SSE state exists whatever the guest's XCR0
++    /// says (a guest with XCR0 = x87 still uses XMM registers). The guest's XCR0 is loaded only
++    /// for the run itself; components it has not enabled cannot change while it runs.
++    pub fn enter(&mut self) -> Host {
++        let xsave = has_xsave();
++        let mut host = Host { xcr0: 0, xsave };
++        unsafe {
++            if xsave {
++                host.xcr0 = xgetbv0();
++                let m = host.xcr0;
++                asm!("xsave64 [{}]", in(reg) self.host_area.0.as_mut_ptr(), in("eax") m as u32, in("edx") (m >> 32) as u32, options(nostack));
++                asm!("xrstor64 [{}]", in(reg) self.area.0.as_ptr(), in("eax") m as u32, in("edx") (m >> 32) as u32, options(nostack));
++                if self.xcr0 != host.xcr0 {
++                    xsetbv0(self.xcr0);
++                }
++            } else {
++                asm!("fxsave64 [{}]", in(reg) self.host_area.0.as_mut_ptr(), options(nostack));
++                asm!("fxrstor64 [{}]", in(reg) self.area.0.as_ptr(), options(nostack));
++            }
++        }
++        host
++    }
++
++    /// After the exit (interrupts still off): guest state out, host state back.
++    pub fn exit(&mut self, host: Host) {
++        unsafe {
++            if host.xsave {
++                if self.xcr0 != host.xcr0 {
++                    xsetbv0(host.xcr0);
++                }
++                let m = host.xcr0;
++                asm!("xsave64 [{}]", in(reg) self.area.0.as_mut_ptr(), in("eax") m as u32, in("edx") (m >> 32) as u32, options(nostack));
++                asm!("xrstor64 [{}]", in(reg) self.host_area.0.as_ptr(), in("eax") m as u32, in("edx") (m >> 32) as u32, options(nostack));
++            } else {
++                asm!("fxsave64 [{}]", in(reg) self.area.0.as_mut_ptr(), options(nostack));
++                asm!("fxrstor64 [{}]", in(reg) self.host_area.0.as_ptr(), options(nostack));
++            }
++        }
++    }
++}
++
++/// Size of the XSAVE area for x87+SSE+AVX as this CPU lays it out (for userspace's CPUID 0xD).
++#[allow(dead_code)]
++pub fn avx_area_size() -> u32 {
++    let l = __cpuid_count(0xD, 2);
++    l.ebx + l.eax
++}
+-- 
+2.43.0
+

@@ -1,0 +1,13 @@
+# Firmware globs (linux-firmware paths) for the net modules in drivers.config. The build keeps a
+# file only if a module in the pack names it (modinfo) and it matches one of these; regulatory.db
+# is fetched separately if Wi-Fi is enabled. Licences: LICENCE/LICENSE files are copied next to
+# the firmware; linux-firmware's WHENCE lists them all and is copied too.
+mediatek/WIFI_*
+mediatek/mt7925/WIFI_*
+iwlwifi-*
+intel/iwlwifi/*
+rtw88/*
+rtw89/*
+rtl_nic/*
+ath11k/*
+ath12k/*

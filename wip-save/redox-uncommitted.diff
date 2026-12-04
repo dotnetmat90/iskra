@@ -1,0 +1,174 @@
+diff --git a/recipes/core/base/recipe.toml b/recipes/core/base/recipe.toml
+index 5d3a9c46a..22bad255e 100644
+--- a/recipes/core/base/recipe.toml
++++ b/recipes/core/base/recipe.toml
+@@ -3,6 +3,9 @@ description = "Essential system components and drivers for Redox"
+ 
+ [source]
+ git = "https://gitlab.redox-os.org/redox-os/base.git"
++# Iskra: pinned to the commit of the prebuilt package it replaces, plus the boot-splash patch.
++rev = "6cf80970594c9d429da114ac7b076e9fc31233d4"
++patches = ["../../iskra/base/fbbootlogd-splash.patch", "../../iskra/base/legacy-intx.patch", "../../iskra/base/virtio-net-oversize.patch", "../../iskra/base/xhcid-event-ring-match.patch", "../../iskra/base/usbhidd-sleep.patch"]
+ 
+ [build]
+ template = "custom"
+diff --git a/recipes/core/redoxfs/recipe.toml b/recipes/core/redoxfs/recipe.toml
+index 0cd05f6b1..ab6697bd4 100644
+--- a/recipes/core/redoxfs/recipe.toml
++++ b/recipes/core/redoxfs/recipe.toml
+@@ -3,6 +3,9 @@ description = "Official filesystem of the Redox project"
+ 
+ [source]
+ git = "https://gitlab.redox-os.org/redox-os/redoxfs.git"
++# Iskra: pinned to the commit of the prebuilt package, plus a fix for the read deadline.
++rev = "43f04bef2600c0c17a5b958d95868cd5eb2a168f"
++patches = ["../../iskra/redoxfs/ring-deadline-absolute.patch"]
+ 
+ [build]
+ template = "custom"
+diff --git a/recipes/core/relibc/recipe.toml b/recipes/core/relibc/recipe.toml
+index 0be9b52fd..2a3b32440 100644
+--- a/recipes/core/relibc/recipe.toml
++++ b/recipes/core/relibc/recipe.toml
+@@ -3,6 +3,9 @@ description = "Redox POSIX/C Standard Library"
+ 
+ [source]
+ git = "https://gitlab.redox-os.org/redox-os/relibc.git"
++# Iskra: pinned to the commit of the prebuilt package, plus a fix for thread-exit destructors.
++rev = "fa3387834fbc884dae7243554990c62c2f20782b"
++patches = ["../../iskra/relibc/thread-dtors-reentrant.patch", "../../iskra/relibc/fork-heap-lock.patch", "../../iskra/relibc/socket-no-shared-buffer.patch", "../../iskra/relibc/aarch64-tls-layout.patch", "../../iskra/relibc/filetable-lock-order.patch"]
+ 
+ [build]
+ template = "custom"
+diff --git a/recipes/core/uutils/recipe.toml b/recipes/core/uutils/recipe.toml
+index 6ee40041e..d3a6cee1e 100644
+--- a/recipes/core/uutils/recipe.toml
++++ b/recipes/core/uutils/recipe.toml
+@@ -11,8 +11,9 @@ dependencies = [
+   "libonig"
+ ]
+ script = """
+-DYNAMIC_INIT
+-export RUSTONIG_DYNAMIC_LIBONIG=1
++# Iskra: linked statically (no DYNAMIC_INIT). Dynamically linked programs crash on ARM64 in
++# relibc: thread-local storage of libc.so is garbage on new threads, and processes started
++# together (pipes) sometimes abort in startup. Static linking avoids the dynamic loader.
+ # TODO: upstream changes, consider using feat_require_unix_core if relibc is ready?
+ CARGO_PROFILE_RELEASE_LTO=thin cookbook_cargo --no-default-features --features feat_os_unix_redox,kill,nice,nproc --bin coreutils
+ 
+diff --git a/recipes/cosmic/cosmic-edit/recipe.toml b/recipes/cosmic/cosmic-edit/recipe.toml
+index 0648f6f6f..b09d44e42 100644
+--- a/recipes/cosmic/cosmic-edit/recipe.toml
++++ b/recipes/cosmic/cosmic-edit/recipe.toml
+@@ -9,8 +9,9 @@ dependencies = [
+     "libonig",
+ ]
+ script = """
+-DYNAMIC_INIT
+-export RUSTONIG_DYNAMIC_LIBONIG=1
++# Iskra: linked statically (no DYNAMIC_INIT). Dynamically linked programs crash on ARM64 in
++# relibc: thread-local storage of libc.so is garbage on new threads, and processes started
++# together (pipes) sometimes abort in startup. Static linking avoids the dynamic loader.
+ cookbook_cargo --no-default-features
+ 
+ mkdir -pv "${COOKBOOK_STAGE}/usr/share/ui/apps"
+diff --git a/recipes/cosmic/cosmic-files/recipe.toml b/recipes/cosmic/cosmic-files/recipe.toml
+index 79f88713c..e93de612f 100644
+--- a/recipes/cosmic/cosmic-files/recipe.toml
++++ b/recipes/cosmic/cosmic-files/recipe.toml
+@@ -9,8 +9,13 @@ dependencies = [
+     "zstd",
+ ]
+ script = """
+-DYNAMIC_INIT
++# Iskra: linked statically (no DYNAMIC_INIT). Dynamically linked programs crash on ARM64 in
++# relibc: thread-local storage of libc.so is garbage on new threads, and processes started
++# together (pipes) sometimes abort in startup. Static linking avoids the dynamic loader.
+ export ZSTD_SYS_USE_PKG_CONFIG=1
++# Iskra: link libzstd.a, not libzstd.so (a .so makes the whole program dynamically linked).
++# This sysroot is this recipe's own copy.
++rm -f "${COOKBOOK_SYSROOT}"/usr/lib/libzstd.so*
+ cookbook_cargo --no-default-features
+ 
+ mkdir -pv "${COOKBOOK_STAGE}/usr/share/ui/apps/"
+diff --git a/recipes/cosmic/cosmic-term/recipe.toml b/recipes/cosmic/cosmic-term/recipe.toml
+index 7a1574e44..fb9923e55 100644
+--- a/recipes/cosmic/cosmic-term/recipe.toml
++++ b/recipes/cosmic/cosmic-term/recipe.toml
+@@ -1,10 +1,14 @@
+ [source]
+ git = "https://github.com/pop-os/cosmic-term.git"
++# Iskra: the commit Redox ships its binary from; newer master needs compio/rustix APIs Redox lacks.
++rev = "fec18d4ab10f53a27c8b997cae354c6ae9d630a6"
+ 
+ [build]
+ template = "custom"
+ script = """
+-DYNAMIC_INIT
++# Iskra: linked statically (no DYNAMIC_INIT). Dynamically linked programs crash on ARM64 in
++# relibc: thread-local storage of libc.so is garbage on new threads, and processes started
++# together (pipes) sometimes abort in startup. Static linking avoids the dynamic loader.
+ cookbook_cargo --no-default-features
+ 
+ mkdir -pv "${COOKBOOK_STAGE}/usr/share/ui/apps"
+diff --git a/recipes/gui/orbdata/recipe.toml b/recipes/gui/orbdata/recipe.toml
+index 273d032dc..d180c3bd2 100644
+--- a/recipes/gui/orbdata/recipe.toml
++++ b/recipes/gui/orbdata/recipe.toml
+@@ -8,4 +8,7 @@ git = "https://gitlab.redox-os.org/redox-os/orbdata.git"
+ template = "custom"
+ script = """
+ cp -rv "${COOKBOOK_SOURCE}/"* "${COOKBOOK_STAGE}/"
++# Iskra: branding/share mirrors /usr/share; its files replace upstream's (artwork, icons, theme).
++ISKRA_SHARE="${COOKBOOK_RECIPE}/../../../branding/share"
++if [ -d "${ISKRA_SHARE}" ]; then cp -rv "${ISKRA_SHARE}/." "${COOKBOOK_STAGE}/usr/share/"; fi
+ """
+diff --git a/recipes/gui/orbital/recipe.toml b/recipes/gui/orbital/recipe.toml
+index b20a08016..1d714c6f2 100644
+--- a/recipes/gui/orbital/recipe.toml
++++ b/recipes/gui/orbital/recipe.toml
+@@ -1,5 +1,16 @@
+ [source]
+ git = "https://gitlab.redox-os.org/redox-os/orbital.git"
++# Iskra: pinned to the commit of the prebuilt package it replaces, plus a patch that hides the
++# pointer until the mouse first moves (clean boot splash) and one that lets the panel list,
++# focus, hide and close windows (system/orbital/window-list.patch), and Iskra's window
++# decorations: 34 px header, drawn minimise/maximise/close, rounded corners, border
++# (system/orbital/window-decorations.patch, DESIGN.md "Windows").
++rev = "56620bba7dfd2652bd6b4e97909faecfcde2e27d"
++patches = [
++    "../../iskra/orbital/hide-pointer-at-start.patch",
++    "../../iskra/orbital/window-list.patch",
++    "../../iskra/orbital/window-decorations.patch",
++]
+ 
+ [build]
+ template = "cargo"
+diff --git a/recipes/wip/wayland/softbuffer-wayland/recipe.toml b/recipes/wip/wayland/softbuffer-wayland/recipe.toml
+index 2bc068e6d..3619f9e51 100644
+--- a/recipes/wip/wayland/softbuffer-wayland/recipe.toml
++++ b/recipes/wip/wayland/softbuffer-wayland/recipe.toml
+@@ -10,6 +10,8 @@ dependencies = [
+ template = "custom"
+ script = """
+ DYNAMIC_INIT
+-export RUSTFLAGS="${RUSTFLAGS} -lffi"
++# Iskra: add to the variable DYNAMIC_INIT uses. Setting RUSTFLAGS makes cargo ignore that one,
++# which drops -crt-static and links the program statically.
++export "${REDOXER_RUSTFLAGS_KEY}=${!REDOXER_RUSTFLAGS_KEY} -lffi"
+ cookbook_cargo_examples animation rectangle winit
+ """
+diff --git a/recipes/wip/wayland/winit-wayland/recipe.toml b/recipes/wip/wayland/winit-wayland/recipe.toml
+index 1cdf90f42..f73ffbdfc 100644
+--- a/recipes/wip/wayland/winit-wayland/recipe.toml
++++ b/recipes/wip/wayland/winit-wayland/recipe.toml
+@@ -10,6 +10,8 @@ dependencies = [
+ template = "custom"
+ script = """
+ DYNAMIC_INIT
+-export RUSTFLAGS="${RUSTFLAGS} -lffi"
++# Iskra: add to the variable DYNAMIC_INIT uses. Setting RUSTFLAGS makes cargo ignore that one,
++# which drops -crt-static and links the program statically.
++export "${REDOXER_RUSTFLAGS_KEY}=${!REDOXER_RUSTFLAGS_KEY} -lffi"
+ cookbook_cargo_examples child_window control_flow pump_events window
+ """

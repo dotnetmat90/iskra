@@ -1,0 +1,30 @@
+From ff6290d469dec77a2077bcc3e8c920de78328b07 Mon Sep 17 00:00:00 2001
+From: iskra <iskra@localhost>
+Date: Sun, 29 Nov 2026 14:02:11 +0100
+Subject: [PATCH 10/13] Iskra: accept a stale IRQ ACK instead of returning 0
+ (shared INTx)
+
+---
+ src/scheme/irq.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/scheme/irq.rs b/src/scheme/irq.rs
+index 2fdffd42..1dc937fe 100644
+--- a/src/scheme/irq.rs
++++ b/src/scheme/irq.rs
+@@ -516,7 +516,11 @@ impl crate::scheme::KernelScheme for IrqScheme {
+                 let current = COUNTS.lock()[handle_irq as usize];
+ 
+                 if ack != current {
+-                    return Ok(0);
++                    // Iskra: a stale ACK (another interrupt arrived since this handle read the
++                    // count) is accepted and ignored; the newer one stays pending, so the driver
++                    // is woken again. Returning 0 made nvmed assert and abort on a shared INTx
++                    // line, which took the root filesystem down.
++                    return Ok(size_of::<usize>());
+                 }
+                 handle_ack.store(ack, Ordering::SeqCst);
+                 handles.get(file)?.mark_active();
+-- 
+2.43.0
+

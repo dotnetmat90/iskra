@@ -34,8 +34,8 @@ end-to-end tests on both (x86 on KVM/Proxmox and PCs, ARM on Apple silicon under
 ## M0 · New repository (now)
 
 - [x] Lay out `dotnetmat90/iskra` with only Iskra's files; `./iskra` fetches Redox at `REDOX_REV`.
-- [ ] First build and boot test from the new repo (needs ~15 GB free disk, or reuse of the old build
-      tree).
+- [x] First build and boot test from the new repo (2026-11-29, a Proxmox build VM, everything from
+      source with `ISKRA_FROM_SOURCE=1`: static.redox-os.org blocks the datacenter IP).
 - [ ] Create the GitHub repository and push; the hypervisor work switches over.
 - [ ] Archive `dotnetmat90/iskra-os` (read-only, kept for history).
 - [ ] End-to-end tests, first two suites (smoke, desktop) and CI; see TESTING.md. Every later
@@ -104,8 +104,22 @@ The blueprint's `iskra-vmm`, modelled on FreeBSD bhyve (BSD-2-Clause, compatible
      interrupts on IRQ 4, and the PIC tracks in-service IRQs and EOIs. Type `exit` to power off;
      input can be piped (`printf 'uname -a\nexit\n' | iskra-vmm-linux`). The old greeting-only
      initramfs stays as `/usr/share/iskra-vmm/initramfs-hello.cpio`.
-   - [ ] Next for Linux: virtio block/network devices, more than one vCPU, a local APIC; or a QEMU accelerator backend
-     on `/scheme/sys/vmm` for full device support.
+   - [x] **Chromium in a Linux VM on the desktop (2026-11-29)**, docs/LINUX-VM.md:
+     `iskra-vmm-linux --chromium` boots Alpine with Xorg and Chromium (2 GiB, `--ram`) and shows
+     its framebuffer in a "Linux VM" window; the VMM emulates an i8042 keyboard and mouse, the
+     slave 8259 and VMware's absolute pointer (Linux's vmmouse), so typing and clicking work, and a
+     CMOS clock with the real time.
+   - [x] **Chromium as a desktop app with network (2026-11-29):** panel tile → `iskra-chromium` →
+     root service `iskra-vmmd` starts the VM; virtio-net with a user-mode NAT (TCP + DNS through
+     Iskra's sockets), virtio-blk profile disk, virtio-rng; guest AVX/AVX2 (kernel patch 0013).
+     Feature comparison with bhyve and next steps: docs/HYPERVISOR.md.
+   - [x] **Intel VT-x back end (2026-11-29)**, kernel patch 0012 (`vmx.rs`, docs/PROXMOX.md):
+     the same `/scheme/sys/vmm` VMs on Intel, with EPT and unrestricted guests; exits reported with
+     SVM's codes, so every `iskra-vmm-*` runs unchanged. Tested under nested KVM on Proxmox
+     (i5-13500): self-test, hello, timer, long mode, BusyBox Linux and Chromium.
+   - [ ] Next for Linux (docs/HYPERVISOR.md): more than one vCPU with a local APIC (x2APIC), MSI,
+     MMIO instruction decoding, UDP/ICMP in the NAT, dirty-page tracking for the display,
+     VMRESUME/VPID on VT-x; or a QEMU accelerator backend on `/scheme/sys/vmm`.
    - [x] Step 8, PCI device passthrough with the AMD IOMMU: a small AMD-Vi driver in the kernel
      (IVRS discovery, device table, command buffer; started lazily, every other device stays
      untranslated) and `/scheme/sys/vmm` operations to assign a device to a VM (DMA remapped to
@@ -120,7 +134,10 @@ The blueprint's `iskra-vmm`, modelled on FreeBSD bhyve (BSD-2-Clause, compatible
      legacy virtio bypass the IOMMU, so they cannot test it.
    - [ ] Next for passthrough: MSI/MSI-X (needs a guest local APIC and interrupt remapping),
      PCIe extended config space, more than one device, and a run on real AMD hardware.
-   - [ ] Not yet tried on real AMD hardware or under nested KVM on Proxmox.
+   - [x] Under nested KVM on Proxmox: Intel so far (VT-x back end). AMD SVM ran BusyBox Linux
+     and the Chromium VM under QEMU's emulated EPYC (TCG).
+   - [ ] Not yet tried on real AMD hardware (first target: a Ryzen 9 5900HX laptop from USB,
+     docs/USB.md). Intel passthrough needs a VT-d driver.
 4. Only after that: `dev-bridge` (.NET/Node/Docker ports over virtio-vsock), and a Linux "driver VM".
 
 ## M2 · Rust-only base image

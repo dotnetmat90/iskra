@@ -3,8 +3,8 @@
 Iskra is a desktop operating system **based on Redox OS**: a Rust microkernel system where drivers,
 filesystems and the display server are ordinary user programs. Iskra adds a modern desktop, an
 assistant built into it, and a hypervisor, and keeps everything in Rust. This page describes the
-system as it is today and where the planned parts fit (marked *planned*). Status per area is in
-ROADMAP.md; the AI and extension plans are in AI-AND-EXTENSIONS.md; the visual design in DESIGN.md
+system as it is today and where the planned parts fit (marked *planned*). Status and order are in
+PLAN.md; the AI and extension plans are in AI-AND-EXTENSIONS.md; the visual design in DESIGN.md
 and `design/`.
 
 ```
@@ -20,7 +20,7 @@ and `design/`.
  │ Userspace     init · drivers (Rust daemons) · RedoxFS · relibc · ion · uutils │
  │ services      fbbootlogd (boot splash, patched) · audiod · netstack          │
  ├──────────────────────────────────────────────────────────────────────────────┤
- │ Kernel        Redox microkernel + Iskra hypervisor (AMD SVM, AMD-Vi IOMMU)    │
+ │ Kernel        Redox microkernel + Iskra hypervisor (SVM, VT-x, AMD-Vi IOMMU)   │
  └──────────────────────────────────────────────────────────────────────────────┘
    * planned
 ```
@@ -108,10 +108,10 @@ Linux) can run inside Iskra.
   programs: `iskra-vmm-hello`, `-timer`, `-long` (test guests) and **`iskra-vmm-linux`**, which boots an
   unmodified Linux kernel to an interactive BusyBox shell on the terminal, optionally with a real PCI
   device passed through (`--pass BB:DD.F`).
-- **Next:** virtio disk and network, several vCPUs, a local APIC and MSI, testing on real AMD
-  hardware; these unlock the **developer wizard** (a Debian VM with Docker, shared folders and
+- **Today also:** virtio disk and network, several vCPUs with an x2APIC, and Chromium in a VM.
+- **Next:** MSI/MSI-X, shared folders, vsock and real AMD hardware, for the driver VM (PLAN.md 4.7) and the **developer wizard** (a Debian VM with Docker, shared folders and
   forwarded ports, run on Iskra's own hypervisor).
-- Intel VT-x is not supported yet. On machines without virtualization, the developer setup connects to
+- Intel VT-x runs the same VMs, but has no passthrough (no VT-d driver). On machines without virtualization, the developer setup connects to
   an existing Linux machine over SSH instead.
 
 ## 6. Repository layout
@@ -125,13 +125,13 @@ Linux) can run inside Iskra.
 | `config/` | Images: `iskra-base.toml` (shared base), `iskra.toml`, `iskra-hv.toml`, `iskra-arm64.toml` |
 | `branding/` | Wallpaper and Orbital theme, installed into `/usr/share` |
 | `design/` | The desktop design as HTML pages and their generator |
-| `docs/` | This page, DESIGN, ROADMAP, PATCHES, AI-AND-EXTENSIONS, EXPERIMENTS, PROXMOX |
+| `docs/` | This page, PLAN, DESIGN, PATCHES, AI-AND-EXTENSIONS, EXPERIMENTS, PROXMOX |
 | `tools/` | `shots.py` (headless screenshots) |
 
 ## 7. Platforms
 
 - **x86_64:** the main target; runs under QEMU/KVM (Proxmox) and, slowly, emulated on Apple silicon.
-- **aarch64:** builds (`ISKRA_ARCH=aarch64`, `config/iskra-arm64.toml`) for UTM on Apple silicon; not
-  booting there yet (storage interrupts under Apple's hypervisor).
+- **aarch64:** paused (PLAN.md). `config/iskra-arm64.toml` boots the Orbital desktop under UTM on
+  Apple silicon (UTM.md), without the hypervisor.
 - **Real hardware:** limited by Redox's drivers (no Wi-Fi, few network chips, framebuffer graphics
-  only); see ROADMAP.md.
+  only); see PLAN.md.

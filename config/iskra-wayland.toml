@@ -1,0 +1,63 @@
+# Spike image for the Smithay desktop (docs/DESKTOP-WAYLAND.md): iskra-hv-lite's desktop without the
+# hypervisor, with iskra-comp on the display instead of Orbital, plus toolkit test clients.
+#   ISKRA_FROM_SOURCE=1 ISKRA_CONFIG=iskra-wayland ./iskra build
+# Iskra is an independent fork and is not affiliated with or endorsed by the Redox OS nonprofit.
+
+include = ["desktop-minimal.toml"]
+
+[general]
+filesystem_size = 1024
+
+[packages]
+kernel = "local"
+redoxfs = "source"
+orbdata = "source"
+font-inter = "source"
+base = "source"
+orbital = "source"
+iskra-shell = "source"
+iskra-comp = "source"
+iskra-desktop = "source"
+# Toolkit clients for testing, each adding a layer: softbuffer, then winit, then iced.
+softbuffer-wayland = "source"
+winit-wayland = "source"
+iced-wayland = "source"
+
+# Start the Wayland compositor instead of Orbital (overrides config/desktop-minimal.toml).
+[[files]]
+path = "/usr/lib/init.d/20_orbital"
+data = """
+requires_weak 10_net.target 20_audiod.service
+nowait VT=3 XDG_RUNTIME_DIR=/tmp/iskra-run iskra-comp --kms --uid 1000 iskra-orbital -- iskra-greeter iskra-desktop
+"""
+
+[[files]]
+path = "/etc/hostname"
+data = "iskra"
+
+# Pre-login banner; replaces the one shipped in the userutils package.
+[[files]]
+path = "/etc/issue"
+data = """
+############ Iskra ############
+# Based on Redox OS           #
+# Login with the following:   #
+# `user`                      #
+# `root`:`password`           #
+###############################
+
+"""
+
+# https://www.freedesktop.org/software/systemd/man/latest/os-release.html
+[[files]]
+path = "/usr/lib/os-release"
+data = """
+PRETTY_NAME="Iskra 0.1.0"
+NAME="Iskra"
+VERSION_ID="0.1.0"
+VERSION="0.1.0"
+ID="iskra"
+ID_LIKE="redox-os"
+
+HOME_URL="https://github.com/dotnetmat90/iskra-os"
+"""

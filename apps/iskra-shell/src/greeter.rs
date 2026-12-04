@@ -105,20 +105,9 @@ impl Greeter {
         let f = &self.fonts;
         let win = &mut self.win;
 
-        // 1. Top row: wordmark left, status pill right.
+        // 1. Top row: the wordmark. (No status icons until there is a real status to show.)
         let m = 24.0 * s;
         text(win, &f.semibold, "Iskra", 13.0 * s, m, m + 6.0 * s, white(0.92));
-        let pill_h = 30.0 * s;
-        let lw = text_w(&f.medium, "EN", 12.0 * s);
-        let pill_w = 14.0 * s + lw + 16.0 * s + 18.0 * s + 14.0 * s + 20.0 * s + 14.0 * s;
-        let (px, py) = (w - m - pill_w, m);
-        glass(win, &self.frosted, 0, 0, px, py, pill_w, pill_h, pill_h / 2.0, white(0.08));
-        let cy = py + pill_h / 2.0;
-        text(win, &f.medium, "EN", 12.0 * s, px + 14.0 * s, cy - 7.5 * s, white(0.9));
-        let mut gx = px + 14.0 * s + lw + 16.0 * s + 9.0 * s;
-        wifi_glyph(win, gx, cy - 2.0, white(0.9));
-        gx += 18.0 * s + 14.0 * s;
-        battery_glyph(win, gx, cy, white(0.9));
 
         // 2. Centre stack: spark, time, date, user card.
         let clock = now();
@@ -172,7 +161,7 @@ impl Greeter {
         let (fx, fw, fh) = (cx0 + 20.0 * s + dx, cw - 40.0 * s, 36.0 * s);
         self.pill_box = (cx0, yy, cw, fh);
         rrect(win, fx, yy, fw, fh, fh / 2.0, black(0.28));
-        rrect_border(win, fx, yy, fw, fh, fh / 2.0, if self.error { Color::rgba(255, 120, 120, 150) } else { Color::rgba(61, 174, 233, 140) });
+        rrect_border(win, fx, yy, fw, fh, fh / 2.0, if self.error { Color::rgba(255, 120, 120, 150) } else { Color::rgba(143, 140, 255, 150) });
         if self.password.is_empty() {
             text(win, &f.regular, "Password", 13.0 * s, fx + 16.0 * s, yy + 10.0 * s, white(0.6));
         } else {
@@ -266,13 +255,23 @@ fn first_user() -> (String, Option<String>) {
     ("user".into(), None)
 }
 
+/// Logs why the greeter cannot be shown.
+fn failed<T>(what: &str, err: &dyn std::fmt::Display) -> Option<T> {
+    eprintln!("iskra-greeter: {what}: {err}");
+    None
+}
+
 /// Shows the greeter until a login succeeds; returns the session command.
 fn greet(cmd: &[String], boot: bool) -> Option<Command> {
-    let (w, h) = orbclient::get_display_size().ok()?;
+    let (w, h) = match orbclient::get_display_size() {
+        Ok(size) => size,
+        Err(e) => return failed("no display size (is the display server running?)", &e),
+    };
     let (user, home) = first_user();
     let mode = spark_mode();
     let t0 = Instant::now();
-    let mut win = Window::new_flags(0, 0, w, h, "Iskra", &[WindowFlag::Borderless, WindowFlag::Async])?;
+    let win = Window::new_flags(0, 0, w, h, "Iskra", &[WindowFlag::Borderless, WindowFlag::Async]);
+    let Some(mut win) = win else { return failed("cannot open its window", &std::io::Error::last_os_error()) };
     // Boot splash (DESIGN.md): black with the breathing spark centred while the wallpaper is
     // loaded and frosted and the fonts are read, in the background.
     let prep = std::thread::spawn(move || {
@@ -320,6 +319,11 @@ fn greet(cmd: &[String], boot: bool) -> Option<Command> {
     for ev in queue {
         match ev.ok()?.user_data {
             Ev::Tick => {
+                // If the display server was restarted, this window is gone but nothing says so
+                // (no event comes): notice it here and open a new one.
+                if let Err(e) = libredox::call::fpath(g.win.as_raw_fd() as usize, &mut [0; 256]) {
+                    return failed("its window is gone", &e);
+                }
                 let shaking = g.shake.map_or(false, |t| t.elapsed().as_secs_f32() < 0.5);
                 if now().min != last_min || shaking {
                     last_min = now().min;
@@ -386,14 +390,17 @@ fn main() {
         std::process::exit(2);
     }
     let mut boot = true;
+    let mut delay = 1;
     loop {
         let shown = greet(&cmd, boot);
         boot = false;
         let Some(mut command) = shown else {
-            eprintln!("iskra-greeter: greeter failed; retrying");
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            eprintln!("iskra-greeter: greeter failed; again in {delay} s");
+            std::thread::sleep(std::time::Duration::from_secs(delay));
+            delay = (delay * 2).min(30);
             continue;
         };
+        delay = 1;
         // The greeter window is gone now, so its animation has stopped for the session.
         let user = first_user().0;
         let Ok(before_ns) = ns::apply_login_schemes(&user) else { continue };
@@ -403,6 +410,25 @@ fn main() {
         }
         let _ = libredox::call::fcntl(before_ns.raw(), syscall::F_SETFD, 0);
         let _ = libredox::call::close(libredox::call::setns(before_ns.into_raw()).expect("failed to restore namespace"));
+        // On iskra-comp: logged out, or the shell crashed. Windows of that session may still be
+        // open, so end all of it: iskra-keep then starts the compositor and a new greeter.
+        if let Ok(path) = std::env::var("ISKRA_COMP_SOCKET") {
+            use std::io::Write;
+            // Never show a login screen over the old session: ask until the compositor is gone,
+            // which ends this process too. The connection must stay open until the request has
+            // been read: Redox drops what a closed peer had sent.
+            loop {
+                let asked = std::os::unix::net::UnixStream::connect(&path).and_then(|mut s| {
+                    s.write_all(b"quit\n")?;
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    Ok(())
+                });
+                if let Err(e) = asked {
+                    eprintln!("iskra-greeter: cannot end the session: {e}");
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+        }
     }
 }
 

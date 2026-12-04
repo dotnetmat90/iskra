@@ -1,0 +1,17 @@
+#TODO fix bad wayland performance
+[source]
+git = "https://github.com/jackpot51/winit.git"
+branch = "redox-wayland"
+shallow_clone = true
+[build]
+dependencies = [
+    "libwayland"
+]
+template = "custom"
+script = """
+DYNAMIC_INIT
+# Iskra: add to the variable DYNAMIC_INIT uses. Setting RUSTFLAGS makes cargo ignore that one,
+# which drops -crt-static and links the program statically.
+export "${REDOXER_RUSTFLAGS_KEY}=${!REDOXER_RUSTFLAGS_KEY} -lffi"
+cookbook_cargo_examples child_window control_flow pump_events window
+"""

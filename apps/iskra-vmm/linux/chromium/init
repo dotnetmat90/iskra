@@ -1,0 +1,74 @@
+#!/bin/sh
+# /init of the Chromium guest: Alpine userland, Xorg on the VMM's framebuffer (simpledrm),
+# keyboard and absolute pointer through the VMM's PS/2 controller and VMware mouse, network
+# through the VMM's virtio-net (NAT to Iskra's sockets), a persistent profile on its virtio disk,
+# and Chromium as the only window. A root shell stays on the serial console.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+# BusyBox applets (apk ran without install scripts, so the links are made here).
+/bin/busybox --install -s 2>/dev/null
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+hostname linux-in-iskra
+ip link set lo up
+echo "[guest] init (kernel up $(cut -d" " -f1 /proc/uptime) s)"
+echo "[guest] modules"
+for m in simpledrm psmouse evdev virtio_net virtio_blk virtio-rng ext4 af_packet; do modprobe $m 2>/dev/null; done
+echo "[guest] udev"
+udevd --daemon
+udevadm trigger --action=add
+udevadm settle -t 15
+echo "[guest] udev done"
+# Network: the VMM's NAT answers 10.0.2.2 (gateway) and 10.0.2.3 (DNS); see net.rs.
+if [ -e /sys/class/net/eth0 ]; then
+    ip link set eth0 up
+    ip addr add 10.0.2.15/24 dev eth0
+    ip route add default via 10.0.2.2
+    echo "[guest] network eth0 10.0.2.15 (NAT through Iskra)"
+fi
+# Persistent profile on the VM's disk (iskra-vmm-linux --disk), formatted on first use.
+PROFILE=/tmp/chromium
+if [ -b /dev/vda ]; then
+    blkid /dev/vda >/dev/null 2>&1 || mkfs.ext4 -q -L iskra-chromium /dev/vda
+    mkdir -p /data && mount -t ext4 /dev/vda /data && PROFILE=/data/chromium &&
+        echo "[guest] profile on /dev/vda"
+fi
+# The VM is switched off, not shut down: drop the previous run's profile lock.
+rm -f "$PROFILE"/Singleton*
+# The dev VM's welcome app (docs/DEV-VM.md): the VMM passes on this one port of the gateway.
+grep -q docker.iskra /etc/hosts 2>/dev/null || echo "10.0.2.2 docker.iskra" >> /etc/hosts
+URL=$(sed -n 's/.*iskra.url=\([^ ]*\).*/\1/p' /proc/cmdline)
+# Screen size from the VMM (it fits the Iskra desktop): Chromium fills it.
+SCREEN=$(sed -n 's/.*iskra.screen=\([0-9]*x[0-9]*\).*/\1/p' /proc/cmdline)
+[ -n "$SCREEN" ] || SCREEN=1024x768
+W=${SCREEN%x*} H=${SCREEN#*x}
+[ -n "$URL" ] || URL=file:///usr/share/iskra/start.html
+echo "[guest] Xorg"
+Xorg :0 vt1 -nolisten tcp -noreset -nocursor >/tmp/xorg.log 2>&1 &
+for _ in $(seq 120); do [ -e /tmp/.X11-unix/X0 ] && break; sleep 0.5; done
+echo "[guest] Xorg ready; Chromium: $URL"
+(
+    while :; do
+        DISPLAY=:0 chromium --no-sandbox --test-type --disable-gpu --disable-dev-shm-usage \
+            --no-first-run --no-default-browser-check --disable-features=Translate,MediaRouter \
+            --disable-quic --password-store=basic --user-data-dir=$PROFILE \
+            --disk-cache-size=67108864 --window-position=0,0 --window-size=$W,$H \
+            "$URL" >/tmp/chromium.log 2>&1
+        echo "[guest] Chromium exited ($?); restarting"
+        sleep 1
+    done
+) &
+cat <<'BANNER'
+
+  Linux (Alpine) runs in a virtual machine on Iskra's own hypervisor, Chromium on its screen.
+  Network: 10.0.2.15 behind the VMM's NAT (gateway 10.0.2.2, DNS 10.0.2.3).
+  Root shell on this console. Logs: /tmp/xorg.log /tmp/chromium.log. Power off: poweroff -f
+
+BANNER
+setsid sh -c 'exec sh -l <>/dev/ttyS0 >&0 2>&1'
+poweroff -f

@@ -1,0 +1,11 @@
+# Experiment on the build VM only (not in git): do the COSMIC apps build from source, and what do they cost?
+include = ["iskra-desktop.toml"]
+
+[general]
+filesystem_size = 2048
+
+[packages]
+cosmic-term = "source"
+cosmic-files = "source"
+cosmic-edit = "source"
+cosmic-icons = "source"

@@ -95,7 +95,7 @@ fn terminal() -> &'static str {
 }
 
 fn default_pins() -> Vec<App> {
-    let mut v: Vec<App> = [("Files", "cosmic-files"), ("Terminal", terminal()), ("Browser", "netsurf-fb"), ("Editor", "cosmic-edit"), ("Settings", "iskra-settings")]
+    let mut v: Vec<App> = [("Files", "cosmic-files"), ("Terminal", terminal()), ("Chromium", "iskra-chromium"), ("Browser", "netsurf-fb"), ("Editor", "cosmic-edit"), ("Settings", "iskra-settings")]
         .iter()
         .filter(|(_, e)| exists(e))
         .map(|(n, e)| App::new(n, e))
@@ -963,7 +963,7 @@ fn main() {
                                     orbclient::K_SPACE => if p.cmd.is_some() { p.cmd = None } else { p.open_cmd() },
                                     orbclient::K_T => p.launch(&App::new("Terminal", terminal())),
                                     orbclient::K_F => p.launch(&App::new("Files", "cosmic-files")),
-                                    orbclient::K_B => p.launch(&App::new("Browser", "netsurf-fb")),
+                                    orbclient::K_B => p.launch(&if exists("iskra-chromium") { App::new("Chromium", "iskra-chromium") } else { App::new("Browser", "netsurf-fb") }),
                                     _ => {}
                                 }
                             }

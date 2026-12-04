@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::process::Command;
 
-pub const ACCENT: Color = Color::rgb(0x3d, 0xae, 0xe9);
+pub const ACCENT: Color = Color::rgb(0x8f, 0x8c, 0xff);
 pub const VIOLET: Color = Color::rgb(0x8b, 0x5c, 0xf6);
 pub const WHITE: Color = Color::rgb(255, 255, 255);
 
@@ -139,6 +139,12 @@ pub fn saturate(c: Color, s: f32) -> Color {
     Color::rgba(f(c.r()), f(c.g()), f(c.b()), c.a())
 }
 
+/// The wallpaper of a new user: the Wayland desktop's (iskra-desktop installs it) or orbdata's.
+pub fn default_wallpaper() -> &'static str {
+    let new = "/usr/share/iskra/wallpaper.png";
+    if std::path::Path::new(new).is_file() { new } else { "/usr/share/ui/background.jpg" }
+}
+
 /// The user's wallpaper (same lookup as orbutils' `background`), scaled to cover w×h.
 pub fn wallpaper_path(home: Option<String>) -> String {
     if let Some(home) = home.or_else(|| std::env::var("HOME").ok()) {
@@ -149,7 +155,7 @@ pub fn wallpaper_path(home: Option<String>) -> String {
             }
         }
     }
-    "/usr/share/ui/background.jpg".into()
+    default_wallpaper().into()
 }
 
 pub fn wallpaper(path: &str, w: u32, h: u32) -> Image {
@@ -427,6 +433,9 @@ pub enum Glyph {
     Ai,
     Settings,
     Viewer,
+    Sound,
+    Clock,
+    Info,
     Letter(char),
 }
 
@@ -436,7 +445,7 @@ pub fn glyph_for(name: &str, exec: &str) -> (Glyph, Color) {
         (Glyph::Files, ACCENT)
     } else if k.contains("term") {
         (Glyph::Terminal, Color::rgb(0x2c, 0x2f, 0x39))
-    } else if k.contains("netsurf") || k.contains("firefox") || k.contains("browser") || k.contains("webkit") {
+    } else if k.contains("netsurf") || k.contains("firefox") || k.contains("browser") || k.contains("webkit") || k.contains("chromium") {
         (Glyph::Browser, Color::rgb(0xf2, 0x65, 0x2f))
     } else if k.contains("edit") || k.contains("text") {
         (Glyph::Editor, Color::rgb(0x2f, 0xbf, 0x71))
@@ -504,6 +513,32 @@ pub fn app_icon<R: Renderer + ?Sized>(r: &mut R, fonts: &Fonts, x: f32, y: f32, 
             circle(r, cx + 3.5 * u, cy - 2.0 * u, 1.8 * u, w);
             seg(r, cx - 6.0 * u, cy + 4.0 * u, cx - 1.0 * u, cy - 1.0 * u, t, w);
             seg(r, cx - 1.0 * u, cy - 1.0 * u, cx + 6.0 * u, cy + 4.0 * u, t, w);
+        }
+        Glyph::Sound => {
+            // Speaker: a box and a cone, then two waves.
+            rrect(r, cx - 9.0 * u, cy - 3.5 * u, 4.5 * u, 7.0 * u, 1.0 * u, w);
+            fill_sdf(r, (cx - 6.0 * u, cy - 8.0 * u, cx + 1.0 * u, cy + 8.0 * u), |_, _| w, |px, py| {
+                // trapezoid: narrow at the box, wide at the mouth
+                let k = ((px - (cx - 5.0 * u)) / (5.5 * u)).clamp(0.0, 1.0);
+                let half = 3.5 * u + k * 4.0 * u;
+                let dx = (cx - 5.0 * u - px).max(px - (cx + 0.5 * u));
+                dx.max((py - cy).abs() - half)
+            });
+            use std::f32::consts::PI;
+            arc(r, cx + 1.0 * u, cy, 4.5 * u, 1.7 * u, -PI * 0.3, PI * 0.3, w);
+            arc(r, cx + 1.0 * u, cy, 8.5 * u, 1.7 * u, -PI * 0.3, PI * 0.3, w);
+        }
+        Glyph::Clock => {
+            arc(r, cx, cy, 9.0 * u, 1.9 * u, 0.0, std::f32::consts::TAU, w);
+            seg(r, cx, cy, cx, cy - 6.0 * u, t, w);
+            seg(r, cx, cy, cx + 4.5 * u, cy + 2.5 * u, t, w);
+            circle(r, cx, cy, 1.4 * u, w);
+        }
+        Glyph::Info => {
+            circle(r, cx, cy - 6.5 * u, 1.9 * u, w);
+            seg(r, cx, cy - 2.0 * u, cx, cy + 7.5 * u, 3.0 * u, w);
+            seg(r, cx - 2.5 * u, cy - 2.0 * u, cx, cy - 2.0 * u, t, w);
+            seg(r, cx - 3.0 * u, cy + 7.5 * u, cx + 3.0 * u, cy + 7.5 * u, t, w);
         }
         Glyph::Letter(c) => {
             let s = c.to_string();

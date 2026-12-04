@@ -1,0 +1,585 @@
+diff --git a/src/core.rs b/src/core.rs
+index 7977405..c797f23 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -57,6 +57,8 @@ enum Handle {
+     DisplaySize(usize),
+     Window(WindowId),
+     Clipboard(WindowId),
++    // Iskra: the window list for the panel (dup "windows" on a window).
++    WindowList(WindowId),
+ }
+ 
+ pub struct Orbital {
+@@ -367,6 +369,14 @@ impl SchemeSync for Orbital {
+                 number: new_id,
+                 flags: NewFdFlags::POSITIONED,
+             })
++        } else if buf == b"windows" {
++            let new_id = self.next_id;
++            self.handles.insert(new_id, Handle::WindowList(id));
++            self.next_id += 1;
++            Ok(OpenResult::ThisScheme {
++                number: new_id,
++                flags: NewFdFlags::POSITIONED,
++            })
+         } else {
+             Err(syscall::Error::new(EINVAL))
+         }
+@@ -385,6 +395,14 @@ impl SchemeSync for Orbital {
+         //TODO: implement better clipboard mechanism
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_read(id, offset, buf),
++            Handle::WindowList(id) => {
++                let list = self.handler.handle_window_list(id);
++                let bytes = list.as_bytes();
++                let start = (offset as usize).min(bytes.len());
++                let n = buf.len().min(bytes.len() - start);
++                buf[..n].copy_from_slice(&bytes[start..start + n]);
++                return Ok(n);
++            }
+             Handle::Window(id) => id,
+             Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
+         };
+@@ -413,7 +431,9 @@ impl SchemeSync for Orbital {
+         let id = match *handle {
+             Handle::Clipboard(id) => return self.handler.handle_clipboard_write(id, offset, buf),
+             Handle::Window(id) => id,
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => return Err(syscall::Error::new(EBADF)),
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::WindowList(_) => {
++                return Err(syscall::Error::new(EBADF))
++            }
+         };
+ 
+         if let Ok(msg) = str::from_utf8(buf) {
+@@ -503,6 +523,18 @@ impl SchemeSync for Orbital {
+ 
+                     Ok(buf.len())
+                 }
++                // Iskra: "W,F,<id>" focus (and show), "W,H,<id>" hide, "W,C,<id>" close another
++                // window, by the id the window list reports.
++                "W" => {
++                    let mut parts = data.splitn(2, ',');
++                    let action = parts.next().unwrap_or("");
++                    let target = parts.next().unwrap_or("").parse::<usize>();
++                    let Ok(target) = target else {
++                        return Err(syscall::Error::new(EINVAL));
++                    };
++                    self.handler.handle_window_manage(action, WindowId(target))?;
++                    Ok(buf.len())
++                }
+                 "T" => {
+                     self.handler.handle_window_title(id, data.to_string())?;
+ 
+@@ -643,7 +675,7 @@ impl Orbital {
+         if let Some(handle) = self.handles.get(&id) {
+             match *handle {
+                 Handle::Clipboard(id) | Handle::Window(id) => self.handler.should_delay(id),
+-                Handle::SchemeRoot | Handle::DisplaySize(_) => false,
++                Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::WindowList(_) => false,
+             }
+         } else {
+             false
+@@ -658,7 +690,7 @@ impl Orbital {
+         match handle {
+             Handle::Clipboard(_id) => {}
+             Handle::Window(id) => self.handler.handle_window_close(id),
+-            Handle::SchemeRoot | Handle::DisplaySize(_) => {}
++            Handle::SchemeRoot | Handle::DisplaySize(_) | Handle::WindowList(_) => {}
+         };
+     }
+ 
+diff --git a/src/scheme.rs b/src/scheme.rs
+index c167a0e..5142a5d 100644
+--- a/src/scheme.rs
++++ b/src/scheme.rs
+@@ -9,7 +9,7 @@ use log::{error, info, warn};
+ use orbclient::image::Image;
+ use orbclient::rect::{Rect, RectEdge};
+ use orbclient::*;
+-use syscall::error::{EBADF, Error, Result};
++use syscall::error::{EBADF, EINVAL, Error, Result};
+ 
+ use crate::compositor::{Compositor, SCALE_BASELINE};
+ use crate::config::Config;
+@@ -168,7 +168,8 @@ impl OrbitalScheme {
+             fps_widget: FpsWidget::new(),
+         };
+ 
+-        orbital_scheme.update_cursor(0, 0, CursorKind::LeftPtr);
++        // Iskra: no pointer until the mouse first moves, so the boot splash stays clean.
++        orbital_scheme.update_cursor(0, 0, CursorKind::None);
+ 
+         Ok(orbital_scheme)
+     }
+@@ -312,6 +313,11 @@ impl OrbitalScheme {
+     pub fn handle_window_mouse_cursor(&mut self, id: WindowId, visible: bool) -> Result<()> {
+         let window = self.windows.get_mut(&id).ok_or(Error::new(EBADF))?;
+         window.mouse_cursor = visible;
++        // Iskra: apply it now if the pointer is over this window, not on the next mouse event.
++        if window.rect().contains(self.cursor_x, self.cursor_y) {
++            let kind = if visible { CursorKind::LeftPtr } else { CursorKind::None };
++            self.update_cursor(self.cursor_x, self.cursor_y, kind);
++        }
+         Ok(())
+     }
+ 
+@@ -442,6 +448,65 @@ impl OrbitalScheme {
+         Ok(())
+     }
+ 
++    /// Iskra: the app windows for the panel, front to back, one per line:
++    /// `id<TAB>active<TAB>hidden<TAB>title`. `active` marks the app window that was focused last
++    /// (the panel itself takes focus when clicked). The asking window, windows without a title
++    /// and Back/Front windows (wallpaper, popups) are left out.
++    pub fn handle_window_list(&self, asker: WindowId) -> String {
++        let mut out = String::new();
++        let mut active = true;
++        for id in self.order.focus_order() {
++            let Some(w) = self.windows.get(&id) else { continue };
++            if id == asker || w.title.is_empty() || w.zorder != WindowZOrder::Normal {
++                continue;
++            }
++            let is_active = active && !w.hidden;
++            if is_active {
++                active = false;
++            }
++            out.push_str(&format!(
++                "{}\t{}\t{}\t{}\n",
++                id.0,
++                is_active as u8,
++                w.hidden as u8,
++                w.title.replace(['\t', '\n'], " ")
++            ));
++        }
++        out
++    }
++
++    /// Iskra: focus ("F"), hide ("H") or close ("C") a window from the panel.
++    pub fn handle_window_manage(&mut self, action: &str, target: WindowId) -> Result<()> {
++        if !self.windows.contains_key(&target) {
++            return Err(Error::new(EBADF));
++        }
++        match action {
++            "F" => {
++                self.handle_window_set_flag(target, WindowFlag::Hidden, false)?;
++                if let Some(id) = self.order.focused() {
++                    self.focus(id, false);
++                }
++                self.order.make_focused(target);
++                self.focus(target, true);
++            }
++            "H" => {
++                self.handle_window_set_flag(target, WindowFlag::Hidden, true)?;
++                self.focus(target, false);
++                self.order.move_to_back(target);
++                if let Some(id) = self.order.focused() {
++                    self.focus(id, true);
++                }
++            }
++            "C" => {
++                if let Some(w) = self.windows.get_mut(&target) {
++                    w.event(QuitEvent.to_event());
++                }
++            }
++            _ => return Err(Error::new(EINVAL)),
++        }
++        Ok(())
++    }
++
+     /// Called when the window asks to change title
+     pub fn handle_window_title(&mut self, id: WindowId, title: String) -> Result<()> {
+         let window = self.windows.get_mut(&id).ok_or(Error::new(EBADF))?;
+@@ -652,6 +717,7 @@ impl OrbitalScheme {
+                         },
+                     );
+                     window.draw(display, &rect);
++                    window.draw_border(display, &rect, focused);
+                 }
+             }
+ 
+@@ -1540,9 +1606,11 @@ impl OrbitalScheme {
+                     window.resizable && window.max_contains(self.cursor_x, self.cursor_y);
+                 let on_close_btn =
+                     !window.unclosable && window.close_contains(self.cursor_x, self.cursor_y);
++                // Iskra: minimise hides the window; the panel's window list brings it back.
++                let on_min_btn = window.min_contains(self.cursor_x, self.cursor_y);
+                 // pressed down
+                 if event.left && !self.cursor_left {
+-                    if !on_max_btn && !on_close_btn {
++                    if !on_max_btn && !on_close_btn && !on_min_btn {
+                         self.dragging = DragMode::Title(id, self.cursor_x, self.cursor_y);
+                     }
+                 }
+@@ -1550,6 +1618,13 @@ impl OrbitalScheme {
+                 if !event.left && self.cursor_left {
+                     if on_max_btn {
+                         Self::tile_window(&mut self.compositor, window, TilePosition::Maximized);
++                    } else if on_min_btn {
++                        let _ = Self::handle_window_set_flag_inner(
++                            &mut self.compositor,
++                            window,
++                            WindowFlag::Hidden,
++                            true,
++                        );
+                     } else if on_close_btn {
+                         if let Some(window) = self.windows.get_mut(&id) {
+                             window.event(QuitEvent.to_event());
+diff --git a/src/window.rs b/src/window.rs
+index bbf524e..df304c2 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -53,8 +53,14 @@ pub struct Window {
+     config: Rc<Config>,
+ }
+ 
+-const TITLE_HEIGHT: u32 = 28;
+-const TITLE_TEXT_HEIGHT: u32 = 16;
++// Iskra (DESIGN.md "Windows"): a 34 px header with the title on the left and minimise /
++// maximise / close drawn on the right, rounded corners, a 1 px border.
++const TITLE_HEIGHT: u32 = 34;
++const TITLE_TEXT_HEIGHT: u32 = 15;
++const RADIUS: i32 = 10;
++/// Spacing of the header buttons and the centre of the rightmost one, from the right edge.
++const BTN_STEP: i32 = 30;
++const BTN_RIGHT: i32 = 20;
+ const BORDER_WIDTH: u32 = 8;
+ const CORNER_RESIZE_SIZE: u32 = 20;
+ 
+@@ -175,22 +181,31 @@ impl Window {
+     }
+ 
+     pub fn max_contains(&self, x: i32, y: i32) -> bool {
+-        !self.borderless && self.btn_contains(x, y, 2)
++        !self.borderless && self.resizable && self.btn_contains(x, y, 1)
+     }
+ 
+     pub fn close_contains(&self, x: i32, y: i32) -> bool {
+-        !self.borderless && self.btn_contains(x, y, 1)
++        !self.borderless && self.btn_contains(x, y, 0)
+     }
+ 
+-    fn btn_contains(&self, x: i32, y: i32, nth: u32) -> bool {
+-        x >= self.x.saturating_add_unsigned(max(
+-            6 * self.scale,
+-            self.width().saturating_sub(18 * nth * self.scale),
+-        )) && y >= self.y.saturating_sub_unsigned(TITLE_HEIGHT * self.scale)
+-            && x < self
+-                .x
+-                .saturating_add_unsigned(self.width().saturating_sub(18 * (nth - 1) * self.scale))
+-            && y < self.y
++    /// Iskra: the minimise button (left of maximise, or of close on fixed-size windows).
++    pub fn min_contains(&self, x: i32, y: i32) -> bool {
++        !self.borderless && self.btn_contains(x, y, if self.resizable { 2 } else { 1 })
++    }
++
++    /// Centre x of header button `nth` (0 = close, counted from the right).
++    fn btn_x(&self, nth: i32) -> i32 {
++        let t = self.title_rect();
++        t.left() + t.width() as i32 - (BTN_RIGHT + BTN_STEP * nth) * self.scale as i32
++    }
++
++    fn btn_contains(&self, x: i32, y: i32, nth: i32) -> bool {
++        self.title_rect().contains(x, y) && (x - self.btn_x(nth)).abs() <= BTN_STEP / 2 * self.scale as i32
++    }
++
++    /// Corner radius: square when maximised or borderless.
++    fn radius(&self) -> i32 {
++        if self.borderless || self.restore.is_some() { 0 } else { RADIUS * self.scale as i32 }
+     }
+ 
+     pub fn draw_title(
+@@ -198,88 +213,139 @@ impl Window {
+         display: &mut Display,
+         rect: &Rect,
+         focused: bool,
+-        window_max: &Image,
+-        window_close: &Image,
++        _window_max: &Image,
++        _window_close: &Image,
+     ) {
+-        let bar_color = Color::from(self.config.bar_color);
+-        let bar_highlight_color = Color::from(self.config.bar_highlight_color);
+-
+         let title_rect = self.title_rect();
+-        let title_intersect = rect.intersection(&title_rect);
+-        if !title_intersect.is_empty() {
+-            let scale = self.scale as i32;
+-            display.rect(
+-                &title_intersect,
+-                if focused {
+-                    bar_highlight_color
+-                } else {
+-                    bar_color
+-                },
+-            );
++        if rect.intersection(&title_rect).is_empty() {
++            return;
++        }
++        let scale = self.scale as i32;
++        let radius = self.radius();
++        let (x0, y0) = (title_rect.left(), title_rect.top());
++        let (w, h) = (title_rect.width() as i32, title_rect.height() as i32);
++        let deco = Deco::new(focused);
++
++        // Header: rounded top corners, a 1 px border line on top and a highlight below it.
++        for row in 0..h {
++            let inset = corner_inset(row, radius);
++            let color = match row {
++                0 => deco.border,
++                1 => deco.highlight,
++                _ => deco.header,
++            };
++            fill(display, rect, x0 + inset, y0 + row, w - 2 * inset, 1, color);
++            if row > 0 {
++                fill(display, rect, x0 + inset, y0 + row, 1, 1, deco.border);
++                fill(display, rect, x0 + w - 1 - inset, y0 + row, 1, 1, deco.border);
++            }
++        }
+ 
+-            let mut x = self.x + 6 * scale;
+-            let w = max(self.x + 6 * scale, self.x + self.iwidth() - 18 * scale) - x;
+-            if w > 0 {
+-                let title_image = if focused {
+-                    &self.title_image
+-                } else {
+-                    &self.title_image_unfocused
+-                };
+-                let image_rect = Rect::new(
+-                    x,
+-                    title_rect.top() + 6 * scale,
+-                    min(w as u32, title_image.width()),
+-                    title_image.height(),
++        // Title, vertically centred, clipped before the buttons.
++        let buttons = if self.resizable { 3 } else { 2 };
++        let x = x0 + 14 * scale;
++        let room = w - 14 * scale - (BTN_RIGHT + BTN_STEP * buttons) * scale;
++        if room > 0 {
++            let title_image = if focused { &self.title_image } else { &self.title_image_unfocused };
++            let image_rect = Rect::new(
++                x,
++                y0 + (h - title_image.height() as i32) / 2,
++                min(room as u32, title_image.width()),
++                title_image.height(),
++            );
++            let image_intersect = rect.intersection(&image_rect);
++            if !image_intersect.is_empty() {
++                display.roi_mut(&image_intersect).blend(
++                    &title_image.roi(&image_intersect.translate(-image_rect.left(), -image_rect.top())),
+                 );
+-                let image_intersect = rect.intersection(&image_rect);
+-                if !image_intersect.is_empty() {
+-                    display
+-                        .roi_mut(&image_intersect)
+-                        .blend(&title_image.roi(
+-                            &image_intersect.translate(-image_rect.left(), -image_rect.top()),
+-                        ));
+-                }
+             }
++        }
+ 
+-            if self.resizable {
+-                x = max(self.x + 6, self.x + self.iwidth() - 36 * scale);
+-                if x + 36 * scale <= self.x + self.iwidth() {
+-                    let image_rect = Rect::new(
+-                        x,
+-                        title_rect.top() + 7 * scale,
+-                        window_max.width(),
+-                        window_max.height(),
+-                    );
+-                    let image_intersect = rect.intersection(&image_rect);
+-                    if !image_intersect.is_empty() {
+-                        display.roi_mut(&image_intersect).blend(&window_max.roi(
+-                            &image_intersect.translate(-image_rect.left(), -image_rect.top()),
+-                        ));
+-                    }
++        // Buttons: close (a red disc on the focused window), maximise, minimise.
++        let cy = y0 + h / 2;
++        let g = 4 * scale; // glyph half size
++        if !self.unclosable {
++            let cx = self.btn_x(0);
++            disc(display, rect, cx, cy, 8 * scale, if focused { deco.close } else { deco.button });
++            for t in -g + 1..g {
++                for d in 0..2 {
++                    fill(display, rect, cx + t + d - 1, cy + t, 1, 1, deco.close_glyph);
++                    fill(display, rect, cx + t + d - 1, cy - t, 1, 1, deco.close_glyph);
+                 }
+             }
++        }
++        let mut nth = 1;
++        if self.resizable {
++            let cx = self.btn_x(nth);
++            let s = g;
++            fill(display, rect, cx - s, cy - s, 2 * s + 1, 2, deco.glyph);
++            fill(display, rect, cx - s, cy + s - 1, 2 * s + 1, 2, deco.glyph);
++            fill(display, rect, cx - s, cy - s, 2, 2 * s + 1, deco.glyph);
++            fill(display, rect, cx + s - 1, cy - s, 2, 2 * s + 1, deco.glyph);
++            nth += 1;
++        }
++        let cx = self.btn_x(nth);
++        fill(display, rect, cx - g, cy, 2 * g + 1, 2, deco.glyph);
++    }
+ 
+-            if !self.unclosable {
+-                x = max(self.x + 6 * scale, self.x + self.iwidth() - 18 * scale);
+-                if x + 18 * scale <= self.x + self.iwidth() {
+-                    let image_rect = Rect::new(
+-                        x,
+-                        title_rect.top() + 7 * scale as i32,
+-                        window_close.width(),
+-                        window_close.height(),
+-                    );
+-                    let image_intersect = rect.intersection(&image_rect);
+-                    if !image_intersect.is_empty() {
+-                        display.roi_mut(&image_intersect).blend(&window_close.roi(
+-                            &image_intersect.translate(-image_rect.left(), -image_rect.top()),
+-                        ));
+-                    }
++    /// Iskra: the 1 px border around the window body (over its outermost pixels), with the bottom
++    /// corners rounded. Drawn after the body.
++    pub fn draw_border(&self, display: &mut Display, rect: &Rect, focused: bool) {
++        if self.borderless || self.hidden || self.restore.is_some() {
++            return;
++        }
++        let body = self.rect();
++        if rect.intersection(&body).is_empty() {
++            return;
++        }
++        let deco = Deco::new(focused);
++        let radius = self.radius();
++        let (x0, y0, w, h) = (body.left(), body.top(), body.width() as i32, body.height() as i32);
++        for row in 0..h {
++            let y = y0 + row;
++            if y < rect.top() || y >= rect.bottom() {
++                continue;
++            }
++            let inset = corner_inset(h - 1 - row, radius);
++            if row == h - 1 {
++                fill(display, rect, x0 + inset, y, w - 2 * inset, 1, deco.border);
++            } else {
++                fill(display, rect, x0 + inset, y, 1, 1, deco.border);
++                fill(display, rect, x0 + w - 1 - inset, y, 1, 1, deco.border);
++                // Corner rows: the edge of the curve to the next row's inset.
++                let next = corner_inset(h - 2 - row, radius);
++                if next > inset + 1 {
++                    fill(display, rect, x0 + inset, y, next - inset, 1, deco.border);
++                    fill(display, rect, x0 + w - next, y, next - inset, 1, deco.border);
+                 }
+             }
+         }
+     }
+ 
+     pub fn draw(&self, display: &mut Display, rect: &Rect) {
++        // Iskra: rounded bottom corners. The rows of the corners are drawn narrower, so whatever
++        // is behind the window shows there.
++        let radius = self.radius();
++        if radius > 0 {
++            let body = self.rect();
++            let split = body.bottom() - radius;
++            let upper = Rect::new(body.left(), body.top(), body.width(), (split - body.top()).max(0) as u32);
++            self.draw_part(display, &upper.intersection(rect));
++            for r in 0..radius {
++                let y = body.bottom() - 1 - r;
++                let inset = corner_inset(r, radius);
++                let row = Rect::new(body.left() + inset, y, (body.width() as i32 - 2 * inset).max(0) as u32, 1);
++                self.draw_part(display, &row.intersection(rect));
++            }
++            return;
++        }
++        self.draw_part(display, rect);
++    }
++
++    fn draw_part(&self, display: &mut Display, rect: &Rect) {
++        if rect.is_empty() {
++            return;
++        }
+         let self_rect = self.rect();
+         let intersect = self_rect.intersection(rect);
+         if !intersect.is_empty() {
+@@ -655,3 +721,69 @@ mod test {
+         );
+     }
+ }
++
++/// Iskra: header colours (solid: the display's rectangle fill does not blend).
++struct Deco {
++    header: Color,
++    highlight: Color,
++    border: Color,
++    glyph: Color,
++    button: Color,
++    close: Color,
++    close_glyph: Color,
++}
++
++impl Deco {
++    fn new(focused: bool) -> Self {
++        if focused {
++            Deco {
++                header: Color::rgb(0x23, 0x26, 0x31),
++                highlight: Color::rgb(0x34, 0x38, 0x46),
++                border: Color::rgb(0x45, 0x4a, 0x5a),
++                glyph: Color::rgb(0xd4, 0xd7, 0xe0),
++                button: Color::rgb(0x3a, 0x3e, 0x4b),
++                close: Color::rgb(0xe5, 0x48, 0x4d),
++                close_glyph: Color::rgb(0xff, 0xff, 0xff),
++            }
++        } else {
++            Deco {
++                header: Color::rgb(0x1a, 0x1c, 0x24),
++                highlight: Color::rgb(0x25, 0x28, 0x32),
++                border: Color::rgb(0x31, 0x34, 0x40),
++                glyph: Color::rgb(0x76, 0x7a, 0x86),
++                button: Color::rgb(0x2c, 0x2f, 0x3a),
++                close: Color::rgb(0x2c, 0x2f, 0x3a),
++                close_glyph: Color::rgb(0x8a, 0x8e, 0x9a),
++            }
++        }
++    }
++}
++
++/// Pixels to leave out at each end of row `r` (0 = the outermost row) of a rounded corner.
++fn corner_inset(r: i32, radius: i32) -> i32 {
++    if r >= radius || radius <= 0 {
++        return 0;
++    }
++    let dy = (radius - r) as f32 - 0.5;
++    let dx = ((radius * radius) as f32 - dy * dy).max(0.0).sqrt();
++    (radius as f32 - dx).round() as i32
++}
++
++/// Fill `w` x `h` at (x, y), clipped to `clip`.
++fn fill(display: &mut Display, clip: &Rect, x: i32, y: i32, w: i32, h: i32, color: Color) {
++    if w <= 0 || h <= 0 {
++        return;
++    }
++    let r = clip.intersection(&Rect::new(x, y, w as u32, h as u32));
++    if !r.is_empty() {
++        display.rect(&r, color);
++    }
++}
++
++/// A filled circle of radius `r` around (cx, cy), one span per row.
++fn disc(display: &mut Display, clip: &Rect, cx: i32, cy: i32, r: i32, color: Color) {
++    for dy in -r..=r {
++        let dx = (((r * r - dy * dy) as f32).sqrt()).round() as i32;
++        fill(display, clip, cx - dx, cy + dy, 2 * dx + 1, 1, color);
++    }
++}
+diff --git a/src/window_order.rs b/src/window_order.rs
+index 850fa86..901de62 100644
+--- a/src/window_order.rs
++++ b/src/window_order.rs
+@@ -43,6 +43,12 @@ impl WindowOrder {
+         self.focus_order.push_front(id);
+     }
+ 
++    // Iskra: a hidden window gives up its place at the front.
++    pub(crate) fn move_to_back(&mut self, id: WindowId) {
++        self.focus_order.retain(|&e| e != id);
++        self.focus_order.push_back(id);
++    }
++
+     pub(crate) fn move_focused_after(&mut self, id: WindowId) {
+         let after_index = self.focus_order.iter().position(|&e| e == id).unwrap();
+         let front_id = self.focus_order.pop_front().unwrap();

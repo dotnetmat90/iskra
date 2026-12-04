@@ -9,14 +9,14 @@ use orbclient::{Color, EventOption, Renderer, Window};
 const PAGES: [(&str, Glyph); 5] = [
     ("Wallpaper", Glyph::Viewer),
     ("Panel", Glyph::Settings),
-    ("Sound", Glyph::Letter('S')),
-    ("Date and time", Glyph::Letter('T')),
-    ("About", Glyph::Letter('i')),
+    ("Sound", Glyph::Sound),
+    ("Date and time", Glyph::Clock),
+    ("About", Glyph::Info),
 ];
 
-const BG: Color = Color::rgb(0x14, 0x16, 0x1d);
-const SIDE: Color = Color::rgb(0x1a, 0x1d, 0x25);
-const CARD: Color = Color::rgb(0x20, 0x23, 0x2c);
+const BG: Color = Color::rgb(0x1e, 0x1c, 0x36);
+const SIDE: Color = Color::rgb(0x24, 0x22, 0x3f);
+const CARD: Color = Color::rgb(0x2d, 0x2a, 0x4d);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
@@ -48,7 +48,7 @@ struct Settings {
 }
 
 fn wallpaper_files() -> Vec<String> {
-    let mut v = vec!["/usr/share/ui/background.jpg".to_string()];
+    let mut v = vec![iskra_shell::default_wallpaper().to_string()];
     let mut dirs = vec!["/usr/share/ui/backgrounds".to_string()];
     if let Ok(h) = std::env::var("HOME") {
         dirs.push(format!("{}/Pictures", h));
@@ -75,11 +75,22 @@ fn set_wallpaper(path: &str) {
     for e in ["png", "jpg"] {
         let _ = std::fs::remove_file(format!("{}/background.{}", home, e));
     }
-    if path != "/usr/share/ui/background.jpg" {
+    if path != iskra_shell::default_wallpaper() {
         let _ = std::fs::copy(path, format!("{}/background.{}", home, ext));
     }
     let _ = std::fs::create_dir_all(format!("{}/.config/iskra", home));
     let _ = std::fs::write(format!("{}/.config/iskra/wallpaper-source", home), path);
+    compositor(&format!("wallpaper {path}"));
+}
+
+/// Asks iskra-comp for something (its control.rs). Nothing happens on the Orbital desktop.
+fn compositor(request: &str) -> bool {
+    use std::io::{BufRead, Write};
+    let Ok(path) = std::env::var("ISKRA_COMP_SOCKET") else { return false };
+    let Ok(mut conn) = std::os::unix::net::UnixStream::connect(path) else { return false };
+    // Wait for the answer: on Redox, a connection closed too early is lost.
+    conn.write_all(format!("{request}\n").as_bytes()).is_ok()
+        && std::io::BufReader::new(conn).read_line(&mut String::new()).is_ok()
 }
 
 /// Which picture the wallpaper was copied from (Settings records it), else the default.
@@ -120,7 +131,7 @@ impl Settings {
         for (i, (name, g)) in PAGES.iter().enumerate() {
             let rh = 38.0 * s;
             if i == self.page {
-                rrect(win, 8.0 * s, y, sw - 16.0 * s, rh, 8.0 * s, Color::rgba(61, 174, 233, 70));
+                rrect(win, 8.0 * s, y, sw - 16.0 * s, rh, 8.0 * s, Color::rgba(143, 140, 255, 80));
             } else if self.hover == Some(Hit::Page(i)) {
                 rrect(win, 8.0 * s, y, sw - 16.0 * s, rh, 8.0 * s, white(0.06));
             }
@@ -275,6 +286,8 @@ impl Settings {
 
     fn click(&mut self, h: Hit, x: i32) {
         match h {
+            // The Wayland desktop's panel has its own settings, which change it as you drag.
+            Hit::Page(1) if compositor("panel-settings") => return,
             Hit::Page(i) => self.page = i,
             Hit::Wallpaper(i) => {
                 if let Some(p) = self.wallpapers.as_ref().and_then(|w| w.get(i)).map(|w| w.path.clone()) {

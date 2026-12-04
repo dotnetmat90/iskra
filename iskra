@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Iskra build tool for a Linux host (x86_64 server or arm64 VM).
-# Usage: ./iskra check | setup | fetch | build | run | test | shots OUTDIR [steps...]
+# Usage: ./iskra check | setup | fetch | build | live | run | test | shots OUTDIR [steps...]
 #
 # Iskra keeps only its own files. `fetch` checks out upstream Redox's build system at the commit in
 # REDOX_REV into .redox/ (git-ignored); every build copies Iskra's files over it (see overlay below)
@@ -51,6 +51,38 @@ overlay() {
   done
 }
 
+# The driver VM's kernel and image (docs/DRIVER-VM.md), for the iskra-vmm recipe. Kept in
+# .drivers/ and only built again when their inputs change (overlay deletes the recipe folders).
+drivers() {
+  local src=$ROOT/apps/iskra-vmm/linux work=$ROOT/.drivers k i
+  [ "$ARCH" = x86_64 ] || return 0
+  k=$(cat "$src"/drivers/{build-kernel.sh,core.config,drivers.config} | sha256sum | cut -c1-16)
+  i=$(cat "$src"/drivers/{build-image.sh,init,firmware.list,pick-firmware.py} "$src/mkroot.py" | sha256sum | cut -c1-16)
+  if [ ! -f "$work/kernel-$k/ok" ]; then
+    rm -rf "$work/kernel-$k"
+    "$src/drivers/build-kernel.sh" "$work" "$work/kernel-$k" && touch "$work/kernel-$k/ok"
+  fi
+  if [ ! -f "$work/image-$k-$i/ok" ]; then
+    rm -rf "$work/image-$k-$i"
+    "$src/drivers/build-image.sh" "$work" "$work/kernel-$k" "$work/image-$k-$i" && touch "$work/image-$k-$i/ok"
+  fi
+  mkdir -p "$REDOX/recipes/iskra/iskra-vmm/drivers"
+  cp "$work/image-$k-$i"/{vmlinuz,initramfs.img,net.img} "$REDOX/recipes/iskra/iskra-vmm/drivers/"
+}
+
+# The dev VM's system (docs/DEV-VM.md), cached like the driver VM's.
+dev_vm() {
+  local src=$ROOT/apps/iskra-vmm/linux work=$ROOT/.dev-vm v
+  [ "$ARCH" = x86_64 ] || return 0
+  v=$(find "$src/dev" "$src/mkroot.py" -type f | sort | xargs cat | sha256sum | cut -c1-16)
+  if [ ! -f "$work/image-$v/ok" ]; then
+    rm -rf "$work"/image-*
+    "$src/dev/build-image.sh" "$work" "$work/image-$v" && touch "$work/image-$v/ok"
+  fi
+  mkdir -p "$REDOX/recipes/iskra/iskra-vmm/dev"
+  cp "$work/image-$v"/{initramfs.img,system.sqfs} "$REDOX/recipes/iskra/iskra-vmm/dev/"
+}
+
 # ponytail: run/test reuse upstream `make qemu` (UEFI firmware, KVM auto-detect, devices).
 # Extra flags ride in through the QEMU variable because upstream builds QEMUFLAGS itself.
 qemu() {
@@ -58,6 +90,17 @@ qemu() {
   # ISKRA_QEMU_CPU picks the CPU model, e.g. EPYC to emulate AMD SVM for the hypervisor self-test.
   make -C "$REDOX" qemu ARCH=$ARCH CONFIG_NAME=$CONFIG QEMU="qemu-system-$ARCH $extra" \
     ${ISKRA_QEMU_CPU:+QEMU_CPU=$ISKRA_QEMU_CPU} "$@"
+}
+
+# Does this config (in config/), or one it includes, build the kernel from local source?
+local_kernel() {
+  [ -f "config/$1" ] || return 1
+  grep -q '^kernel = "local"' "config/$1" && return 0
+  local inc
+  for inc in $(sed -n 's/^include = \[\(.*\)\].*/\1/p' "config/$1" | tr -d '",'); do
+    local_kernel "$inc" && return 0
+  done
+  return 1
 }
 
 case "${1:-}" in
@@ -73,7 +116,8 @@ check)
   ;;
 setup)
   sudo apt-get update
-  sudo apt-get install -y git make curl podman fuse3 uidmap qemu-system-x86 qemu-utils ovmf
+  sudo apt-get install -y git make curl podman fuse3 uidmap qemu-system-x86 qemu-utils ovmf \
+    build-essential flex bison bc libelf-dev libssl-dev kmod zstd python3 xz-utils squashfs-tools  # the driver and dev VMs
   # Rootless podman needs sub-ID ranges; some images and VMs ship without them.
   if ! grep -q "^$USER:" /etc/subuid; then
     sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$USER"
@@ -86,23 +130,40 @@ fetch)
   ;;
 build)
   overlay
+  drivers
+  dev_vm
   cd "$REDOX"
-  printf 'ARCH?=%s\nCONFIG_NAME?=%s\nREPO_BINARY?=1\nPODMAN_BUILD?=1\nFSTOOLS_IN_PODMAN?=1\n' "$ARCH" "$CONFIG" > .config
+  # ISKRA_FROM_SOURCE=1 builds the toolchain and every package from source, for hosts that cannot
+  # download Redox's prebuilt ones from static.redox-os.org (it answers some datacenter IPs, e.g.
+  # Hetzner, with a Cloudflare challenge: HTTP 403). Much slower; pair it with a small config
+  # such as iskra-hv-lite.
+  # The Rust compiler then comes from static.rust-lang.org (nightly of the same date as Redox's
+  # fork; x86_64-unknown-redox is a Tier 2 target there): Redox's own from-source rust step fails
+  # at this REDOX_REV (host:zlib is built with the clang-only toolchain).
+  bin=1; [ "${ISKRA_FROM_SOURCE:-0}" = 1 ] && bin=0
+  printf 'ARCH?=%s\nCONFIG_NAME?=%s\nREPO_BINARY?=%s\nPREFIX_BINARY?=%s\nPREFIX_USE_UPSTREAM_RUST_COMPILER?=%s\nPODMAN_BUILD?=1\nFSTOOLS_IN_PODMAN?=1\n' \
+    "$ARCH" "$CONFIG" "$bin" "$bin" "$((1 - bin))" > .config
   # orbdata copies branding/share at build time; drop its old output, and the repo tag so make
   # re-runs packaging (it otherwise only does that when the config file changes).
   # The kernel too: iskra and iskra-hv share its target dir but build it differently.
   rm -rf recipes/gui/orbdata/target recipes/core/kernel/target "$BUILD/repo.tag"
-  # Patched kernel source for configs with kernel = "local" (iskra-hv, iskra-arm64).
-  if grep -q "^kernel = \"local\"" "config/$CONFIG.toml"; then recipes/iskra/kernel/prepare.sh; fi
+  # Patched kernel source for configs that set kernel = "local", themselves or through an include.
+  if local_kernel "$CONFIG.toml"; then recipes/iskra/kernel/prepare.sh; fi
   # Programs link relibc statically from the toolchain sysroot, which ships the prebuilt relibc;
   # put the patched one (system/relibc) there once it is built. Already-linked programs keep the
   # old one until rebuilt.
-  t=$(ls -d prefix/*-unknown-redox/sysroot/*-unknown-redox 2>/dev/null | grep "/$ARCH-" | head -1)
+  t=$(ls -d prefix/*-unknown-redox/sysroot/*-unknown-redox 2>/dev/null | grep "/$ARCH-" | head -1 || true)
   s=recipes/core/relibc/target/$ARCH-unknown-redox/stage/usr
   if [ -n "$t" ] && [ -f "$s/lib/libc.a" ]; then cp -r "$s/." "$t/"; fi
   # CI=1 turns off the cookbook's full-screen progress view, which crashes without a terminal.
   make all CI=1
   ls -lh "$BUILD/harddrive.img"
+  ;;
+live)
+  # USB stick / live image of the last build: the bootloader loads the whole image into RAM, so it
+  # boots from any USB port the firmware can read (write it with dd, Rufus in DD mode or Etcher).
+  make -C "$REDOX" live ARCH=$ARCH CONFIG_NAME=$CONFIG CI=1
+  ls -lh "$REDOX/$BUILD/redox-live.iso"
   ;;
 run)
   # Desktop over VNC on localhost only. From your machine:

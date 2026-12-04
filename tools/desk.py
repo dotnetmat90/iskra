@@ -3,18 +3,22 @@
 
 Usage: desk.py OUTDIR step...   (QEMU command line from $DESK_QEMU)
 Steps: wait:<serial text>  sleep:<s>  shot:<name>  click:<x>,<y>  rclick:<x>,<y>
-       move:<x>,<y>  key:<qcode>[+<qcode>...]  type:<text>
+       move:<x>,<y>  drag:<x1>,<y1>,<x2>,<y2>  key:<qcode>[+<qcode>...]  type:<text>
+       serial:<text>   type on the serial console (\n = Enter), e.g. log in as root there
+       rec:on / rec:off   save a screenshot every DESK_REC_S seconds (default 0.5) into
+                          OUTDIR/frames/, for a video: ffmpeg -framerate 2 -i frames/%05d.png ...
 Coordinates are screen pixels (DESK_W x DESK_H, default 1280x800).
 """
-import json, os, socket, subprocess, sys, time
+import json, os, socket, subprocess, sys, threading, time
 
 out = os.path.abspath(sys.argv[1]); os.makedirs(out, exist_ok=True)
 W, H = int(os.environ.get("DESK_W", 1280)), int(os.environ.get("DESK_H", 800))
 sock = os.path.join(out, "qmp.sock")
 serial = os.path.join(out, "serial.log")
-for f in (sock, serial):
+ssock = os.path.join(out, "serial.sock")
+for f in (sock, serial, ssock):
     if os.path.exists(f): os.remove(f)
-cmd = os.environ["DESK_QEMU"] + f"{"" if os.environ.get("DESK_NOSNAP") else " -snapshot"} -display none {"" if os.environ.get("DESK_REL") else "-device usb-tablet"} -qmp unix:{sock},server=on,wait=off -serial file:{serial} -monitor none"
+cmd = os.environ["DESK_QEMU"] + f"{"" if os.environ.get("DESK_NOSNAP") else " -snapshot"} -display none {"" if os.environ.get("DESK_REL") else "-device usb-tablet"} -qmp unix:{sock},server=on,wait=off -chardev socket,id=ser0,path={ssock},server=on,wait=off,logfile={serial} -serial chardev:ser0 -monitor none"
 qemu = subprocess.Popen(cmd, shell=True, start_new_session=True, stdout=open(os.path.join(out, "qemu.log"), "w"), stderr=subprocess.STDOUT)
 
 def connect():
@@ -24,14 +28,42 @@ def connect():
         except OSError: time.sleep(0.2)
     raise SystemExit("no QMP socket")
 q = connect(); qf = q.makefile("rw")
+qlock = threading.Lock()  # the recorder thread shares the QMP connection
 def qmp(cmd, **args):
-    qf.write(json.dumps({"execute": cmd, "arguments": args} if args else {"execute": cmd}) + "\n"); qf.flush()
-    while True:
-        r = json.loads(qf.readline())
-        if "return" in r or "error" in r:
-            if "error" in r: print("QMP error", r, flush=True)
-            return r
+    with qlock:
+        qf.write(json.dumps({"execute": cmd, "arguments": args} if args else {"execute": cmd}) + "\n"); qf.flush()
+        while True:
+            r = json.loads(qf.readline())
+            if "return" in r or "error" in r:
+                if "error" in r: print("QMP error", r, flush=True)
+                return r
 json.loads(qf.readline()); qmp("qmp_capabilities")
+
+# Serial console: QEMU logs it to serial.log; this connection is for typing (and is drained).
+ser = socket.socket(socket.AF_UNIX)
+for _ in range(100):
+    try: ser.connect(ssock); break
+    except OSError: time.sleep(0.2)
+def drain():
+    try:
+        while ser.recv(4096): pass
+    except OSError: pass
+threading.Thread(target=drain, daemon=True).start()
+def serial_type(t):
+    for c in t.replace("\\n", "\r").encode():
+        ser.send(bytes([c])); time.sleep(0.02)
+
+rec = {"on": False, "n": 0}
+def recorder():
+    frames = os.path.join(out, "frames"); os.makedirs(frames, exist_ok=True)
+    period = float(os.environ.get("DESK_REC_S", 0.5))
+    while True:
+        t = time.time()
+        if rec["on"]:
+            png = os.path.join(frames, "%05d.png" % rec["n"]); rec["n"] += 1
+            qmp("screendump", filename=png, format="png")
+        time.sleep(max(0.05, period - (time.time() - t)))
+threading.Thread(target=recorder, daemon=True).start()
 
 def ev(*events): qmp("input-send-event", events=list(events))
 def rel(dx, dy):
@@ -85,9 +117,7 @@ def wait_serial(text, timeout=900):
     raise SystemExit(f"timeout waiting for {text!r}")
 
 def shot(name):
-    ppm = os.path.join(out, name + ".ppm")
-    qmp("screendump", filename=ppm); time.sleep(0.5)
-    subprocess.run(["convert", ppm, ppm[:-4] + ".png"], check=False); os.remove(ppm)
+    qmp("screendump", filename=os.path.join(out, name + ".png"), format="png")  # QEMU 7.1+
     print("shot", name, flush=True)
 
 def steps():
@@ -106,6 +136,7 @@ def steps():
 try:
     for s in steps():
         k, _, v = s.partition(":")
+        if s == "quit": break  # also as an argument, not only in steps.txt
         if k == "wait": wait_serial(v)
         elif k == "sleep": time.sleep(float(v))
         elif k == "shot": shot(v)
@@ -114,6 +145,12 @@ try:
             x, y = map(int, v.split(",")); abs_move(x, y); time.sleep(0.3)
             b = "left" if k == "click" else "right"
             button(b, True); time.sleep(0.15); button(b, False)
+        elif k == "drag":
+            x1, y1, x2, y2 = map(int, v.split(","))
+            abs_move(x1, y1); time.sleep(0.3); button("left", True); time.sleep(0.2)
+            for i in range(1, 21):
+                abs_move(x1 + (x2 - x1) * i // 20, y1 + (y2 - y1) * i // 20); time.sleep(0.04)
+            time.sleep(0.3); button("left", False)
         elif k == "ksim": key("meta_l+0")
         elif k in ("kclick", "krclick"):
             kmove(*map(int, v.split(",")))
@@ -123,6 +160,8 @@ try:
         elif k == "kmove": kmove(*map(int, v.split(",")))
         elif k == "key": key(v)
         elif k == "type": type_text(v)
+        elif k == "serial": serial_type(v)
+        elif k == "rec": rec["on"] = v == "on"
         else: print("bad step", s, flush=True); continue
         print("ok", s, flush=True)
 finally:

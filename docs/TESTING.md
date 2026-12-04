@@ -69,7 +69,7 @@ fn terminal_opens_from_panel(vm: &mut Vm) -> Result {
 
 | Suite | Checks | Runs |
 |---|---|---|
-| **smoke** | each image boots to its marker: `iskra`, `iskra-hv`, `iskra-arm64` | every push |
+| **smoke** | each image boots to its marker: `iskra-desktop`, `iskra-hv` | every push |
 | **desktop** | boot splash frame, wrong password shows the error, right password shows the panel, every pinned app opens a window (would have caught "Terminal does nothing"), Super+Space opens the command bar and finds apps, log out returns to the login screen | every push |
 | **hypervisor** | `iskra-vmm-hello`, `-timer`, `-long`, `-linux` reach their serial markers; Linux shell answers `uname -a`; passthrough with `-device amd-iommu` | every push (QEMU's SVM emulation, `-cpu EPYC`) |
 | **agent** | against a mock AI server on the host (fixed answers): command bar answer streams, permission card blocks a file change until allowed, usage is recorded; **sandbox:** a tool call that tries to read `~/.ssh/id_rsa` gets “no such file” | every push once the agent exists |
@@ -79,10 +79,10 @@ fn terminal_opens_from_panel(vm: &mut Vm) -> Result {
 
 ## Where it runs
 
-- **Both architectures:** every suite runs on x86_64 and ARM64 (aarch64); a change passes only when
-  both do. An `installer` suite installs to a blank virtual disk, reboots and logs in, on both.
+- **x86_64 only for now** (ARM64 is paused, PLAN.md). An `installer` suite installs to a blank
+  virtual disk, reboots and logs in.
 - **Developer machine:** `./iskra e2e [suite|test]`. On Apple silicon x86 runs emulated (slow but
-  works); `ISKRA_ARCH=aarch64` once the ARM image boots.
+  works).
 - **CI:** GitHub Actions Linux runners have KVM, which makes x86 boots fast: smoke, desktop,
   hypervisor and visual on every push; performance nightly.
 - **Proxmox** as a self-hosted runner for nested-KVM hypervisor tests.
