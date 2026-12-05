@@ -72,6 +72,15 @@ pub struct Part {
     pub esp: bool,
 }
 
+/// A size for people: "17 GB", or "260 MB" below a gigabyte.
+pub fn size_text(b: u64) -> String {
+    if b < 1_000_000_000 {
+        format!("{} MB", (b + 500_000) / 1_000_000)
+    } else {
+        format!("{} GB", (b + 500_000_000) / 1_000_000_000)
+    }
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Disk {
     pub path: String,
@@ -93,7 +102,7 @@ pub struct Disk {
 pub fn disks() -> R<Vec<Disk>> {
     let out = sh(
         "lsblk",
-        &["-J", "-b", "-p", "-o", "NAME,TYPE,SIZE,MODEL,RM,RO,PTTYPE,FSTYPE,LABEL,PARTTYPE,UUID,MOUNTPOINTS"],
+        &["-J", "-b", "-p", "-o", "NAME,TYPE,SIZE,MODEL,RM,RO,PTTYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,UUID,MOUNTPOINTS"],
         None,
     )?;
     let v: Value = serde_json::from_str(&out).map_err(err)?;
@@ -118,7 +127,8 @@ pub fn disks() -> R<Vec<Disk>> {
                 path: pp,
                 size: num(&p["size"]),
                 fstype: st(&p["fstype"]),
-                label: st(&p["label"]),
+                // The file system's label, else the GPT name ("Microsoft reserved partition").
+                label: Some(st(&p["label"])).filter(|l| !l.is_empty()).unwrap_or_else(|| st(&p["partlabel"])),
                 esp: st(&p["parttype"]).eq_ignore_ascii_case(ESP_TYPE),
             });
         }
@@ -325,7 +335,9 @@ pub fn preview_keyboard(layout: &str) -> R<()> {
     let home = std::env::var("HOME").map_err(err)?;
     let dir = format!("{home}/.config/cosmic/com.system76.CosmicComp/v1");
     fs::create_dir_all(&dir).map_err(err)?;
-    fs::write(format!("{dir}/xkb_config"), xkb_config(layout)).map_err(err)
+    // Renamed into place: cosmic-comp reads the file as soon as it changes.
+    fs::write(format!("{dir}/.xkb_config.new"), xkb_config(layout)).map_err(err)?;
+    fs::rename(format!("{dir}/.xkb_config.new"), format!("{dir}/xkb_config")).map_err(err)
 }
 
 fn xkb_config(layout: &str) -> String {
@@ -487,6 +499,13 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     write(&root, "etc/skel/.config/cosmic/com.system76.CosmicComp/v1/xkb_config", &xkb_config(&cfg.keymap))?;
     // A login with the password (the live medium logs in by itself).
     write(&root, "etc/greetd/config.toml", "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"agreety --cmd iskra-session\"\nuser = \"greeter\"\n")?;
+    // The boot splash waits for a desktop session, which now starts only after the login: it
+    // would hide the login prompt until it gives up.
+    write(
+        &root,
+        "etc/systemd/system/greetd.service.d/iskra-login.conf",
+        "# iskra-install: the text login replaces the boot splash.\n[Unit]\nConflicts=iskra-splash.service\nAfter=iskra-splash.service\n",
+    )?;
     let _ = fs::remove_file(format!("{root}/etc/localtime"));
     std::os::unix::fs::symlink(format!("/usr/share/zoneinfo/{}", cfg.timezone), format!("{root}/etc/localtime")).map_err(err)?;
     for f in ["usr/share/applications/org.iskra.Install.desktop", "etc/systemd/system/multi-user.target.wants/iskra-live.service", "etc/machine-id"] {
@@ -504,6 +523,9 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     chroot(&root, &add, None)?;
     chroot(&root, &["chpasswd"], Some(&format!("{}:{}\n", cfg.user, cfg.password)))?;
     chroot(&root, &["systemd-machine-id-setup"], None)?;
+    // The panel's clock adds a fixed offset (iskra-desktop: /etc/iskra/utc-offset): the zone's now.
+    let offset = chroot(&root, &["date", "+%:z"], None)?;
+    write(&root, "etc/iskra/utc-offset", &format!("{}\n", offset.trim()))?;
     chroot(&root, &["mkinitcpio", "-P"], None)?;
 
     step("bootloader", 0.0);
@@ -523,14 +545,25 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     write(&root, &format!("{loader_dir}/loader/loader.conf"), if plan.alongside { "timeout 5\n" } else { "timeout 0\n" })?;
     // UTM/QEMU's virtio GPU: the full Retina size, for sharp text (docs/UTM.md). Not on a PC.
     let video = if sh("systemd-detect-virt", &["--vm", "--quiet"], None).is_ok() { " video=Virtual-1:2560x1600@60" } else { "" };
+    // The passphrase prompt goes to /dev/console: on arm64 (ACPI SPCR) that is the serial port
+    // unless told otherwise, which leaves the screen black. There is no plymouth.
+    let console = if cfg.encrypt { "console=tty1 " } else { "" };
     write(
         &root,
         "boot/loader/entries/iskra.conf",
         &format!(
-            "title Iskra Linux\n{}\nsort-key iskra\noptions root=UUID={fs_uuid} rootflags=subvol=@ rw quiet loglevel=3 vt.global_cursor_default=0{video}\n",
+            "title Iskra Linux\n{}\nsort-key iskra\noptions {console}root=UUID={fs_uuid} rootflags=subvol=@ rw quiet loglevel=3 vt.global_cursor_default=0{video}\n",
             kernel_lines.join("\n")
         ),
     )?;
+
+    // Graphics drivers for this PC's GPUs (apps/iskra-hw, docs/GPU.md): NVIDIA's driver from the
+    // image's offline cache, its kernel parameters and early KMS. Not fatal: iskra-hw.service retries at first boot.
+    if Path::new(&format!("{root}/usr/bin/iskra-hw")).exists() {
+        if let Err(e) = chroot(&root, &["iskra-hw", "apply"], None) {
+            eprintln!("iskra-install: drivers: {e}");
+        }
+    }
 
     // Snapshot 1, "as installed", with its boot entry (iskra-snap, docs/ROLLBACK.md).
     step("snapshot", 0.0);
@@ -718,6 +751,12 @@ fn err(e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(size_text(272_629_760), "273 MB");
+        assert_eq!(size_text(17_179_869_184), "17 GB");
+    }
 
     #[test]
     fn gaps() {

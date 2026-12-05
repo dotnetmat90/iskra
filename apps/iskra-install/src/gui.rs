@@ -1,20 +1,28 @@
-//! The installer window (libcosmic, so it has the desktop's theme): the steps listed on the left
-//! as a setup wizard has them, the choices on the right, Back and Next at the bottom. Polish and
-//! English. Installing runs `pkexec iskra-install --config-stdin --yes --json` and shows its
-//! progress lines, so the window, the CLI and iskra-agent install the same way.
+//! The installer window, in the Iskra design (DESIGN.md: ember on graphite; style.rs is shared
+//! with Photos, Player and PDF): a centred panel on `bg`, the steps listed on the left, the
+//! choices on the right, Back and Continue at the bottom. Polish and English. Installing runs
+//! `pkexec iskra-install --config-stdin --yes --json` and shows its progress lines, so the
+//! window, the CLI and iskra-agent install the same way.
+
+#[path = "../../iskra-photos/src/style.rs"]
+mod style;
 
 use cosmic::app::Task;
-use cosmic::iced::{Length, Size};
-use cosmic::widget::{self, button, settings, text};
+use cosmic::iced::{Alignment, Background, Color, Length};
+use cosmic::widget::{self, button, text};
 use cosmic::{executor, ApplicationExt, Core, Element};
-use iskra_install::{self as ii, Config, Disk, Plan};
+use iskra_install::{self as ii, size_text, Config, Disk, Plan};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
+// ponytail: Space Grotesk (DESIGN.md headings) is not in the image yet; Inter SemiBold until it is.
+const HEADING: cosmic::font::Font = style::BOLD;
+use style::{Kind, BG, EMBER, EMBER_SOFT, LINE, SURFACE_1, SURFACE_3, TEXT_1, TEXT_2, TEXT_3};
 
 pub fn run() {
-    let s = cosmic::app::Settings::default().size(Size::new(1000., 680.));
-    if let Err(e) = cosmic::app::run::<Ui>(s, ()) {
+    // The panel is 1040×640 (DESIGN.md installer board), on bg, inside a window that fits a
+    // 1280×800 screen above the taskbar.
+    if let Err(e) = cosmic::app::run::<Ui>(style::settings(1104., 704.), ()) {
         eprintln!("iskra-install: {e}");
         std::process::exit(1);
     }
@@ -26,22 +34,14 @@ enum Page {
     Keyboard,
     TimeZone,
     Disk,
-    Encryption,
     Account,
     Summary,
     Installing,
 }
 
-const PAGES: [(Page, &str); 8] = [
-    (Page::Language, "Language"),
-    (Page::Keyboard, "Keyboard"),
-    (Page::TimeZone, "Time zone"),
-    (Page::Disk, "Disk"),
-    (Page::Encryption, "Encryption"),
-    (Page::Account, "Account"),
-    (Page::Summary, "Summary"),
-    (Page::Installing, "Installing"),
-];
+/// The pages in order; Summary and Installing are both the "Install" step.
+const PAGES: [Page; 7] = [Page::Language, Page::Keyboard, Page::TimeZone, Page::Disk, Page::Account, Page::Summary, Page::Installing];
+const STEPS: [&str; 6] = ["Language", "Keyboard", "Time zone", "Disk", "Your account", "Install"];
 
 #[derive(Clone, Debug)]
 enum Msg {
@@ -124,18 +124,17 @@ impl Ui {
                 Some(d) if self.cfg.alongside && d.no_alongside.is_some() => Err(self.t("Choose how to install.").into()),
                 _ => Ok(()),
             },
-            Page::Encryption if self.cfg.encrypt => {
-                if self.cfg.passphrase.chars().count() < 8 {
-                    Err(self.t("The passphrase needs at least 8 characters.").into())
-                } else if self.cfg.passphrase != self.passphrase2 {
-                    Err(self.t("The passphrases do not match.").into())
-                } else {
-                    Ok(())
-                }
-            }
             Page::Account => {
                 if self.cfg.password != self.password2 {
                     return Err(self.t("The passwords do not match.").into());
+                }
+                if self.cfg.encrypt {
+                    if self.cfg.passphrase.chars().count() < 8 {
+                        return Err(self.t("The passphrase needs at least 8 characters.").into());
+                    }
+                    if self.cfg.passphrase != self.passphrase2 {
+                        return Err(self.t("The passphrases do not match.").into());
+                    }
                 }
                 let mut c = self.cfg.clone();
                 c.passphrase = "--------".into();
@@ -189,11 +188,30 @@ impl cosmic::Application for Ui {
             progress: (String::new(), 0),
             result: None,
         };
+        // Full screen like DESIGN.md's full-screen views: the panel centred on bg.
+        let max = ui.core.main_window_id().map_or(Task::none(), |id| cosmic::iced::window::maximize(id, true));
         let t = ui.retitle();
-        (ui, t)
+        (ui, Task::batch([t, max]))
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let page = self.page;
+        let t = self.update_page(msg);
+        if self.page == page {
+            return t;
+        }
+        // A new page starts at its top.
+        let top = cosmic::iced::widget::scrollable::snap_to(widget::Id::new("page"), cosmic::iced::widget::scrollable::RelativeOffset { x: None, y: Some(0.) });
+        Task::batch([t, top])
+    }
+
+    fn view(&self) -> Element<'_, Msg> {
+        self.layout()
+    }
+}
+
+impl Ui {
+    fn update_page(&mut self, msg: Msg) -> Task<Msg> {
         self.error = None;
         match msg {
             Msg::Language(i) => {
@@ -241,9 +259,9 @@ impl cosmic::Application for Ui {
             Msg::Hostname(s) => self.cfg.hostname = s,
             Msg::Understood(b) => self.understood = b,
             Msg::Back => {
-                let i = PAGES.iter().position(|p| p.0 == self.page).unwrap_or(0);
+                let i = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
                 if i > 0 && self.page != Page::Installing {
-                    self.page = PAGES[i - 1].0;
+                    self.page = PAGES[i - 1];
                 }
             }
             Msg::Next => {
@@ -251,7 +269,7 @@ impl cosmic::Application for Ui {
                     self.error = Some(e);
                     return Task::none();
                 }
-                let i = PAGES.iter().position(|p| p.0 == self.page).unwrap_or(0);
+                let i = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
                 if self.page == Page::Account {
                     // The summary shows exactly what install will do.
                     match ii::plan(&self.cfg) {
@@ -264,7 +282,7 @@ impl cosmic::Application for Ui {
                     self.understood = false;
                 }
                 if i + 1 < PAGES.len() - 1 {
-                    self.page = PAGES[i + 1].0;
+                    self.page = PAGES[i + 1];
                 }
             }
             Msg::Install => {
@@ -285,228 +303,345 @@ impl cosmic::Application for Ui {
         Task::none()
     }
 
-    fn view(&self) -> Element<'_, Msg> {
-        let sp = cosmic::theme::spacing();
-        // The steps, as a wizard's side list: done ones ticked, the current one bold.
-        let here = PAGES.iter().position(|p| p.0 == self.page).unwrap_or(0);
-        let mut steps = widget::Column::new().spacing(sp.space_s).push(text::title3("Iskra Linux")).push(widget::Space::new().height(sp.space_s));
-        for (i, (_, name)) in PAGES.iter().enumerate() {
-            let label = format!("{}  {}", if i < here { "✓" } else if i == here { "›" } else { " " }, self.t(name));
-            steps = steps.push(if i == here { text::heading(label) } else { text::body(label) });
+    fn layout(&self) -> Element<'_, Msg> {
+        // The steps (DESIGN.md installer board): done ones ticked, the current one ember-soft
+        // with an ember ring.
+        let here = step_of(self.page);
+        let mut steps = widget::column::with_capacity(8).spacing(4).push(
+            widget::row::with_capacity(2)
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .push(widget::container(style::icon(style::SPARKLES).size(20)).class(cosmic::theme::Container::custom(|_| widget::container::Style { icon_color: Some(EMBER), ..Default::default() })))
+                .push(text("Iskra Linux").size(20).font(HEADING).class(cosmic::theme::Text::Color(TEXT_1))),
+        );
+        steps = steps.push(widget::Space::new().height(20));
+        for (i, name) in STEPS.iter().enumerate() {
+            let mark: Element<Msg> = if i < here {
+                style::icon(style::CHECK).size(18).into()
+            } else {
+                widget::container(text((i + 1).to_string()).size(13).class(cosmic::theme::Text::Color(if i == here { TEXT_1 } else { TEXT_3 })))
+                    .center(Length::Fixed(18.))
+                    .into()
+            };
+            let label = text(self.t(name)).size(14).font(if i == here { style::BOLD } else { style::FONT }).class(cosmic::theme::Text::Color(if i <= here { TEXT_1 } else { TEXT_3 }));
+            let r = widget::row::with_capacity(2).spacing(12).align_y(Alignment::Center).push(mark).push(label);
+            let c = widget::container(r).padding([0, 14]).height(44).width(Length::Fill).align_y(Alignment::Center);
+            steps = steps.push(if i == here { c.class(style::surface(EMBER_SOFT, 12., Some(EMBER))) } else { c });
         }
-        let side = widget::container(steps).class(cosmic::theme::Container::Card).padding(sp.space_l).width(Length::Fixed(240.)).height(Length::Fill);
+        let side = widget::container(steps).padding(24).width(Length::Fixed(280.)).height(Length::Fill);
 
         let (title, sub, body) = self.page_view();
-        let mut main = widget::Column::new()
-            .spacing(sp.space_m)
-            .push(text::title2(title))
-            .push(text::body(sub))
-            .push(widget::scrollable(body).id(widget::Id::new("page")).height(Length::Fill));
+        let mut main = widget::column::with_capacity(6)
+            .spacing(12)
+            .push(text(title).size(28).font(HEADING).class(cosmic::theme::Text::Color(TEXT_1)))
+            .push(text(sub).size(14).class(cosmic::theme::Text::Color(TEXT_2)))
+            .push(widget::Space::new().height(4))
+            .push(widget::scrollable(widget::container(body).padding([0, 12, 0, 0])).id(widget::Id::new("page")).height(Length::Fill));
         if let Some(e) = &self.error {
-            main = main.push(text::heading(format!("⚠ {e}")));
+            main = main.push(text(e.clone()).size(14).class(cosmic::theme::Text::Color(style::DANGER)));
         }
         main = main.push(self.buttons());
-        widget::Row::new()
+        let panel = widget::row::with_capacity(3)
             .push(side)
-            .push(widget::container(main).padding([sp.space_l, sp.space_xl]).width(Length::Fill).height(Length::Fill))
-            .spacing(sp.space_m)
-            .padding(sp.space_m)
-            .into()
+            .push(style::hairline(true))
+            .push(widget::container(main).padding([32, 40]).width(Length::Fill).height(Length::Fill));
+        let panel = widget::container(panel).max_width(1040).max_height(640).class(style::surface(SURFACE_1, 20., Some(LINE)));
+        widget::container(panel).center(Length::Fill).padding(24).class(style::surface(BG, 0., None)).into()
     }
 }
 
 impl Ui {
     fn buttons(&self) -> Element<'_, Msg> {
-        let sp = cosmic::theme::spacing();
-        let mut r = widget::Row::new().spacing(sp.space_s).push(widget::Space::new().width(Length::Fill));
+        let b = |label: &'static str, k: Kind, msg: Option<Msg>| -> Element<Msg> {
+            button::custom(widget::container(text(self.t(label)).size(14).font(if k == Kind::Primary { style::BOLD } else { style::FONT })).center_y(Length::Fill))
+                .padding([0, 20])
+                .height(44)
+                .class(style::class(k, 12.))
+                .on_press_maybe(msg)
+                .into()
+        };
+        let mut r = widget::row::with_capacity(3).spacing(12).push(widget::Space::new().width(Length::Fill));
         match self.page {
             Page::Installing => match &self.result {
-                Some(Ok(())) => r = r.push(button::suggested(self.t("Restart now")).on_press(Msg::Reboot)),
-                Some(Err(_)) => r = r.push(button::standard(self.t("Back")).on_press(Msg::Next)),
+                Some(Ok(())) => r = r.push(b("Restart now", Kind::Primary, Some(Msg::Reboot))),
+                Some(Err(_)) => r = r.push(b("Back", Kind::Secondary, Some(Msg::Next))),
                 None => {}
             },
             Page::Summary => {
-                r = r.push(button::standard(self.t("Back")).on_press(Msg::Back));
-                r = r.push(button::destructive(self.t("Install")).on_press_maybe(self.understood.then_some(Msg::Install)));
+                r = r.push(b("Back", Kind::Secondary, Some(Msg::Back)));
+                r = r.push(b("Install now", Kind::Primary, self.understood.then_some(Msg::Install)));
             }
             p => {
                 if p != Page::Language {
-                    r = r.push(button::standard(self.t("Back")).on_press(Msg::Back));
+                    r = r.push(b("Back", Kind::Secondary, Some(Msg::Back)));
                 }
-                r = r.push(button::suggested(self.t("Next")).on_press(Msg::Next));
+                r = r.push(b("Continue", Kind::Primary, Some(Msg::Next)));
             }
         }
         r.into()
     }
 
+    /// A list row (44 px) with a tick when chosen.
+    fn pick<'a>(&self, label: String, chosen: bool, msg: Msg) -> Element<'a, Msg> {
+        let mut r = widget::row::with_capacity(3).height(Length::Fill).align_y(Alignment::Center).push(text(label).size(14)).push(style::fill());
+        if chosen {
+            r = r.push(style::icon(style::CHECK));
+        }
+        style::row(r, chosen, Some(msg)).into()
+    }
+
+    /// A labelled field: the label above, as DESIGN.md's forms have it.
+    fn field<'a>(&self, label: &'static str, input: widget::TextInput<'a, Msg>) -> Element<'a, Msg> {
+        widget::column::with_capacity(2)
+            .spacing(6)
+            .push(text(self.t(label)).size(13).class(cosmic::theme::Text::Color(TEXT_2)))
+            .push(input.size(14).padding([12, 14]).width(Length::Fill))
+            .into()
+    }
+
+    /// A checkbox with its label, the whole row a 44 px target.
+    fn tick<'a>(&self, label: &'static str, on: bool, msg: fn(bool) -> Msg) -> Element<'a, Msg> {
+        let r = widget::row::with_capacity(2)
+            .spacing(12)
+            .height(Length::Fill)
+            .align_y(Alignment::Center)
+            .push({
+                // A square box: the shared theme's radii would draw cosmic's checkbox round, like a radio.
+                let b = widget::container(if on { Element::from(style::icon(style::CHECK).size(16)) } else { widget::Space::new().into() }).center(Length::Fixed(22.));
+                let st = move |_: &cosmic::Theme| widget::container::Style {
+                    background: on.then_some(Background::Color(EMBER)),
+                    border: cosmic::iced::Border { color: if on { EMBER } else { style::LINE_STRONG }, width: 2., radius: 6.0.into() },
+                    icon_color: Some(style::ON_EMBER),
+                    ..Default::default()
+                };
+                b.class(cosmic::theme::Container::custom(st))
+            })
+            .push(text(self.t(label)).size(14).class(cosmic::theme::Text::Color(TEXT_1)));
+        button::custom(r).padding([0, 12]).height(44).width(Length::Fill).class(style::class(Kind::Row, 12.)).on_press(msg(!on)).into()
+    }
+
     fn page_view(&self) -> (&'static str, String, Element<'_, Msg>) {
-        let sp = cosmic::theme::spacing();
-        let gb = |b: u64| format!("{} GB", (b + 500_000_000) / 1_000_000_000);
+        let col = || widget::column::with_capacity(8).spacing(8);
         match self.page {
             Page::Language => {
-                let sel = ii::LANGUAGES.iter().position(|l| l.0 == self.cfg.language);
-                let mut s = settings::section();
-                for (i, (_, name)) in ii::LANGUAGES.iter().enumerate() {
-                    s = s.add(settings::item::builder(*name).radio(i, sel, Msg::Language));
+                let mut c = col();
+                for (i, (id, name)) in ii::LANGUAGES.iter().enumerate() {
+                    c = c.push(self.pick(name.to_string(), *id == self.cfg.language, Msg::Language(i)));
                 }
-                (self.t("Welcome to Iskra Linux"), self.t("Choose your language. Everything else can be changed later, too.").into(), s.into())
+                (self.t("Welcome to Iskra Linux"), self.t("Choose your language. Everything else can be changed later, too.").into(), c.into())
             }
             Page::Keyboard => {
-                let sel = ii::KEYMAPS.iter().position(|k| k.0 == self.cfg.keymap);
-                let mut s = settings::section();
-                for (i, (_, _, name)) in ii::KEYMAPS.iter().enumerate() {
-                    s = s.add(settings::item::builder(*name).radio(i, sel, Msg::Keymap));
+                let mut c = col().push(self.field("Try it here", widget::text_input(self.t("Type here to try the layout, e.g. ąęłóż"), &self.keytest).on_input(Msg::KeyTest)));
+                c = c.push(widget::Space::new().height(8));
+                for (i, (id, _, name)) in ii::KEYMAPS.iter().enumerate() {
+                    c = c.push(self.pick(name.to_string(), *id == self.cfg.keymap, Msg::Keymap(i)));
                 }
-                let test = widget::text_input(self.t("Type here to try the layout, e.g. ąęłóż"), &self.keytest).on_input(Msg::KeyTest);
-                (
-                    self.t("Keyboard layout"),
-                    self.t("The layout works at once, so you can try it below.").into(),
-                    widget::Column::new().spacing(sp.space_m).push(test).push(s).into(),
-                )
+                (self.t("Keyboard layout"), self.t("The layout works at once, so you can try it below.").into(), c.into())
             }
             Page::TimeZone => {
                 let q = self.tz_search.to_lowercase().replace(' ', "_");
-                let mut list = settings::section();
+                let mut c = col().push(widget::search_input(self.t("Search, e.g. Warsaw"), &self.tz_search).on_input(Msg::TzSearch).size(14).padding([12, 14]));
+                c = c.push(widget::Space::new().height(8));
                 for z in self.timezones.iter().filter(|z| z.to_lowercase().contains(&q)).take(60) {
-                    let name = z.replace('_', " ");
-                    let b = settings::item::builder(name).radio(z.as_str(), Some(self.cfg.timezone.as_str()), |z: &str| Msg::Tz(z.to_string()));
-                    list = list.add(b);
+                    c = c.push(self.pick(z.replace('_', " "), *z == self.cfg.timezone, Msg::Tz(z.clone())));
                 }
-                let search = widget::search_input(self.t("Search, e.g. Warsaw"), &self.tz_search).on_input(Msg::TzSearch);
-                (
-                    self.t("Time zone"),
-                    format!("{} {}", self.t("Chosen:"), self.cfg.timezone.replace('_', " ")),
-                    widget::Column::new().spacing(sp.space_m).push(search).push(list).into(),
-                )
+                (self.t("Time zone"), format!("{} {}", self.t("Chosen:"), self.cfg.timezone.replace('_', " ")), c.into())
             }
-            Page::Disk => {
-                let sel = self.disks.iter().position(|d| d.path == self.cfg.disk);
-                let mut list = settings::section();
-                for (i, d) in self.disks.iter().enumerate() {
-                    let name = format!("{}  ·  {}  ·  {}", if d.model.is_empty() { self.t("Disk") } else { &d.model }, gb(d.size), d.path);
-                    let parts = if d.parts.is_empty() {
-                        self.t("Empty").to_string()
-                    } else {
-                        d.parts.iter().map(|p| format!("{} {}", part_name(p), gb(p.size))).collect::<Vec<_>>().join(", ")
-                    };
-                    list = match &d.refused {
-                        Some(why) => list.add(settings::item::builder(name).description(format!("{}: {}", self.t("Cannot be used"), self.tr_err(why))).control(widget::Space::new().width(1))),
-                        None => list.add(settings::item::builder(name).description(parts).radio(i, sel, Msg::Disk)),
-                    };
-                }
-                let mut col = widget::Column::new().spacing(sp.space_m).push(list).push(
-                    widget::Row::new().push(widget::Space::new().width(Length::Fill)).push(button::text(self.t("Look for disks again")).on_press(Msg::Rescan)),
-                );
-                if let Some(d) = self.disk() {
-                    let mode = Some(self.cfg.alongside);
-                    let mut how = settings::section().title(self.t("How to install"));
-                    how = how.add(
-                        settings::item::builder(self.t("Erase the disk and install Iskra Linux"))
-                            .description(self.t("Everything on the disk is deleted: other systems, files, all of it."))
-                            .radio(false, mode, Msg::Alongside),
-                    );
-                    how = match &d.no_alongside {
-                        None => how.add(settings::item::builder(self.t("Install alongside the system already there"))
-                            .description(format!("{} {} {}", self.t("Its partitions stay; Iskra Linux uses"), gb(d.free.map_or(0, |f| f.1 * 512)), self.t("of free space. A menu at startup picks the system.")))
-                            .radio(true, mode, Msg::Alongside)),
-                        Some(why) => how.add(settings::item::builder(self.t("Install alongside the system already there"))
-                            .description(format!("{}: {}", self.t("Not possible"), self.tr_err(why)))
-                            .control(widget::Space::new().width(1))),
-                    };
-                    col = col.push(how);
-                }
-                (self.t("Where to install"), self.t("Nothing is written to a disk before you confirm the summary.").into(), col.into())
-            }
-            Page::Encryption => {
-                let mut s = settings::section().add(settings::item::builder(self.t("Encrypt the disk (LUKS2)")).toggler(self.cfg.encrypt, Msg::Encrypt));
-                if self.cfg.encrypt {
-                    s = s
-                        .add(settings::item(self.t("Passphrase"), widget::secure_input("", &self.cfg.passphrase, Some(Msg::Show), !self.show).on_input(Msg::Passphrase).width(300)))
-                        .add(settings::item(self.t("Passphrase again"), widget::secure_input("", &self.passphrase2, Some(Msg::Show), !self.show).on_input(Msg::Passphrase2).width(300)));
-                }
-                (
-                    self.t("Encryption"),
-                    self.t("With encryption, the computer asks for a passphrase at every start, and a stolen disk cannot be read. If you forget the passphrase, nothing on the disk can be recovered.").into(),
-                    s.into(),
-                )
-            }
+            Page::Disk => (self.t("Where should Iskra go?"), self.t("Nothing is written to a disk until you confirm on the last step.").into(), self.disk_page()),
             Page::Account => {
-                let s = settings::section()
-                    .add(settings::item(self.t("Your name"), widget::text_input("Anna Kowalska", &self.cfg.full_name).on_input(Msg::FullName).width(300)))
-                    .add(settings::item(self.t("User name"), widget::text_input("anna", &self.cfg.user).on_input(Msg::User).width(300)))
-                    .add(settings::item(self.t("Password"), widget::secure_input("", &self.cfg.password, Some(Msg::Show), !self.show).on_input(Msg::Password).width(300)))
-                    .add(settings::item(self.t("Password again"), widget::secure_input("", &self.password2, Some(Msg::Show), !self.show).on_input(Msg::Password2).width(300)))
-                    .add(settings::item(self.t("Computer name"), widget::text_input("iskra", &self.cfg.hostname).on_input(Msg::Hostname).width(300)));
-                (self.t("Your account"), self.t("You log in with this name and password; it also unlocks administrator tasks.").into(), s.into())
+                let mut c = col()
+                    .spacing(16)
+                    .push(self.field("Your name", widget::text_input("Anna Kowalska", &self.cfg.full_name).on_input(Msg::FullName)))
+                    .push(self.field("User name", widget::text_input("anna", &self.cfg.user).on_input(Msg::User)))
+                    .push(self.field("Password", widget::secure_input("", &self.cfg.password, Some(Msg::Show), !self.show).on_input(Msg::Password)))
+                    .push(self.field("Password again", widget::secure_input("", &self.password2, Some(Msg::Show), !self.show).on_input(Msg::Password2)));
+                if self.cfg.encrypt {
+                    c = c
+                        .push(style::meta(self.t("The disk passphrase is asked for at every start. If you forget it, nothing on the disk can be recovered.")))
+                        .push(self.field("Disk passphrase", widget::secure_input("", &self.cfg.passphrase, Some(Msg::Show), !self.show).on_input(Msg::Passphrase)))
+                        .push(self.field("Disk passphrase again", widget::secure_input("", &self.passphrase2, Some(Msg::Show), !self.show).on_input(Msg::Passphrase2)));
+                }
+                c = c.push(self.field("Computer name", widget::text_input("iskra", &self.cfg.hostname).on_input(Msg::Hostname)));
+                (self.t("Your account"), self.t("You log in with this name and password; it also unlocks administrator tasks.").into(), c.into())
             }
             Page::Summary => {
                 let Some(p) = &self.plan else { return ("", String::new(), widget::Space::new().into()) };
                 let lang = ii::LANGUAGES.iter().find(|l| l.0 == p.language).map_or("", |l| l.1);
                 let kb = ii::KEYMAPS.iter().find(|k| k.0 == p.keymap).map_or("", |k| k.2);
-                let yes_no = |b: bool| if b { self.t("Yes (LUKS2)") } else { self.t("No") };
-                let about = settings::section()
-                    .add(settings::item(self.t("Language"), text::body(lang)))
-                    .add(settings::item(self.t("Keyboard"), text::body(kb)))
-                    .add(settings::item(self.t("Time zone"), text::body(p.timezone.replace('_', " "))))
-                    .add(settings::item(self.t("User"), text::body(format!("{} ({})", self.cfg.full_name, p.user))))
-                    .add(settings::item(self.t("Computer name"), text::body(p.hostname.clone())))
-                    .add(settings::item(self.t("Encryption"), text::body(yes_no(p.encrypt))));
-                let disk = format!("{} · {} · {}", if p.disk.model.is_empty() { self.t("Disk") } else { &p.disk.model }, gb(p.disk.size), p.disk.path);
-                let mut what = widget::Column::new().spacing(sp.space_xs);
+                let line = |k: &'static str, v: String| -> Element<Msg> {
+                    widget::row::with_capacity(2)
+                        .push(text(self.t(k)).size(14).width(Length::Fixed(200.)).class(cosmic::theme::Text::Color(TEXT_3)))
+                        .push(text(v).size(14).class(cosmic::theme::Text::Color(TEXT_1)))
+                        .into()
+                };
+                let about = col()
+                    .push(line("Language", lang.into()))
+                    .push(line("Keyboard", kb.into()))
+                    .push(line("Time zone", p.timezone.replace('_', " ")))
+                    .push(line("User", format!("{} ({})", self.cfg.full_name, p.user)))
+                    .push(line("Computer name", p.hostname.clone()))
+                    .push(line("Encryption", if p.encrypt { self.t("Yes (LUKS2)") } else { self.t("No") }.into()));
+                let disk = format!("{} · {} · {}", if p.disk.model.is_empty() { self.t("Disk") } else { &p.disk.model }, size_text(p.disk.size), p.disk.path);
+                let mut what = col().spacing(6);
                 if p.alongside {
-                    what = what.push(text::heading(format!("{} {}", self.t("Alongside, on"), disk)));
-                    what = what.push(text::body(self.t("These partitions stay as they are:")));
+                    what = what.push(text(format!("{} {}", self.t("Next to the system already there, on"), disk)).size(14).font(style::BOLD));
+                    what = what.push(style::meta(self.t("These partitions stay as they are:")));
                     for x in &p.kept {
-                        what = what.push(text::body(format!("    {}  {}  {}", x.path, part_name(x), gb(x.size))));
+                        what = what.push(text(format!("{}  ·  {}  ·  {}", x.path, part_name(x), size_text(x.size))).size(13));
                     }
-                    what = what.push(text::body(format!("{} {} {}", self.t("New: Iskra boot (1 GB) and Iskra Linux"), gb(p.root_size), self.t("in the free space."))));
                 } else {
-                    what = what.push(text::title4(format!("⚠ {} {}", self.t("The whole disk will be erased:"), disk)));
-                    if p.erased.is_empty() {
-                        what = what.push(text::body(self.t("It has no partitions now.")));
-                    }
+                    what = what.push(text(format!("{} {}", self.t("The whole disk will be erased:"), disk)).size(14).font(style::BOLD).class(cosmic::theme::Text::Color(style::DANGER)));
                     for x in &p.erased {
-                        what = what.push(text::body(format!("    {}  {}  {}  — {}", x.path, part_name(x), gb(x.size), self.t("deleted"))));
+                        what = what.push(text(format!("{}  ·  {}  ·  {}  ·  {}", x.path, part_name(x), size_text(x.size), self.t("deleted"))).size(13));
                     }
-                    what = what.push(text::body(format!("{} {}", self.t("New: EFI system (1 GB) and Iskra Linux"), gb(p.root_size))));
                 }
-                let ok = settings::section().add(
-                    settings::item::builder(if p.alongside { self.t("I have a backup and want to install now") } else { self.t("I understand that everything on this disk is deleted") })
-                        .checkbox(self.understood, Msg::Understood),
-                );
+                let card = widget::container(what).padding(16).width(Length::Fill).class(style::surface(SURFACE_3, 14., Some(LINE)));
+                let ok = if p.alongside { "I have a backup and want to install now" } else { "I understand that everything on this disk is deleted" };
                 (
                     self.t("Ready to install"),
-                    self.t("Check everything. Install starts writing to the disk; it cannot be undone.").into(),
-                    widget::Column::new()
-                        .spacing(sp.space_m)
-                        .push(about)
-                        .push(widget::container(what).class(cosmic::theme::Container::Card).padding(sp.space_m).width(Length::Fill))
-                        .push(ok)
-                        .into(),
+                    self.t("Check everything. \"Install now\" starts writing to the disk; it cannot be undone.").into(),
+                    col().spacing(16).push(about).push(card).push(self.bar(p.disk.size, p.alongside, &p.kept, p.root_size)).push(self.tick(ok, self.understood, Msg::Understood)).into(),
                 )
             }
             Page::Installing => {
                 let (sub, body): (String, Element<Msg>) = match &self.result {
                     None => (
-                        format!("{} {}", self.t(step_name(&self.progress.0)), format_args!("({} %)", self.progress.1)),
-                        widget::Column::new()
-                            .spacing(sp.space_m)
+                        format!("{} ({} %)", self.t(step_name(&self.progress.0)), self.progress.1),
+                        col()
+                            .spacing(16)
                             .push(widget::progress_bar::determinate_linear(self.progress.1 as f32 / 100.0).width(Length::Fill))
-                            .push(text::body(self.t("This takes a few minutes. Do not turn the computer off.")))
+                            .push(style::meta(self.t("This takes a few minutes. Do not turn the computer off.")))
                             .into(),
                     ),
                     Some(Ok(())) => (
                         self.t("Iskra Linux is installed.").into(),
-                        text::body(self.t("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.")).into(),
+                        text(self.t("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.")).size(14).into(),
                     ),
                     Some(Err(e)) => (
                         self.t("The installation stopped.").into(),
-                        text::body(format!("{}\n\n{}", self.tr_err(e), self.t("The disk may be partly written. Fix the cause and install again."))).into(),
+                        text(format!("{}\n\n{}", self.tr_err(e), self.t("The disk may be partly written. Fix the cause and install again."))).size(14).into(),
                     ),
                 };
                 (self.t("Installing Iskra Linux"), sub, body)
             }
         }
+    }
+
+    /// Disk page: the disks, then how to install as two choice cards, the disk after install,
+    /// and encryption.
+    fn disk_page(&self) -> Element<'_, Msg> {
+        let mut c = widget::column::with_capacity(10).spacing(8);
+        for (i, d) in self.disks.iter().enumerate() {
+            let name = format!("{}  ·  {}  ·  {}", if d.model.is_empty() { self.t("Disk") } else { &d.model }, size_text(d.size), d.path);
+            let desc = match &d.refused {
+                Some(why) => format!("{}: {}", self.t("Cannot be used"), self.tr_err(why)),
+                None if d.parts.is_empty() => self.t("Empty").to_string(),
+                None => d.parts.iter().map(|p| format!("{} {}", part_name(p), size_text(p.size))).collect::<Vec<_>>().join(", "),
+            };
+            c = c.push(card(name, desc, d.path == self.cfg.disk, d.refused.is_none().then_some(Msg::Disk(i))));
+        }
+        c = c.push(widget::row::with_capacity(2).push(style::fill()).push(style::tool(style::REFRESH, self.t("Look for disks again"), "", Kind::Quiet, Some(Msg::Rescan))));
+        let Some(d) = self.disk() else { return c.into() };
+        let other = if d.parts.iter().any(|p| p.fstype == "ntfs" || p.label.to_lowercase().contains("windows") || p.label.contains("Microsoft")) {
+            self.t("Install next to Windows")
+        } else {
+            self.t("Install next to the system already there")
+        };
+        let choices = widget::row::with_capacity(2)
+            .spacing(12)
+            .push(card(
+                self.t("Erase the disk and install Iskra").into(),
+                self.t("Everything on the disk is deleted: other systems, files, all of it.").into(),
+                !self.cfg.alongside,
+                Some(Msg::Alongside(false)),
+            ))
+            .push(match &d.no_alongside {
+                None => card(
+                    other.into(),
+                    format!("{} {} {}", self.t("Its partitions stay; Iskra Linux uses"), size_text(d.free.map_or(0, |f| f.1 * 512)), self.t("of free space. A menu at startup picks the system.")),
+                    self.cfg.alongside,
+                    Some(Msg::Alongside(true)),
+                ),
+                Some(why) => card(other.into(), format!("{}: {}", self.t("Not possible"), self.tr_err(why)), false, None),
+            });
+        let root = if self.cfg.alongside { d.free.map_or(0, |f| f.1 * 512).saturating_sub(ii::BOOT_SIZE) } else { d.size.saturating_sub(ii::BOOT_SIZE) };
+        let kept: Vec<ii::Part> = if self.cfg.alongside { d.parts.clone() } else { vec![] };
+        c.push(widget::Space::new().height(8))
+            .push(choices)
+            .push(widget::Space::new().height(8))
+            .push(self.bar(d.size, self.cfg.alongside, &kept, root))
+            .push(self.tick("Encrypt the disk (LUKS2): a passphrase at every start", self.cfg.encrypt, Msg::Encrypt))
+            .into()
+    }
+
+    /// The disk after install: what stays, Iskra's boot partition, and Iskra with its snapshots.
+    fn bar<'a>(&self, size: u64, alongside: bool, kept: &[ii::Part], root: u64) -> Element<'a, Msg> {
+        let mut parts: Vec<(String, u64, Color)> = kept.iter().map(|p| (format!("{} {}", part_name(p), size_text(p.size)), p.size, style::LINE_STRONG)).collect();
+        parts.push((format!("{} {}", self.t(if alongside { "Iskra boot" } else { "EFI boot" }), size_text(ii::BOOT_SIZE)), ii::BOOT_SIZE, EMBER_SOFT));
+        parts.push((format!("{} {}", self.t("Iskra Linux with snapshots"), size_text(root)), root, EMBER));
+        let total = size.max(1);
+        let mut bar = widget::row::with_capacity(parts.len()).spacing(3).height(28);
+        // Two columns: what stays, and what Iskra adds.
+        let (mut stays, mut adds) = (widget::column::with_capacity(4).spacing(6), widget::column::with_capacity(2).spacing(6));
+        let n = parts.len();
+        for (k, (label, b, color)) in parts.into_iter().enumerate() {
+            // Small partitions still get a visible sliver.
+            let share = ((b as f64 / total as f64 * 200.) as u16).max(6);
+            bar = bar.push(widget::container(widget::Space::new()).width(Length::FillPortion(share)).height(Length::Fill).class(style::surface(color, 6., None)));
+            let item = widget::row::with_capacity(2)
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(widget::container(widget::Space::new()).width(10).height(10).class(style::surface(color, 3., None)))
+                .push(style::meta(label));
+            if k + 2 < n { stays = stays.push(item) } else { adds = adds.push(item) };
+        }
+        widget::column::with_capacity(3)
+            .spacing(8)
+            .push(text(self.t("The disk after install")).size(14).font(style::BOLD).class(cosmic::theme::Text::Color(TEXT_2)))
+            .push(bar)
+            .push(widget::row::with_capacity(2).spacing(24).push(stays.width(Length::FillPortion(1))).push(adds.width(Length::FillPortion(1))))
+            .into()
+    }
+}
+
+/// A choice card (DESIGN.md: surface-3, radius 14; the chosen one has a 2 px ember border).
+fn card<'a>(title: String, desc: String, chosen: bool, msg: Option<Msg>) -> Element<'a, Msg> {
+    let enabled = msg.is_some();
+    let style = move |hover: bool, focus: bool| button::Style {
+        background: Some(Background::Color(if hover && enabled { style::LINE } else { SURFACE_3 })),
+        border_radius: 14.0.into(),
+        border_width: if chosen { 2. } else { 1. },
+        border_color: if chosen { EMBER } else { LINE },
+        outline_width: if focus { 2. } else { 0. },
+        outline_color: EMBER,
+        text_color: Some(if enabled { TEXT_1 } else { TEXT_3 }),
+        ..button::Style::new()
+    };
+    let col = widget::column::with_capacity(2)
+        .spacing(4)
+        .push(text(title).size(14).font(style::BOLD))
+        .push(text(desc).size(12).class(cosmic::theme::Text::Color(TEXT_3)));
+    button::custom(col)
+        .padding(16)
+        .width(Length::Fill)
+        .class(cosmic::theme::Button::Custom {
+            active: Box::new(move |f, _| style(false, f)),
+            disabled: Box::new(move |_| style(false, false)),
+            hovered: Box::new(move |f, _| style(true, f)),
+            pressed: Box::new(move |f, _| style(true, f)),
+        })
+        .on_press_maybe(msg)
+        .into()
+}
+
+fn step_of(p: Page) -> usize {
+    match p {
+        Page::Language => 0,
+        Page::Keyboard => 1,
+        Page::TimeZone => 2,
+        Page::Disk => 3,
+        Page::Account => 4,
+        Page::Summary | Page::Installing => 5,
     }
 }
 
@@ -524,7 +659,8 @@ fn part_name(p: &ii::Part) -> String {
     let kind = match p.fstype.as_str() {
         _ if p.esp => "EFI",
         "ntfs" => "Windows (NTFS)",
-        "" => "?",
+        "" if p.label.is_empty() => "?",
+        "" => return p.label.clone(),
         f => f,
     };
     if p.label.is_empty() { kind.to_string() } else { format!("{kind} \"{}\"", p.label) }
@@ -604,7 +740,24 @@ const PL: &[(&str, &str)] = &[
     ("Install Iskra Linux", "Instalacja Iskra Linux"),
     ("Back", "Wstecz"),
     ("Next", "Dalej"),
-    ("Install", "Zainstaluj"),
+    ("Continue", "Dalej"),
+    ("Install now", "Zainstaluj teraz"),
+    ("Try it here", "Wypróbuj tutaj"),
+    ("Where should Iskra go?", "Gdzie zainstalować Iskrę?"),
+    ("Nothing is written to a disk until you confirm on the last step.", "Nic nie zostanie zapisane na dysku, dopóki nie potwierdzisz w ostatnim kroku."),
+    ("Erase the disk and install Iskra", "Wymaż dysk i zainstaluj Iskrę"),
+    ("Install next to Windows", "Zainstaluj obok Windows"),
+    ("Install next to the system already there", "Zainstaluj obok istniejącego systemu"),
+    ("Encrypt the disk (LUKS2): a passphrase at every start", "Zaszyfruj dysk (LUKS2): hasło przy każdym starcie"),
+    ("The disk after install", "Dysk po instalacji"),
+    ("Iskra boot", "Rozruch Iskry"),
+    ("EFI boot", "Rozruch EFI"),
+    ("Iskra Linux with snapshots", "Iskra Linux z migawkami"),
+    ("Disk passphrase", "Hasło dysku"),
+    ("Disk passphrase again", "Powtórz hasło dysku"),
+    ("The disk passphrase is asked for at every start. If you forget it, nothing on the disk can be recovered.", "Hasło dysku jest potrzebne przy każdym starcie. Jeśli je zapomnisz, danych z dysku nie da się odzyskać."),
+    ("Next to the system already there, on", "Obok istniejącego systemu, na"),
+    ("Install", "Instalacja"),
     ("Restart now", "Uruchom ponownie"),
     ("Welcome to Iskra Linux", "Witaj w Iskra Linux"),
     ("Choose your language. Everything else can be changed later, too.", "Wybierz język. Wszystko inne można też zmienić później."),
@@ -650,7 +803,7 @@ const PL: &[(&str, &str)] = &[
     ("I have a backup and want to install now", "Mam kopię zapasową i chcę teraz zainstalować"),
     ("I understand that everything on this disk is deleted", "Rozumiem, że wszystko na tym dysku zostanie usunięte"),
     ("Ready to install", "Gotowe do instalacji"),
-    ("Check everything. Install starts writing to the disk; it cannot be undone.", "Sprawdź wszystko. „Zainstaluj” zaczyna zapis na dysku; tego nie da się cofnąć."),
+    ("Check everything. \"Install now\" starts writing to the disk; it cannot be undone.", "Sprawdź wszystko. „Zainstaluj teraz” zaczyna zapis na dysku; tego nie da się cofnąć."),
     ("This takes a few minutes. Do not turn the computer off.", "To potrwa kilka minut. Nie wyłączaj komputera."),
     ("Iskra Linux is installed.", "Iskra Linux jest zainstalowany."),
     ("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.", "Wyjmij nośnik instalacyjny (w UTM: odłącz dysk z obrazem live) i uruchom komputer ponownie. Migawka 1, „as installed”, jest w menu startowym."),

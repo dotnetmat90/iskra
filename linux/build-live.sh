@@ -7,7 +7,7 @@
 #
 # The system is the one build-image.sh makes, unchanged; what makes it live is only the boot entry:
 # @ is made read-only and booted with a RAM overlay (systemd.volatile=overlay, as iskra-snap boots
-# snapshots) and fstab=no, so the medium is never written. The installer copies that read-only @
+# snapshots), fstab=no and systemd.gpt_auto=0, so the medium is never written. The installer copies that read-only @
 # with btrfs send. iskra-live.service (only with iskra.live on the command line) gives the live
 # user a home and passwordless root. Architecture-neutral: the kernel and initrd lines are taken
 # from the image's own boot entry. Docs: docs/INSTALL.md.
@@ -61,7 +61,7 @@ cat > "$MNT/loader/entries/iskra-live.conf" <<L
 title Iskra Linux (live, install)
 $KERNEL
 sort-key iskra
-options root=UUID=$ROOT_UUID rootflags=subvol=@ ro systemd.volatile=overlay systemd.mask=systemd-remount-fs.service fstab=no iskra.live quiet loglevel=3 vt.global_cursor_default=0 video=Virtual-1:2560x1600@60
+options root=UUID=$ROOT_UUID rootflags=subvol=@ ro systemd.volatile=overlay systemd.mask=systemd-remount-fs.service fstab=no systemd.gpt_auto=0 iskra.live quiet loglevel=3 vt.global_cursor_default=0 video=Virtual-1:2560x1600@60
 L
 umount "$MNT"
 echo "done: $OUT"

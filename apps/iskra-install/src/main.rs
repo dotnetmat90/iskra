@@ -57,9 +57,9 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
             } else {
                 for d in ii::disks()? {
                     let why = d.refused.map(|r| format!("  (not usable: {r})")).unwrap_or_default();
-                    println!("{}  {} GB  {}{why}", d.path, d.size / 1_000_000_000, d.model);
+                    println!("{}  {}  {}{why}", d.path, ii::size_text(d.size), d.model);
                     for p in d.parts {
-                        println!("    {}  {} GB  {} {}", p.path, p.size / 1_000_000_000, p.fstype, p.label);
+                        println!("    {}  {}  {} {}", p.path, ii::size_text(p.size), p.fstype, p.label);
                     }
                 }
             }
@@ -116,7 +116,13 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
     if !json_out {
         print_plan(&plan);
     }
+    let mut last = (String::new(), u32::MAX);
     ii::install(&cfg, &mut |p| {
+        // One line per change.
+        if (p.step, p.percent) == (last.0.as_str(), last.1) {
+            return;
+        }
+        last = (p.step.to_string(), p.percent);
         if json_out {
             println!("{}", json!({ "progress": p }));
         } else {
@@ -132,23 +138,23 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
 }
 
 fn print_plan(p: &ii::Plan) {
-    let gb = |b: u64| b / 1_000_000_000;
-    println!("Disk {} ({} GB, {})", p.disk.path, gb(p.disk.size), if p.disk.model.is_empty() { "?" } else { &p.disk.model });
+    let gb = ii::size_text;
+    println!("Disk {} ({}, {})", p.disk.path, gb(p.disk.size), if p.disk.model.is_empty() { "?" } else { &p.disk.model });
     if p.alongside {
         println!("Alongside: these partitions stay as they are:");
         for x in &p.kept {
-            println!("  {} {} GB {} {}", x.path, gb(x.size), x.fstype, x.label);
+            println!("  {} {} {} {}", x.path, gb(x.size), x.fstype, x.label);
         }
-        println!("New: Iskra boot (1 GB, FAT32) and Iskra Linux ({} GB, btrfs) in the free space", gb(p.root_size));
+        println!("New: Iskra boot (1 GB, FAT32) and Iskra Linux ({}, btrfs) in the free space", gb(p.root_size));
     } else {
         println!("ERASE THE WHOLE DISK. Everything on it is deleted:");
         for x in &p.erased {
-            println!("  {} {} GB {} {}", x.path, gb(x.size), x.fstype, x.label);
+            println!("  {} {} {} {}", x.path, gb(x.size), x.fstype, x.label);
         }
         if p.erased.is_empty() {
             println!("  (no partitions)");
         }
-        println!("New: EFI system (1 GB) and Iskra Linux ({} GB, btrfs)", gb(p.root_size));
+        println!("New: EFI system (1 GB) and Iskra Linux ({}, btrfs)", gb(p.root_size));
     }
     println!(
         "Encrypted: {}  User: {}  Computer: {}  Language: {}  Keyboard: {}  Time zone: {}",

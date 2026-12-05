@@ -45,7 +45,7 @@ mkdir -p "$MNT/etc/skel/.config/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosm
 # the agent API and dictation as they are.
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
-for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-settings; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
 # Windows apps (docs/ISKRA-RUN.md): Iskra Run opens .exe/.msi files; Hangover (Wine) is built below.
 install -Dm644 "$REPO/apps/iskra-run/data/org.iskra.Run.desktop" "$MNT/usr/share/applications/org.iskra.Run.desktop"
 install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT/usr/share/applications/org.iskra.Settings.desktop"
@@ -77,11 +77,11 @@ done
 # Build the panel, the agent API and dictation here (same libraries as they run with), then drop
 # the toolchain.
 pacman -S \$C --noconfirm --needed --asdeps rust pkgconf git
-for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-settings; do
+for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-settings; do
     CARGO_HOME=/var/tmp/cargo CARGO_NET_RETRY=10 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build -q --release --manifest-path /var/tmp/panel/\$crate/Cargo.toml \
         --target-dir /var/tmp/panel/target
 done
-install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-settings}
+install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-settings}
 # Hangover: Wine with FEX/box64 (Arch Linux ARM has no Wine), from linux/hangover/PKGBUILD.
 # makepkg will not run as root: a throwaway user builds it.
 pacman -S \$C --noconfirm --needed --asdeps llvm fakeroot
