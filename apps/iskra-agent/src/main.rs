@@ -100,7 +100,106 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("windows_app_run", "Start a Windows program from windows_apps.", json!({"id": s("App id"), "entry": int("Which shortcut, default 0")}), vec!["id"]),
         ("windows_app_logs", "The installer's and the last run's output of a Windows program.", json!({"id": s("App id")}), vec!["id"]),
         ("windows_app_uninstall", "Delete a Windows program, its Wine folder and launcher entries. Ask the user first.", json!({"id": s("App id")}), vec!["id"]),
+        // The installer (apps/iskra-install), on the live medium: each step of its window.
+        ("install_options", "Installer (live medium): the languages, keyboard layouts, time zones and disks to choose from; each disk says whether it can be erased (refused) or shared with the system on it (no_alongside), and why not.", json!({}), vec![]),
+        ("install_keyboard", "Installer: switch the keyboard to a layout now, so the user can try it.", json!({"layout": s("Layout id from install_options, e.g. pl")}), vec!["layout"]),
+        ("install_plan", "Installer: what installing with these choices would do: the partitions erased or kept, the new ones and their sizes. Writes nothing. Show it to the user before install_start.",
+            install_params(false), vec!["disk", "user"]),
+        ("install_start", "Installer: install Iskra Linux; erases what install_plan shows. Only after the user has seen that plan and said yes: then pass confirmed=true. Runs in the background: follow it with install_progress, then offer to restart (session reboot).",
+            install_params(true), vec!["disk", "user", "password", "confirmed"]),
+        ("install_progress", "Installer: the install started by install_start: its step and percent, or done, or the error.", json!({}), vec![]),
+        // Iskra Photos, Player and PDF answer these themselves (app_call: their own sockets).
+        ("photos_open", "Open a picture (or a folder of pictures) in Iskra Photos; starts it if needed. Returns its state.", json!({"path": s("Image file or folder (~/ is the home folder)")}), vec!["path"]),
+        ("photos_state", "Iskra Photos now: file, index and count in the folder, size, format, frames, zoom, unsaved edits, slideshow.", json!({}), vec![]),
+        ("photos_list", "The pictures in the open folder, in order, and which one is shown.", json!({}), vec![]),
+        ("photos_info", "The shown picture's file details and EXIF (camera, date taken, exposure, GPS...).", json!({}), vec![]),
+        ("photos_next", "Show the next picture in the folder.", json!({}), vec![]),
+        ("photos_prev", "Show the previous picture in the folder.", json!({}), vec![]),
+        ("photos_goto", "Show a picture of the folder by index (from photos_list) or file name.", json!({"index": int("Index"), "name": s("Or the file name")}), vec![]),
+        ("photos_zoom", "Fit the picture to the window, or show it at actual size (100%).", json!({"mode": {"type": "string", "enum": ["fit", "actual"]}}), vec!["mode"]),
+        ("photos_rotate", "Rotate the shown picture by 90 degrees (photos_save writes it to the file).", json!({"direction": {"type": "string", "enum": ["left", "right"]}}), vec!["direction"]),
+        ("photos_flip", "Flip the shown picture (photos_save writes it to the file).", json!({"axis": {"type": "string", "enum": ["horizontal", "vertical"]}}), vec!["axis"]),
+        ("photos_save", "Save the rotations and flips to the file (an SVG is saved as a PNG next to it). Ask the user first.", json!({}), vec![]),
+        ("photos_slideshow", "Start (on=true) or stop (on=false) a fullscreen slideshow of the folder.", json!({"on": {"type": "boolean"}}), vec![]),
+        ("photos_show_info", "Show (on=true) or hide (on=false) the details panel.", json!({"on": {"type": "boolean"}}), vec![]),
+        ("photos_crop", "Crop the middle of the shown picture to an aspect ratio, turned to match the picture (photos_save writes it).", json!({"ratio": {"type": "string", "enum": ["1:1", "4:3", "3:2", "16:9"]}}), vec!["ratio"]),
+        ("photos_undo_edits", "Drop the unsaved rotations, flips and crops of the shown picture.", json!({}), vec![]),
+        ("photos_find_similar", "Find the photos in the folder that look like the shown one; the filmstrip then shows them. Returns their names.", json!({}), vec![]),
+        ("photos_describe", "Describe this photo: the AI looks at the shown picture; the answer also shows in the details panel.", json!({}), vec![]),
+        ("photos_best10", "Best 10 for an album: the AI picks the best photos near the shown one; the filmstrip then shows them.", json!({}), vec![]),
+        ("photos_show_all", "Show all the folder's photos in the filmstrip again (after photos_find_similar).", json!({}), vec![]),
+        ("photos_delete", "Move the shown picture to the trash and show the next one. Ask the user first.", json!({}), vec![]),
+        ("photos_set_wallpaper", "Make the shown picture the desktop wallpaper.", json!({}), vec![]),
+        ("photos_open_with", "Without app: the apps that can open the shown picture. With app: open it in that app.", json!({"app": s("App name from the list")}), vec![]),
+        ("player_state", "Iskra Player now: playing, track (id, title, artist, album, path), position and duration (s), volume (0-100), shuffle, repeat, queue.", json!({}), vec![]),
+        ("player_library", "Tracks in the music library (~/Music): id, title, artist, album, track, year, seconds, path.", json!({"query": s("Search title, artist and album"), "limit": int("At most this many, default 100")}), vec![]),
+        ("player_albums", "Albums in the library: album, artist, year, tracks.", json!({"query": s("Search")}), vec![]),
+        ("player_play", "Play: a track by id (with the rest of its album), ids (a list), an album, an artist, a search query, or a file/folder path. Nothing given: resume. Starts Iskra Player if needed.",
+            json!({"id": int("Track id from player_library"), "ids": {"type": "array", "items": {"type": "integer"}}, "album": s("Album name"), "artist": s("Artist name"), "query": s("Search"), "path": s("Audio file or folder")}), vec![]),
+        ("player_pause", "Pause playback.", json!({}), vec![]),
+        ("player_toggle", "Play or pause.", json!({}), vec![]),
+        ("player_stop", "Stop playback.", json!({}), vec![]),
+        ("player_next", "Next track in the queue.", json!({}), vec![]),
+        ("player_prev", "Previous track in the queue.", json!({}), vec![]),
+        ("player_seek", "Jump to a position in the track.", json!({"seconds": {"type": "number", "description": "Position in seconds"}}), vec!["seconds"]),
+        ("player_volume", "Set the player's volume (0-100; the system volume is the volume tool).", json!({"percent": int("0-100")}), vec!["percent"]),
+        ("player_shuffle", "Shuffle on or off.", json!({"on": {"type": "boolean"}}), vec!["on"]),
+        ("player_repeat", "Repeat off, all (the queue) or one (the track).", json!({"mode": {"type": "string", "enum": ["off", "all", "one"]}}), vec!["mode"]),
+        ("player_queue", "The play queue and the position in it.", json!({}), vec![]),
+        ("player_enqueue", "Add a track (by id or path) to the queue: at the end, or next=true to play it next.", json!({"id": int("Track id"), "path": s("Or an audio file"), "next": {"type": "boolean"}}), vec![]),
+        ("player_dequeue", "Remove a track from the queue by its index there.", json!({"index": int("Index in player_queue")}), vec!["index"]),
+        ("player_play_mood", "Play something calm (or another mood): the AI picks songs of that mood from the library and the Player plays them.", json!({"mood": s("Mood, default calm")}), vec![]),
+        ("player_rescan", "Read ~/Music again (after files were added).", json!({}), vec![]),
+        ("player_show", "Show a page of Iskra Player: albums, artists, songs or queue, or one album or artist; search filters it.",
+            json!({"view": {"type": "string", "enum": ["albums", "artists", "songs", "queue"]}, "album": s("Album name"), "artist": s("Artist name"), "search": s("Search text")}), vec![]),
+        ("pdf_open", "Open a PDF in Iskra PDF; starts it if needed. Returns its state.", json!({"path": s("PDF file (~/ is the home folder)")}), vec!["path"]),
+        ("pdf_state", "Iskra PDF now: file, title, pages, current page, visible pages, zoom, dark mode, sidebar, search.", json!({}), vec![]),
+        ("pdf_goto_page", "Show a page (1 is the first).", json!({"page": int("Page number")}), vec!["page"]),
+        ("pdf_next", "Show the next page.", json!({}), vec![]),
+        ("pdf_prev", "Show the previous page.", json!({}), vec![]),
+        ("pdf_zoom", "Zoom: fit-width, fit-page, in, out, or a percent.", json!({"mode": {"type": "string", "enum": ["fit-width", "fit-page", "in", "out"]}, "percent": {"type": "number", "description": "Zoom in percent (100 = actual size)"}}), vec![]),
+        ("pdf_search", "Find text in the whole PDF: highlights the matches and shows the first; returns the count and each match's page and surrounding text.", json!({"query": s("Text to find (case ignored); empty clears")}), vec!["query"]),
+        ("pdf_search_next", "Show the next (or with back=true the previous) search match.", json!({"back": {"type": "boolean"}}), vec![]),
+        ("pdf_text", "The text of a page (default: the current one), to read or quote the document.", json!({"page": int("Page number")}), vec![]),
+        ("pdf_copy", "Copy a page's text (default: the current one) to the clipboard.", json!({"page": int("Page number")}), vec![]),
+        ("pdf_outline", "The document's outline (bookmarks): title, page, depth.", json!({}), vec![]),
+        ("pdf_dark", "Dark pages (inverted colors) on or off.", json!({"on": {"type": "boolean"}}), vec!["on"]),
+        ("pdf_sidebar", "Show or hide (on) the page thumbnails (left) or the outline and marks (right); none hides both.", json!({"mode": {"type": "string", "enum": ["thumbnails", "outline", "none"]}, "on": {"type": "boolean"}}), vec!["mode"]),
+        ("pdf_tool", "What clicks on a page do for the user: highlight (drag over text), note (click to add one), sign (draw a signature), or none.", json!({"tool": {"type": "string", "enum": ["highlight", "note", "sign", "none"]}}), vec!["tool"]),
+        ("pdf_highlight", "Highlight the first place a text occurs on a page (default: the current page). Not saved until pdf_save.", json!({"text": s("Text on the page"), "page": int("Page number")}), vec!["text"]),
+        ("pdf_note", "Add a sticky note to a page (default: the current one) at x, y points from its top-left corner (default 36, 36). Not saved until pdf_save.", json!({"text": s("The note"), "page": int("Page number"), "x": {"type": "number"}, "y": {"type": "number"}}), vec!["text"]),
+        ("pdf_marks", "The highlights, notes and signatures in the document: kind, page, note text, saved or not.", json!({}), vec![]),
+        ("pdf_undo_mark", "Remove the last unsaved highlight, note or signature stroke.", json!({}), vec![]),
+        ("pdf_save", "Write the unsaved highlights, notes and signatures into the PDF file. Ask the user first.", json!({}), vec![]),
+        ("pdf_summarize", "Summarize the open PDF with AI; the summary also shows in the outline panel.", json!({}), vec![]),
+        ("pdf_edit_in_writer", "Open the document's text in Iskra Writer (a new .txt next to the PDF, or in ~/Documents).", json!({}), vec![]),
+        ("pdf_show_text", "Show (on=true) or hide the panel with the current page's selectable text.", json!({"on": {"type": "boolean"}}), vec!["on"]),
+        ("pdf_print_to_file", "Print the document to a PDF file (a copy at that path).", json!({"path": s("Target .pdf file")}), vec!["path"]),
     ]
+}
+
+
+/// The installer's choices (iskra_install::Config), and the secrets with install_start.
+fn install_params(secrets: bool) -> Value {
+    let s = |d: &str| json!({"type": "string", "description": d});
+    let b = |d: &str| json!({"type": "boolean", "description": d});
+    let mut p = json!({
+        "disk": s("Disk path from install_options, e.g. /dev/nvme0n1"),
+        "alongside": b("Keep the disk's partitions and use its free space (default: erase the whole disk)"),
+        "encrypt": b("LUKS2 full-disk encryption"),
+        "user": s("User name: lowercase letters, digits, - and _"),
+        "full_name": s("The user's full name"),
+        "hostname": s("Computer name (default iskra)"),
+        "language": s("pl_PL.UTF-8 or en_US.UTF-8"),
+        "keymap": s("Keyboard layout id"),
+        "timezone": s("e.g. Europe/Warsaw"),
+    });
+    if secrets {
+        p["password"] = s("The user's password, as the user typed it");
+        p["passphrase"] = s("The disk passphrase (with encrypt), at least 8 characters");
+        p["confirmed"] = b("true: the user saw install_plan and agreed to it");
+    }
+    p
 }
 
 struct Daemon {
@@ -396,12 +495,25 @@ impl Daemon {
             }
             // Iskra History answers these itself (same JSON-lines protocol, its own socket).
             n if n.starts_with("history_") => history_call(n, p),
+            n if n.starts_with("photos_") => app_call("photos", n, p),
+            n if n.starts_with("player_") => app_call("player", n, p),
+            n if n.starts_with("pdf_") => app_call("pdf", n, p),
             "windows_apps" => iskra_run(&["list"]),
             "windows_app_install" => iskra_run(&["install", need("file")?]),
             "windows_app_run" => iskra_run(&["run", need("id")?, &int("entry").unwrap_or(0).to_string()]),
             "windows_app_logs" => iskra_run(&["logs", need("id")?]),
             "windows_app_uninstall" => iskra_run(&["uninstall", need("id")?]),
             "ai_ask" => ai::ask(p),
+            "install_options" => install_cli(&["list", "--json"], None),
+            "install_keyboard" => install_cli(&["keyboard", need("layout")?], None),
+            "install_plan" => install_cli(&["--config-stdin", "--json"], Some(p)),
+            "install_start" => {
+                if p.get("confirmed") != Some(&Value::Bool(true)) {
+                    return Err("show the user install_plan first; with their yes, pass confirmed=true".into());
+                }
+                install_start(p)
+            }
+            "install_progress" => install_progress(),
             _ => Err(format!("unknown tool {name}")),
         }
     }
@@ -417,12 +529,86 @@ fn iskra_run(args: &[&str]) -> Result<Value, String> {
     }
 }
 
+/// iskra-install's CLI: one JSON answer (none for `keyboard`), or {"error": ...}.
+fn install_cli(args: &[&str], config: Option<&Map<String, Value>>) -> Result<Value, String> {
+    let mut c = Command::new("iskra-install").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("iskra-install: {e}"))?;
+    let input = config.map(|p| Value::Object(p.clone()).to_string()).unwrap_or_default();
+    c.stdin.take().unwrap().write_all(input.as_bytes()).map_err(|e| e.to_string())?;
+    let out = c.wait_with_output().map_err(|e| e.to_string())?;
+    if out.stdout.is_empty() && out.status.success() {
+        return Ok(json!({"ok": true}));
+    }
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| format!("iskra-install: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
+    match v.get("error") {
+        Some(e) => Err(e.as_str().unwrap_or("error").into()),
+        None => Ok(v),
+    }
+}
+
+/// Install in the background as root (pkexec; the live medium's polkit rule lets its user),
+/// progress as JSON lines in $XDG_RUNTIME_DIR/iskra-install.log.
+fn install_start(p: &Map<String, Value>) -> Result<Value, String> {
+    let log = runtime().join("iskra-install.log");
+    let out = std::fs::File::create(&log).map_err(|e| e.to_string())?;
+    let mut c = Command::new("pkexec").args(["iskra-install", "--config-stdin", "--yes", "--json"])
+        .stdin(Stdio::piped()).stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out)
+        .spawn().map_err(|e| format!("pkexec iskra-install: {e}"))?;
+    let mut cfg = p.clone();
+    cfg.remove("confirmed");
+    c.stdin.take().unwrap().write_all(Value::Object(cfg).to_string().as_bytes()).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || c.wait());
+    Ok(json!({"started": true, "log": log}))
+}
+
+fn install_progress() -> Result<Value, String> {
+    let text = std::fs::read_to_string(runtime().join("iskra-install.log")).map_err(|_| "no install was started".to_string())?;
+    let last = text.lines().rev().find(|l| l.starts_with('{')).unwrap_or("{}");
+    let v: Value = serde_json::from_str(last).unwrap_or_default();
+    if v["done"] == true {
+        Ok(json!({"done": true}))
+    } else if let Some(e) = v.get("error") {
+        Err(format!("the install stopped: {}", e.as_str().unwrap_or("")))
+    } else if let Some(p) = v.get("progress") {
+        Ok(json!({"running": true, "step": p["step"], "percent": p["percent"]}))
+    } else {
+        Ok(json!({"running": true, "step": "starting", "percent": 0, "output": text.trim()}))
+    }
+}
+
 fn history_call(tool: &str, p: &Map<String, Value>) -> Result<Value, String> {
     let mut conn = UnixStream::connect(runtime().join("iskra-history.sock")).map_err(|e| format!("iskra-history daemon: {e}"))?;
     conn.write_all(format!("{}\n", json!({"tool": tool, "params": p})).as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(conn).read_line(&mut line).map_err(|e| e.to_string())?;
     let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    match reply.get("error") {
+        Some(e) => Err(e.as_str().unwrap_or("error").to_string()),
+        None => Ok(reply["ok"].clone()),
+    }
+}
+
+/// Iskra Photos, Player and PDF serve their own tools (same JSON-lines protocol) on
+/// $XDG_RUNTIME_DIR/iskra-<app>.sock; the app is started first if it is not running.
+fn app_call(app: &str, tool: &str, p: &Map<String, Value>) -> Result<Value, String> {
+    let sock = runtime().join(format!("iskra-{app}.sock"));
+    let conn = match UnixStream::connect(&sock) {
+        Ok(c) => c,
+        Err(_) => {
+            Command::new(format!("iskra-{app}")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0)
+                .spawn().map_err(|e| format!("iskra-{app}: {e}"))?;
+            (0..100).find_map(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                UnixStream::connect(&sock).ok()
+            }).ok_or(format!("iskra-{app} did not start"))?
+        }
+    };
+    let mut w = &conn;
+    w.write_all(format!("{}\n", json!({"tool": tool, "params": p})).as_bytes()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(&conn).read_line(&mut line).map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_str(&line).map_err(|e| format!("iskra-{app}: {e}"))?;
     match reply.get("error") {
         Some(e) => Err(e.as_str().unwrap_or("error").to_string()),
         None => Ok(reply["ok"].clone()),

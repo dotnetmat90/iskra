@@ -45,10 +45,15 @@ mkdir -p "$MNT/etc/skel/.config/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosm
 # the agent API and dictation as they are.
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
-for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
 # Windows apps (docs/ISKRA-RUN.md): Iskra Run opens .exe/.msi files; Hangover (Wine) is built below.
 install -Dm644 "$REPO/apps/iskra-run/data/org.iskra.Run.desktop" "$MNT/usr/share/applications/org.iskra.Run.desktop"
 install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT/usr/share/applications/org.iskra.Settings.desktop"
+# Drivers (iskra-hw): Settings opens it; on ARM there is nothing to choose, so no service or firmware.
+install -Dm644 "$REPO/apps/iskra-hw/data/org.iskra.Drivers.desktop" "$MNT/usr/share/applications/org.iskra.Drivers.desktop"
+# Photos, Player, PDF (pure Rust; Player and PDF include iskra-photos/src/{ipc,style,ai}.rs by relative path).
+for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player iskra-pdf/data/org.iskra.PDF; do
+    install -Dm644 "$REPO/apps/$d.desktop" "$MNT/usr/share/applications/${d##*/}.desktop"; done
 install -Dm644 "$HERE/hangover/PKGBUILD" "$B/hangover/PKGBUILD"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs
 cp -r "$REPO/system/polling" "$B/polling"
@@ -67,7 +72,7 @@ for try in 1 2 3; do pacman -Syu \$C --noconfirm --needed \
     cosmic-comp cosmic-bg greetd cosmic-greeter cosmic-osd \
     pipewire pipewire-pulse wireplumber \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings cosmic-workspaces cosmic-notifications cosmic-launcher cosmic-screenshot \
-    inter-font ttf-jetbrains-mono ttf-carlito ttf-caladea ttf-liberation noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
+    inter-font ttf-jetbrains-mono ttf-carlito ttf-caladea hunspell-pl hunspell-en_us ttf-liberation noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
     mesa vulkan-swrast spice-vdagent qemu-guest-agent networkmanager \
     sudo polkit xdg-user-dirs btrfs-progs \
     zram-generator uutils-coreutils sudo-rs ntpd-rs fish starship ripgrep fd bat eza zoxide bottom ouch helix && break
@@ -77,11 +82,11 @@ done
 # Build the panel, the agent API and dictation here (same libraries as they run with), then drop
 # the toolchain.
 pacman -S \$C --noconfirm --needed --asdeps rust pkgconf git
-for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-settings; do
+for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-settings iskra-photos iskra-player iskra-pdf iskra-hw; do
     CARGO_HOME=/var/tmp/cargo CARGO_NET_RETRY=10 CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build -q --release --manifest-path /var/tmp/panel/\$crate/Cargo.toml \
         --target-dir /var/tmp/panel/target
 done
-install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-settings}
+install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-settings,iskra-photos,iskra-player,iskra-pdf,iskra-hw}
 # Hangover: Wine with FEX/box64 (Arch Linux ARM has no Wine), from linux/hangover/PKGBUILD.
 # makepkg will not run as root: a throwaway user builds it.
 pacman -S \$C --noconfirm --needed --asdeps llvm fakeroot
