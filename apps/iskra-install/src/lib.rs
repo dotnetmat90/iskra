@@ -548,11 +548,14 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     // The passphrase prompt goes to /dev/console: on arm64 (ACPI SPCR) that is the serial port
     // unless told otherwise, which leaves the screen black. There is no plymouth.
     let console = if cfg.encrypt { "console=tty1 " } else { "" };
+    // Wait at the passphrase prompt as long as it takes: the initramfs otherwise gives up on the
+    // root device after 90 s and drops to an emergency shell nobody can use (root is locked).
+    let wait = if cfg.encrypt { ",x-systemd.device-timeout=0" } else { "" };
     write(
         &root,
         "boot/loader/entries/iskra.conf",
         &format!(
-            "title Iskra Linux\n{}\nsort-key iskra\noptions {console}root=UUID={fs_uuid} rootflags=subvol=@ rw quiet loglevel=3 vt.global_cursor_default=0{video}\n",
+            "title Iskra Linux\n{}\nsort-key iskra\noptions {console}root=UUID={fs_uuid} rootflags=subvol=@{wait} rw quiet loglevel=3 vt.global_cursor_default=0{video}\n",
             kernel_lines.join("\n")
         ),
     )?;

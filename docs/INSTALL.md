@@ -53,7 +53,8 @@ when encrypting) → install (summary, the confirmation box, progress) → resta
 3. **Encryption** (optional, the checkbox on the disk step): LUKS2 (`cryptsetup luksFormat --type luks2`, argon2id) around the
    root; `/etc/crypttab.initramfs` and the `sd-encrypt` hook, so the initramfs asks for the
    passphrase. `console=tty1` is added: on arm64 the console is otherwise the serial port and
-   the prompt would not be on the screen. The console keymap (`/etc/vconsole.conf`) is the
+   the prompt would not be on the screen. `x-systemd.device-timeout=0` in `rootflags` lets the prompt
+   wait as long as it takes (otherwise the initramfs gives up after 90 s). The console keymap (`/etc/vconsole.conf`) is the
    chosen layout's, so the passphrase is typed as it was set.
 4. **Copy.** `btrfs send --compressed-data` of the live medium's read-only `@` into the new
    filesystem, made writable; then empty `@home`, `@var_log`, `@pkg`, `@snapshots` (the layout of
@@ -108,7 +109,13 @@ sparse 16 GB disk:
   keyboard at the prompt on screen, login as the new user, desktop up; fstab, crypttab, locale,
   keymap, time zone, subvolumes, snapshot 1 checked; rollback to snapshot 1 (a file made after
   the install was gone, the counter cleared, the previous system kept as snapshot 2);
-- the window, in Polish, installing alongside a GPT disk with an ESP and a "Windows" partition.
+- the window (Iskra design), in Polish, installing with LUKS2 next to a GPT disk with a
+  Windows ESP, MSR and a "WINDOWS" partition: those stayed untouched; the boot menu lists Iskra
+  Linux, snapshot 1 and Windows Boot Manager (5 s); passphrase, login, desktop, snapshot 1,
+  locale and time zone checked.
+
+The install runs in a private mount namespace (`unshare`), so services started meanwhile
+(polkitd, userdbd) cannot hold the new disk's mounts and LUKS mapping open after it.
 
 Under TCG the encrypted install took 38 minutes (AES and zstd are emulated); on UTM with Apple's
 hypervisor it is a few minutes.

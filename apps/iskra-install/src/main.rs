@@ -40,6 +40,15 @@ fn main() {
 fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
     let flag = |f: &str| a.contains(&f);
     let opt = |f: &str| a.iter().position(|x| *x == f).and_then(|i| a.get(i + 1)).map(|s| s.to_string());
+    // Install in a mount namespace of our own (before stdin is read, so the secrets pass on):
+    // services that start meanwhile (polkitd, userdbd) would otherwise copy the target's mounts
+    // and keep the new disk and its LUKS mapping busy after cleanup.
+    if flag("--yes") && std::env::var_os("ISKRA_INSTALL_NS").is_none() {
+        use std::os::unix::process::CommandExt;
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let e = std::process::Command::new("unshare").args(["--mount", "--propagation", "private", "--"]).arg(me).args(a).env("ISKRA_INSTALL_NS", "1").exec();
+        return Err(format!("unshare: {e}"));
+    }
     match a.first().copied() {
         Some("-h" | "--help" | "help") => {
             println!("{HELP}");
