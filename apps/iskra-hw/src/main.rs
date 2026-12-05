@@ -125,6 +125,9 @@ fn boot(gpus: &[Gpu]) -> hw::R<()> {
     if apply(gpus, state.nvidia)? {
         eprintln!("iskra-hw: the graphics driver changed, rebooting into it");
         Command::new("systemctl").args(["--no-block", "reboot"]).status().map_err(|e| e.to_string())?;
+    } else {
+        // New hardware, same drivers: an initramfs for this PC (the image's is generic and big).
+        Command::new("mkinitcpio").arg("-P").status().map_err(|e| format!("mkinitcpio: {e}"))?;
     }
     Ok(())
 }

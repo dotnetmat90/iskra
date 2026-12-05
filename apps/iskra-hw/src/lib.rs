@@ -30,6 +30,10 @@ pub const PKG_CACHE: &str = "/var/lib/iskra-hw/pkg";
 pub const STATE: &str = "/var/lib/iskra-hw/state.json";
 pub const INITCPIO_CONF: &str = "/etc/mkinitcpio.conf.d/iskra-hw.conf";
 pub const ENTRIES: &str = "/boot/loader/entries";
+/// Kept until mkinitcpio has finished: an apply cut short (power, a crash) redoes it next time.
+// ponytail: a failed apply also leaves it, so the next one rebuilds the initramfs (and reboots at
+// boot) once even if nothing changed; track the changes made if that ever bothers anyone.
+pub const PENDING: &str = "/var/lib/iskra-hw/initramfs-pending";
 /// cosmic-comp needs GBM and explicit sync (linux-drm-syncobj) from NVIDIA's driver: 560 or newer.
 pub const NVIDIA_MIN: u32 = 560;
 
@@ -178,8 +182,12 @@ pub fn fingerprint(gpus: &[Gpu]) -> String {
     ids.join(",")
 }
 
-/// The display controllers (PCI class 0x03) in /sys.
+/// The display controllers (PCI class 0x03) in /sys, or the ones ISKRA_HW_PCI pretends (testing,
+/// as --pci).
 pub fn detect() -> Vec<Gpu> {
+    if let Ok(ids) = std::env::var("ISKRA_HW_PCI") {
+        return fake(&ids).unwrap_or_default();
+    }
     let Ok(dir) = fs::read_dir("/sys/bus/pci/devices") else { return Vec::new() };
     let mut gpus: Vec<Gpu> = dir
         .flatten()
@@ -266,7 +274,9 @@ fn run(cmd: &str, args: &[&str], log: &mut dyn FnMut(&str)) -> R<()> {
 
 /// Make the system match `plan`. Returns whether a reboot is needed (the kernel driver changed).
 pub fn apply(plan: &Plan, log: &mut dyn FnMut(&str)) -> R<bool> {
-    let mut reboot = false;
+    let mut reboot = Path::new(PENDING).exists();
+    let _ = fs::create_dir_all("/var/lib/iskra-hw");
+    let _ = fs::write(PENDING, "");
     let add = missing(&plan.packages)?;
     if !add.is_empty() {
         // The image's cache first (offline), then the mirrors. No -y: a newer nvidia-open than
@@ -322,6 +332,7 @@ pub fn apply(plan: &Plan, log: &mut dyn FnMut(&str)) -> R<bool> {
     if reboot {
         run("mkinitcpio", &["-P"], log)?;
     }
+    let _ = fs::remove_file(PENDING);
     Ok(reboot)
 }
 

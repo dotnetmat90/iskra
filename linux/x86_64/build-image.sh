@@ -35,15 +35,21 @@ sed -i 's|^#Server = https://geo.mirror.pkgbuild.com|Server = https://geo.mirror
 
 tar -C "$LINUX/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite-dir -xpf -
 install -Dm644 "$REPO/recipes/iskra-desktop/wallpaper.png" "$MNT/usr/share/backgrounds/iskra/dusk.png"
-mkdir -p "$MNT/usr/share/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosmic/." "$MNT/usr/share/cosmic/"
+# As linux/build-image.sh: /usr/share/cosmic is the packages' (pacman refuses to overwrite it).
+mkdir -p "$MNT/etc/skel/.config/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosmic/." "$MNT/etc/skel/.config/cosmic/"
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
-for app in iskra-agent iskra-voice iskra-run; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs from there
+for app in iskra-agent iskra-voice iskra-run iskra-hw iskra-settings; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
 cp -r "$REPO/system/polling" "$B/polling"
 git clone -q https://github.com/jackpot51/softbuffer.git "$B/iskra-desktop/source"
 git -C "$B/iskra-desktop/source" checkout -q 204aaffafc63cdc71232dcff3b30bd4891391595
 patch -d "$B/iskra-desktop/source" -p1 -s < "$REPO/system/softbuffer/argb.patch"
 install -Dm644 "$REPO/apps/iskra-run/data/org.iskra.Run.desktop" "$MNT/usr/share/applications/org.iskra.Run.desktop"
+# x86_64: graphics drivers for PCs (docs/GPU.md): iskra-hw picks them from the PCI IDs.
+install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT/usr/share/applications/org.iskra.Settings.desktop"
+install -Dm644 "$REPO/apps/iskra-hw/data/org.iskra.Drivers.desktop" "$MNT/usr/share/applications/org.iskra.Drivers.desktop"
+install -Dm644 "$REPO/apps/iskra-hw/data/iskra-hw.service" "$MNT/etc/systemd/system/iskra-hw.service"
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT"); ESP_UUID=$(blkid -s UUID -o value "$ESP")
 
 arch-chroot "$MNT" /bin/bash -e <<EOF
@@ -59,19 +65,24 @@ sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /et
     pipewire pipewire-pulse wireplumber \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings \
     inter-font ttf-jetbrains-mono noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
-    mesa vulkan-swrast spice-vdagent qemu-guest-agent networkmanager \
+    mesa vulkan-swrast spice-vdagent \
+    linux-firmware vulkan-radeon vulkan-intel vulkan-nouveau intel-media-driver qemu-guest-agent networkmanager \
     sudo polkit xdg-user-dirs \
     wine wine-mono wine-gecko xorg-xwayland
 
 \$P -S --noconfirm --needed --asdeps rust pkgconf
-for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-run; do
+for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-run iskra-hw iskra-settings; do
     CARGO_HOME=/var/tmp/cargo cargo build -q --release --manifest-path /var/tmp/panel/\$crate/Cargo.toml \
         --target-dir /var/tmp/panel/target
 done
-install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-run}
+install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-run,iskra-hw,iskra-settings}
 rm -rf /var/tmp/panel /var/tmp/cargo
 \$P -Rns --noconfirm rust pkgconf >/dev/null
 \$P -Scc --noconfirm >/dev/null
+# x86_64: NVIDIA's driver is not installed (it would shut nouveau out on every other PC), only
+# downloaded, matching this kernel: iskra-hw installs it offline where the GPU wants it.
+mkdir -p /var/lib/iskra-hw/pkg
+\$P -Sw --noconfirm --cachedir /var/lib/iskra-hw/pkg nvidia-open nvidia-utils >/dev/null
 # Double-click on .exe/.msi opens Iskra Run (not Wine's own "wine" handler).
 update-desktop-database -q /usr/share/applications
 mkdir -p /etc/xdg
@@ -101,7 +112,11 @@ F
 mkdir -p /usr/share/icons/Iskra/64
 cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
-systemctl enable greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
+systemctl enable iskra-hw greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
+# x86_64: an initramfs for any PC (every storage driver), not only for the build machine
+# (autodetect); no kms either (the GPU modules and their 200 MB of firmware load from the root).
+# -p linux would ignore -S. iskra-hw.service makes one that fits the PC at its first boot.
+mkinitcpio -k \$(ls /usr/lib/modules) -S autodetect,kms -g /boot/initramfs-linux.img >/dev/null
 bootctl install --esp-path=/boot --no-variables >/dev/null
 cat > /boot/loader/loader.conf <<L
 default iskra.conf

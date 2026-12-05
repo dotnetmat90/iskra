@@ -64,8 +64,11 @@ impl cosmic::Application for Ui {
                 let arg = if c == Nvidia::Proprietary { "proprietary" } else { "open" };
                 let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
                 std::thread::spawn(move || {
+                    // pkexec clears the environment: a pretended GPU (ISKRA_HW_PCI) goes as --pci.
+                    let pci = std::env::var("ISKRA_HW_PCI").map(|p| vec!["--pci".to_string(), p]).unwrap_or_default();
                     let r = Command::new("pkexec")
                         .args(["iskra-hw", "apply", "--nvidia", arg])
+                        .args(&pci)
                         .output()
                         .map_err(|e| format!("pkexec: {e}"))
                         .and_then(|o| {

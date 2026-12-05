@@ -4,8 +4,9 @@
 # cosmic-comp runs without a command: given one, it runs in kiosk mode, with no key bindings.
 export XDG_CURRENT_DESKTOP=COSMIC XDG_SESSION_TYPE=wayland
 # Where Vulkan is only lavapipe (software, as in UTM's VM), COSMIC apps draw through OpenGL, on
-# the GPU (virgl) instead of the CPU.
-ls /usr/share/vulkan/icd.d/ 2>/dev/null | grep -qv '^lvp_' || export WGPU_BACKEND=gl
+# the GPU (virgl) instead of the CPU. A GPU driver with Vulkan (RADV, ANV, NVK, NVIDIA) is a
+# loaded module: the x86_64 image has every Vulkan driver installed, so the files do not tell.
+grep -qE '^(amdgpu|i915|xe|nouveau|nvidia_drm) ' /proc/modules || export WGPU_BACKEND=gl
 # On that GL path (virgl) a wgpu app costs 100-150 MB more than drawing on the CPU (tiny-skia), so
 # COSMIC apps draw on the CPU there (docs/MEMORY.md). ICED_BACKEND=wgpu brings one app back to the GPU.
 [ "$WGPU_BACKEND" = gl ] && export ICED_BACKEND=tiny-skia
