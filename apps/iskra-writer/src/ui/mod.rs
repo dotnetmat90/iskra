@@ -1,13 +1,17 @@
 //! Iskra Writer's window: menus, toolbar, the page view, side panels and dialogs.
 
+mod chrome;
 mod files;
+#[path = "../../../iskra-photos/src/ipc.rs"]
+mod ipc;
 pub mod page;
+pub mod style;
 
 use crate::doc::*;
 use crate::doc::edit::{self, first_pos, last_pos};
 use crate::io;
 use crate::layout::{DocLayout, Engine};
-use cosmic::app::{Core, Task, context_drawer};
+use cosmic::app::{Core, Task};
 use cosmic::iced::keyboard::{Key, Modifiers, key::Named};
 use cosmic::iced::widget::scrollable::{AbsoluteOffset, Viewport};
 use cosmic::iced::{Alignment, Border, Color, Length, Size, Subscription};
@@ -36,7 +40,7 @@ const HIGHLIGHTS: [u32; 8] = [0xFFFF00, 0x00FF00, 0x00FFFF, 0xFF00FF, 0x0000FF, 
 const PAPERS: [(&str, f32, f32); 5] = [("A4", 595.3, 841.9), ("A5", 419.5, 595.3), ("A3", 841.9, 1190.6), ("Letter", 612.0, 792.0), ("Legal", 612.0, 1008.0)];
 
 pub fn run(path: Option<PathBuf>) -> cosmic::iced::Result {
-    let settings = cosmic::app::Settings::default().size(Size::new(1180.0, 880.0)).exit_on_close(false);
+    let settings = cosmic::app::Settings::default().size(Size::new(1180.0, 880.0)).exit_on_close(false).theme(style::theme());
     cosmic::app::run::<App>(settings, path)
 }
 
@@ -111,6 +115,12 @@ pub enum Action {
     AcceptAll,
     RejectAll,
     Review,
+    /// A ribbon tab (chrome::TABS).
+    Tab(u8),
+    AskIskra,
+    Share,
+    /// An AI chip (chrome::AI_CHIPS).
+    Ai(u8),
 }
 
 impl menu::Action for Action {
@@ -122,6 +132,7 @@ impl menu::Action for Action {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
+    Iskra,
     Find,
     Review,
     Page,
@@ -132,6 +143,7 @@ pub enum Panel {
 pub enum Pop {
     Color,
     Highlight,
+    Share,
 }
 
 /// What to do once unsaved changes are dealt with.
@@ -206,6 +218,12 @@ pub enum Message {
     CrossRef(usize, bool),
     SpellAdd,
     SpellToggle(bool),
+    /// A call on the agent socket.
+    Agent(ipc::Req),
+    AiText(String),
+    AiSend,
+    AiReply(Result<String, String>),
+    AiReplace,
 }
 
 pub const CLIP_MIME: &str = "application/x-iskra-writer";
@@ -282,6 +300,15 @@ pub struct App {
     spell_on: bool,
     /// Misspelled ranges per paragraph path, with the paragraph's revision they were found in.
     spell_cache: Mutex<HashMap<Vec<usize>, (u64, u64, Vec<(usize, usize)>)>>,
+    /// The ribbon tab (chrome::TABS).
+    tab: u8,
+    ai_text: String,
+    ai_reply: Option<Result<String, String>>,
+    ai_busy: bool,
+    /// What a chip's answer would replace: (document generation, the text it was asked about).
+    ai_sel: Option<(u64, Sel)>,
+    /// A writer_ask call from the agent socket, answered with Iskra's reply.
+    ai_waiting: Option<ipc::Req>,
 }
 
 fn key_binds() -> HashMap<KeyBind, Action> {
@@ -333,6 +360,7 @@ fn key_binds() -> HashMap<KeyBind, Action> {
     b(&[Ctrl, Alt], "f", Footnote);
     b(&[Ctrl, Alt], "d", Endnote);
     b(&[Ctrl, Shift], "E", Track);
+    b(&[Ctrl, Shift], "I", AskIskra);
     m
 }
 
@@ -348,19 +376,6 @@ fn swatch<'a>(c: Option<u32>, msg: Message) -> Element<'a, Message> {
         ..Default::default()
     }));
     button::custom(inner).padding(3).class(cosmic::theme::Button::Icon).on_press(msg).into()
-}
-
-fn tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str) -> Element<'a, Message> {
-    tooltip(content, text::body(label), tooltip::Position::Bottom).into()
-}
-
-fn icon_btn<'a>(name: &'static str, label: &'a str, on: bool, msg: Message) -> Element<'a, Message> {
-    tip(button::icon(widget::icon::from_name(name)).selected(on).on_press(msg), label)
-}
-
-fn letter_btn<'a>(l: &'static str, label: &'a str, on: bool, msg: Message, font: cosmic::iced::Font) -> Element<'a, Message> {
-    let t = text(l).font(font).size(15).width(Length::Fixed(18.0)).align_x(Alignment::Center);
-    tip(button::custom(t).padding([4, 6]).class(if on { cosmic::theme::Button::Suggested } else { cosmic::theme::Button::Icon }).on_press(msg), label)
 }
 
 impl App {
@@ -885,6 +900,10 @@ impl App {
             Accept | Reject => ed.review(a == Accept, false),
             AcceptAll | RejectAll => ed.review(a == AcceptAll, true),
             Review => return self.show_panel(Panel::Review),
+            Tab(i) => self.tab = i,
+            AskIskra => return self.ask(String::new()),
+            Share => self.pop = Some(Pop::Share),
+            Ai(i) => return self.ask(chrome::AI_CHIPS[i as usize].into()),
         }
         self.caret_on = true;
         self.after_edit()
@@ -979,72 +998,8 @@ impl App {
         } else {
             Vec::new()
         };
-        let accent: Color = self.core.system_theme().cosmic().accent_color().into();
+        let accent = style::EMBER;
         Overlay { selection, hits, squiggles: self.squiggles(), caret: l.caret(&self.ed.sel.focus), caret_on: self.caret_on && self.dialog.is_none(), accent }
-    }
-
-    fn toolbar(&self) -> Element<'_, Message> {
-        let cp = self.ed.caret_props();
-        let pp = {
-            let p = self.ed.para(&self.ed.sel.focus);
-            self.ed.doc.resolve_para(p).0
-        };
-        let style_id = self.ed.para(&self.ed.sel.focus).props.style.clone().or_else(|| self.ed.doc.set.normal.clone()).unwrap_or_else(|| "Normal".into());
-        let style_names: Vec<String> = self.styles.iter().map(|s| s.1.clone()).collect();
-        let style_sel = self.styles.iter().position(|s| s.0 == style_id);
-        let font = cp.font.as_deref().unwrap_or("Inter").to_string();
-        let font_sel = self.fonts.iter().position(|f| f.eq_ignore_ascii_case(&font));
-        let size = cp.size.unwrap_or(11.0);
-        let size_sel = SIZES.iter().position(|s| s.parse::<f32>().ok() == Some(size));
-        let bold = cosmic::iced::Font { weight: cosmic::iced::font::Weight::Bold, ..cosmic::iced::Font::DEFAULT };
-        let italic = cosmic::iced::Font { style: cosmic::iced::font::Style::Italic, ..cosmic::iced::Font::DEFAULT };
-        let al = pp.align.unwrap_or_default();
-        let listed = pp.num.filter(|n| n.0 != 0).map(|(id, lvl)| self.ed.doc.num_level(id, lvl).is_none_or(|l| l.format == NumFormat::Bullet));
-        // "A" in the text's colour; automatic (black) shows in the theme's own text colour.
-        let a = text("A").size(15).width(Length::Fixed(18.0)).align_x(Alignment::Center);
-        let a = match cp.color.filter(|c| *c != 0) {
-            Some(c) => a.class(cosmic::theme::Text::Color(rgb(c))),
-            None => a,
-        };
-        let color_pop = widget::popover(tip(button::custom(a).padding([4, 6]).class(cosmic::theme::Button::Icon).on_press(Message::Pop(Some(Pop::Color))), "Text colour"));
-        let color_pop = if self.pop == Some(Pop::Color) { color_pop.popup(self.palette(false)).on_close(Message::Pop(None)) } else { color_pop };
-        let hl = widget::popover(tip(button::icon(widget::icon::from_name("text-highlight-symbolic")).on_press(Message::Pop(Some(Pop::Highlight))), "Highlight"));
-        let hl = if self.pop == Some(Pop::Highlight) { hl.popup(self.palette(true)).on_close(Message::Pop(None)) } else { hl };
-        let bar = widget::Row::new()
-            .spacing(4)
-            .padding([4, 8])
-            .align_y(Alignment::Center)
-            .push(icon_btn("edit-undo-symbolic", "Undo (Ctrl+Z)", false, Message::Act(Action::Undo)))
-            .push(icon_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", false, Message::Act(Action::Redo)))
-            .push(divider::vertical::default().height(Length::Fixed(24.0)))
-            .push(widget::dropdown(style_names, style_sel, Message::Style).width(Length::Fixed(130.0)))
-            .push(widget::dropdown(self.fonts.clone(), font_sel, Message::Font).width(Length::Fixed(150.0)))
-            .push(widget::dropdown(&SIZES[..], size_sel, Message::Size).width(Length::Fixed(64.0)))
-            .push(divider::vertical::default().height(Length::Fixed(24.0)))
-            .push(letter_btn("B", "Bold (Ctrl+B)", cp.bold == Some(true), Message::Act(Action::Bold), bold))
-            .push(letter_btn("I", "Italic (Ctrl+I)", cp.italic == Some(true), Message::Act(Action::Italic), italic))
-            .push(icon_btn("format-text-underline-symbolic", "Underline (Ctrl+U)", cp.underline == Some(true), Message::Act(Action::Underline)))
-            .push(icon_btn("format-text-strikethrough-symbolic", "Strikethrough", cp.strike == Some(true), Message::Act(Action::Strike)))
-            .push(color_pop)
-            .push(hl)
-            .push(divider::vertical::default().height(Length::Fixed(24.0)))
-            .push(icon_btn("format-justify-left-symbolic", "Align left (Ctrl+L)", al == Align::Left, Message::Act(Action::Left)))
-            .push(icon_btn("format-justify-center-symbolic", "Centre (Ctrl+E)", al == Align::Center, Message::Act(Action::Center)))
-            .push(icon_btn("format-justify-right-symbolic", "Align right (Ctrl+R)", al == Align::Right, Message::Act(Action::Right)))
-            .push(icon_btn("format-justify-fill-symbolic", "Justify (Ctrl+J)", al == Align::Justify, Message::Act(Action::Justify)))
-            .push(divider::vertical::default().height(Length::Fixed(24.0)))
-            .push(letter_btn("•", "Bullets (Ctrl+Shift+L)", listed == Some(true), Message::Act(Action::Bullets), cosmic::iced::Font::DEFAULT))
-            .push(letter_btn("1.", "Numbering", listed == Some(false), Message::Act(Action::Numbers), cosmic::iced::Font::DEFAULT))
-            .push(icon_btn("format-indent-less-symbolic", "Decrease indent", false, Message::Act(Action::Outdent)))
-            .push(icon_btn("format-indent-more-symbolic", "Increase indent", false, Message::Act(Action::Indent)))
-            .push(divider::vertical::default().height(Length::Fixed(24.0)))
-            .push(icon_btn("insert-image-symbolic", "Insert image", false, Message::Act(Action::InsertImage)))
-            .push(icon_btn("x-office-spreadsheet-symbolic", "Insert table", false, Message::Act(Action::InsertTable)))
-            .push(icon_btn("insert-link-symbolic", "Link (Ctrl+K)", false, Message::Act(Action::Link)))
-            .push(icon_btn("chat-symbolic", "Comment (Ctrl+Alt+M)", false, Message::Act(Action::Comment)))
-            .push(widget::space::horizontal())
-            .push(icon_btn("edit-find-symbolic", "Find and replace (Ctrl+F)", self.panel == Some(Panel::Find) && self.core.window.show_context, Message::Act(Action::Find)));
-        bar.into()
     }
 
     fn palette(&self, highlight: bool) -> Element<'_, Message> {
@@ -1059,30 +1014,6 @@ impl App {
         }
         g = g.push(button::text(if highlight { "No highlight" } else { "Automatic" }).on_press(if highlight { Message::Highlight(None) } else { Message::Color(None) }));
         container(g).class(cosmic::theme::Container::Card).into()
-    }
-
-    fn status_bar(&self) -> Element<'_, Message> {
-        let (words, chars) = self.ed.doc.word_count();
-        let page = self.layout.caret(&self.ed.sel.focus).map(|c| c.0).unwrap_or_else(|| self.current_page());
-        let where_ = match self.ed.doc.stories.get(self.story).map(|s| s.kind) {
-            Some(StoryKind::Header) => "Editing header (Esc to leave)   ",
-            Some(StoryKind::Footer) => "Editing footer (Esc to leave)   ",
-            _ => "",
-        };
-        let sel_words = if self.ed.sel.is_empty() { String::new() } else { format!(" ({} selected)", self.ed.selected_text().split_whitespace().count()) };
-        widget::Row::new()
-            .spacing(16)
-            .padding([2, 12])
-            .align_y(Alignment::Center)
-            .push(text::caption(format!("Page {} of {}", page + 1, self.layout.pages.len().max(1))))
-            .push(text::caption(format!("{words} words{sel_words}, {chars} characters")))
-            .push(text::caption(if self.ed.doc.set.track_changes { "Track changes: on" } else { "" }))
-            .push(text::caption(where_))
-            .push(text::caption(self.status.clone()).width(Length::Fill))
-            .push(button::icon(widget::icon::from_name("zoom-out-symbolic")).on_press(Message::Act(Action::ZoomOut)))
-            .push(button::text(format!("{:.0} %", self.zoom * 100.0)).on_press(Message::Act(Action::ZoomReset)))
-            .push(button::icon(widget::icon::from_name("zoom-in-symbolic")).on_press(Message::Act(Action::ZoomIn)))
-            .into()
     }
 
     fn find_panel(&self) -> Element<'_, Message> {
@@ -1246,7 +1177,14 @@ impl cosmic::Application for App {
             spell: crate::spell::Spell::new(|| {}),
             spell_on: true,
             spell_cache: Mutex::new(HashMap::new()),
+            tab: 0,
+            ai_text: String::new(),
+            ai_reply: None,
+            ai_busy: false,
+            ai_sel: None,
+            ai_waiting: None,
         };
+        app.cache.lock().unwrap().raster.paper = Some(style::PAPER_RGB);
         app.refresh_styles();
         app.relayout();
         let mut tasks = vec![app.set_title(), widget::text_input::focus(PAGE_ID.clone())];
@@ -1264,8 +1202,6 @@ impl cosmic::Application for App {
     fn header_start(&self) -> Vec<Element<'_, Message>> {
         use menu::Item as I;
         let b = |l: &'static str, a: Action| I::Button(l, None, a);
-        let in_table = self.ed.table_at().is_some();
-        let tb = |l: &'static str, a: Action| if in_table { I::Button(l, None, a) } else { I::ButtonDisabled(l, None, a) };
         vec![
             widget::responsive_menu_bar()
                 .item_height(menu::ItemHeight::Dynamic(36))
@@ -1308,112 +1244,13 @@ impl cosmic::Application for App {
                                 b("Replace…", Action::Replace),
                             ],
                         ),
-                        (
-                            "View",
-                            vec![
-                                b("Zoom in", Action::ZoomIn),
-                                b("Zoom out", Action::ZoomOut),
-                                b("Actual size", Action::ZoomReset),
-                                I::Divider,
-                                b("Comments and changes", Action::Review),
-                            ],
-                        ),
-                        (
-                            "Insert",
-                            vec![
-                                b("Table…", Action::InsertTable),
-                                b("Image…", Action::InsertImage),
-                                b("Link…", Action::Link),
-                                I::Divider,
-                                b("Page break", Action::PageBreak),
-                                b("Section break (next page)", Action::SectionBreak(false)),
-                                b("Section break (continuous)", Action::SectionBreak(true)),
-                                b("Footnote…", Action::Footnote),
-                                b("Endnote…", Action::Endnote),
-                                b("Cross-reference…", Action::CrossRef),
-                                b("Comment…", Action::Comment),
-                                I::Divider,
-                                b("Page number", Action::PageNum),
-                                b("Page count", Action::PageCount),
-                                b("Table of contents", Action::Toc),
-                                I::Divider,
-                                b("Header", Action::Header),
-                                b("Footer", Action::Footer),
-                            ],
-                        ),
-                        (
-                            "Format",
-                            vec![
-                                b("Bold", Action::Bold),
-                                b("Italic", Action::Italic),
-                                b("Underline", Action::Underline),
-                                b("Strikethrough", Action::Strike),
-                                b("Superscript", Action::Super),
-                                b("Subscript", Action::Sub),
-                                b("Clear formatting", Action::ClearFormat),
-                                I::Divider,
-                                I::Folder(
-                                    "Style",
-                                    vec![b("Normal", Action::Heading(0)), b("Heading 1", Action::Heading(1)), b("Heading 2", Action::Heading(2)), b("Heading 3", Action::Heading(3))],
-                                ),
-                                I::Folder("Align", vec![b("Left", Action::Left), b("Centre", Action::Center), b("Right", Action::Right), b("Justify", Action::Justify)]),
-                                b("Bullets", Action::Bullets),
-                                b("Numbering", Action::Numbers),
-                                b("Increase indent", Action::Indent),
-                                b("Decrease indent", Action::Outdent),
-                                I::Divider,
-                                b("Page setup…", Action::PageSetup),
-                            ],
-                        ),
-                        (
-                            "Table",
-                            vec![
-                                b("Insert table…", Action::InsertTable),
-                                I::Divider,
-                                tb("Row above", Action::RowAbove),
-                                tb("Row below", Action::RowBelow),
-                                tb("Column left", Action::ColLeft),
-                                tb("Column right", Action::ColRight),
-                                I::Divider,
-                                tb("Merge cells", Action::Merge),
-                                tb("Split cell", Action::Split),
-                                I::Divider,
-                                tb("Delete row", Action::DelRow),
-                                tb("Delete column", Action::DelCol),
-                                tb("Delete table", Action::DelTable),
-                            ],
-                        ),
-                        (
-                            "Review",
-                            vec![
-                                I::CheckBox("Check spelling", None, self.spell_on, Action::Spelling),
-                                I::CheckBox("Track changes", None, self.ed.doc.set.track_changes, Action::Track),
-                                I::CheckBox("Show markup", None, self.eng.markup(), Action::Markup),
-                                b("Accept change", Action::Accept),
-                                b("Reject change", Action::Reject),
-                                b("Accept all", Action::AcceptAll),
-                                b("Reject all", Action::RejectAll),
-                                I::Divider,
-                                b("New comment…", Action::Comment),
-                                b("Comments and changes", Action::Review),
-                            ],
-                        ),
                     ],
                 ),
         ]
     }
 
-    fn context_drawer(&self) -> Option<context_drawer::ContextDrawer<'_, Message>> {
-        if !self.core.window.show_context {
-            return None;
-        }
-        let (title, content) = match self.panel? {
-            Panel::Find => ("Find and replace", self.find_panel()),
-            Panel::Review => ("Comments and changes", self.review_panel()),
-            Panel::Page => ("Page setup", self.page_panel()),
-            Panel::Info => ("Properties", self.info_panel()),
-        };
-        Some(context_drawer::context_drawer(content, Message::Panel(None)).title(title))
+    fn header_center(&self) -> Vec<Element<'_, Message>> {
+        vec![self.title_view()]
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {
@@ -1545,6 +1382,7 @@ impl cosmic::Application for App {
         Subscription::batch([
             cosmic::iced::time::every(Duration::from_millis(530)).map(|_| Message::Blink),
             cosmic::iced::time::every(Duration::from_secs(20)).map(|_| Message::Autosave),
+            ipc::serve("iskra-writer").map(Message::Agent),
             event::listen_with(|e, status, _| match e {
                 Event::Keyboard(K::KeyPressed { key, physical_key, modifiers, .. }) if status == Status::Ignored => Some(Message::Key(key, Some(physical_key), modifiers)),
                 _ => None,
@@ -1843,6 +1681,14 @@ impl cosmic::Application for App {
                 }
             }
             Message::SpellToggle(on) => self.spell_on = on,
+            Message::Agent(r) => return self.agent(r),
+            Message::AiText(t) => self.ai_text = t,
+            Message::AiReply(r) => self.ai_done(r),
+            Message::AiReplace => return self.ai_replace(),
+            Message::AiSend => {
+                let p = std::mem::take(&mut self.ai_text);
+                return self.ask(p);
+            }
         }
         Task::none()
     }
@@ -1850,10 +1696,8 @@ impl cosmic::Application for App {
     fn view(&self) -> Element<'_, Message> {
         let pages = PageView { layout: &self.layout, media: &self.ed.doc.media, cache: &self.cache, zoom: self.zoom, overlay: self.overlay(), hide: self.dialog.is_some(), on_input: Box::new(Message::Input), id: PAGE_ID.clone() };
         let area = widget::scrollable(Element::from(pages)).id(SCROLL_ID.clone()).on_scroll(Message::Scrolled).width(Length::Fill).height(Length::Fill);
-        let bg = container(area).width(Length::Fill).height(Length::Fill).class(cosmic::theme::Container::custom(|t| container::Style {
-            background: Some(Color::from(t.cosmic().bg_component_color()).into()),
-            ..Default::default()
-        }));
-        widget::Column::new().push(self.toolbar()).push(divider::horizontal::default()).push(bg).into()
+        let bg = container(area).width(Length::Fill).height(Length::Fill).class(style::surface(style::BG, None, 0.0));
+        let body = widget::Row::new().push(bg).push_maybe(self.side_panel());
+        widget::Column::new().push(self.toolbar()).push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::hairline())).push(body).into()
     }
 }

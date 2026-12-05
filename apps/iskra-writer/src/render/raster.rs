@@ -10,11 +10,14 @@ use tiny_skia::{Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform
 pub struct Raster {
     pub swash: SwashCache,
     images: HashMap<Arc<str>, Option<Arc<Pixmap>>>,
+    /// On screen: the paper colour and the ink that black (automatic) text is drawn in.
+    /// None (exports): white paper, black text.
+    pub paper: Option<(u32, u32)>,
 }
 
 impl Default for Raster {
     fn default() -> Self {
-        Raster { swash: SwashCache::new(), images: HashMap::new() }
+        Raster { swash: SwashCache::new(), images: HashMap::new(), paper: None }
     }
 }
 
@@ -47,7 +50,11 @@ impl Raster {
             let px = (ox + g.x) * scale;
             let py = (base + g.dy) * scale;
             let (key, ix, iy) = CacheKey::new(g.font, g.id, g.size * scale, (px, py), g.weight, g.flags);
-            let color = cosmic_text::Color(0xFF000000 | g.color);
+            let ink = match (g.color, self.paper) {
+                (0, Some((_, ink))) => ink,
+                (c, _) => c,
+            };
+            let color = cosmic_text::Color(0xFF000000 | ink);
             let data = pm.data_mut();
             self.swash.with_pixels(fs, key, color, |x, y, c| {
                 let (x, y) = (ix + x, iy + y);
@@ -75,7 +82,7 @@ impl Raster {
         let w = (page.setup.width * scale).ceil() as u32;
         let h = (page.setup.height * scale).ceil() as u32;
         let mut pm = Pixmap::new(w.max(1), h.max(1))?;
-        pm.fill(tiny_skia::Color::WHITE);
+        pm.fill(self.paper.map_or(tiny_skia::Color::WHITE, |(c, _)| rgb(c)));
         let t = Transform::from_scale(scale, scale);
         // Backgrounds first, then images, text and rules.
         for it in &page.items {

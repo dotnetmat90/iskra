@@ -67,7 +67,13 @@ Status marks: **done**, **partial** (works, gaps listed), **todo**.
 ## Phase 2: Word-level UI
 
 - Ribbon-style toolbar with Home, Insert, Layout, Review and View tabs, in the desktop's
-  new style (similar to Windows 10 Office in function, not a copy).
+  new style (similar to Windows 10 Office in function, not a copy). Done in DESIGN.md's
+  "ember on graphite": the title with the document's state, the ribbon with Ask Iskra and
+  Share, paper-coloured pages on a dark canvas, a 340 px side panel (Iskra's AI chips and ask
+  field, find, comments, page setup, properties) and a 28 px status bar. The tokens live in
+  src/ui/style.rs, which Grid and Stage include with #[path]. Every action has one label and an
+  agent tool on $XDG_RUNTIME_DIR/iskra-writer.sock (writer_state, writer_actions,
+  writer_action, writer_ask, writer_open). The chips and the ask field send `ai_ask` to iskra-agent, which calls Claude with the user's key; Writer holds no key and no HTTPS client. Without the agent tool or a key the panel says "Add your AI key in Settings › AI".
 - Style gallery with previews, format painter, find and replace with regular expressions,
   word count dialog (counting: done).
 - Insert tables (done), images (inline: done; wrapping in the UI: todo), shapes, text boxes,

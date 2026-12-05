@@ -12,6 +12,17 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         Some("check") if args.len() == 2 => corpus::run(std::path::Path::new(&args[1])),
+        // The agent socket by hand, as iskra-agent calls it: iskra-writer call writer_action action=Bold
+        Some("call") if args.len() >= 2 => {
+            use std::io::{BufRead, Write};
+            let params: serde_json::Map<String, serde_json::Value> = args[2..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.into())).collect();
+            let sock = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())).join("iskra-writer.sock");
+            let mut c = std::os::unix::net::UnixStream::connect(&sock).unwrap_or_else(|e| panic!("{}: {e}", sock.display()));
+            writeln!(c, "{}", serde_json::json!({"tool": args[1], "params": params})).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(c).read_line(&mut line).unwrap();
+            print!("{line}");
+        }
         Some("convert") if args.len() == 3 => {
             let mut fs = cosmic_text::FontSystem::new();
             let t0 = std::time::Instant::now();
