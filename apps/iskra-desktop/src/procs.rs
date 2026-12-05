@@ -17,7 +17,6 @@ pub struct Proc {
 /// CPU ticks and resident KiB by pid, with the process name.
 pub type Sample = HashMap<u32, (String, u64, u64)>;
 
-#[cfg(not(target_os = "redox"))]
 pub fn sample() -> Sample {
     let mut out = Sample::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
@@ -40,10 +39,6 @@ pub fn sample() -> Sample {
     out
 }
 
-#[cfg(target_os = "redox")]
-pub fn sample() -> Sample {
-    Sample::new()
-}
 
 /// The `n` names that used most CPU between `before` and `now` (then most memory), of
 /// `machine_ticks` CPU ticks of all CPUs.

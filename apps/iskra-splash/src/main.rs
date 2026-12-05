@@ -1,4 +1,4 @@
-//! iskra-splash: Iskra's boot splash on Linux, as on Redox: the breathing spark with its particles
+//! iskra-splash: Iskra's boot splash: the breathing spark with its particles
 //! on black. systemd starts it early (iskra-splash.service); it draws on the framebuffer
 //! (/dev/fb0) until a Wayland session is up (cosmic-comp then owns the screen), or for 90 s.
 //! Only std: nothing to load before it can draw.

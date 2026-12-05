@@ -38,9 +38,7 @@ chmod 755 "$MNT"  # the tarball leaves / at 555
 # Our files: the session, key bindings, wallpaper, COSMIC apps in Iskra's colours.
 # Owned by root, and without touching the modes of /, /etc or /usr.
 tar -C "$HERE/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite-dir -xpf -
-install -Dm644 "$REPO/recipes/iskra-desktop/wallpaper.png" "$MNT/usr/share/backgrounds/iskra/dusk.png"
 # As user settings: /usr/share/cosmic holds the packages' own defaults (pacman refuses to overwrite).
-mkdir -p "$MNT/etc/skel/.config/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosmic/." "$MNT/etc/skel/.config/cosmic/"
 # The sources: the panel laid out as in the cookbook (its Cargo.toml patches by relative path),
 # the agent API and dictation as they are.
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
@@ -56,10 +54,9 @@ for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player i
     install -Dm644 "$REPO/apps/$d.desktop" "$MNT/usr/share/applications/${d##*/}.desktop"; done
 install -Dm644 "$HERE/hangover/PKGBUILD" "$B/hangover/PKGBUILD"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs
-cp -r "$REPO/system/polling" "$B/polling"
 git clone -q https://github.com/jackpot51/softbuffer.git "$B/iskra-desktop/source"
 git -C "$B/iskra-desktop/source" checkout -q 204aaffafc63cdc71232dcff3b30bd4891391595
-patch -d "$B/iskra-desktop/source" -p1 -s < "$REPO/system/softbuffer/argb.patch"
+patch -d "$B/iskra-desktop/source" -p1 -s < "$REPO/linux/patches/softbuffer-argb.patch"
 # PKGCACHE=<dir>: keep the downloaded packages there for the next build (slow mirrors).
 if [ -n "${PKGCACHE:-}" ]; then mkdir -p "$PKGCACHE" "$MNT/var/cache/iskra-pkg"; mount --bind "$PKGCACHE" "$MNT/var/cache/iskra-pkg"; fi
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT"); ESP_UUID=$(blkid -s UUID -o value "$ESP")

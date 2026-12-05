@@ -1,7 +1,7 @@
 //! iskra-agent: everything a user does on Iskra Linux's desktop, as an API.
 //!
 //!   iskra-agent daemon            serves $XDG_RUNTIME_DIR/iskra-agent.sock (JSON lines) and
-//!                                 iskra-comp.sock (the panel's protocol, apps/iskra-comp/src/control.rs)
+//!                                 iskra-comp.sock (the panel's protocol, served here)
 //!   iskra-agent mcp               an MCP server on stdio, for AI agents (Claude Code, the panel, ...)
 //!   iskra-agent <tool> [k=v ...]  one call from a shell, e.g. `iskra-agent screenshot`
 //!   iskra-agent tools             the tool list

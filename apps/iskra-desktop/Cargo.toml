@@ -9,9 +9,6 @@ license = "MIT"
 name = "iskra-desktop"
 path = "src/main.rs"
 
-[target.'cfg(target_os = "redox")'.dependencies]
-libredox = "0.1.12"
-
 # Blur behind the glass (src/blur.rs): the crates iced already uses, through the [patch] below.
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"
@@ -21,28 +18,12 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [dependencies]
 serde_json = "1"
-# HTTPS for the AI panel, as Redox's pkgutils does it (with the ring below).
+# HTTPS for the AI panel.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
-# The revision of Redox's iced-wayland recipe.
+# iced with Wayland layer-shell (jackpot51's fork, the revision the panel was built on).
 iced = { git = "https://github.com/jackpot51/iced.git", rev = "0de29bb83b4c853460ed7cdb724a130810365097", default-features = false, features = ["wayland", "winit", "tokio", "tiny-skia", "advanced", "svg", "image"] }
 
-# iced's own patches (they only apply from the top crate).
-[patch.crates-io]
-# Recovers lost events on Redox (system/polling: 3.11.0 with a change in src/epoll.rs).
-polling = { path = "../../polling" }
-ring = { git = "https://gitlab.redox-os.org/redox-os/ring.git", branch = "redox-0.17.16" }
-rustix = { git = "https://github.com/bytecodealliance/rustix" }
-wayland-backend = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-client = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-cursor = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-egl = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-protocols = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-protocols-misc = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-protocols-wlr = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-server = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-wayland-sys = { git = "https://github.com/jackpot51/wayland-rs.git", branch = "redox" }
-
-# softbuffer with transparency (system/softbuffer/argb.patch): the recipe's [source].
+# softbuffer with transparency (patches/softbuffer-argb.patch), cloned by the image build.
 [patch."https://github.com/jackpot51/softbuffer.git"]
 softbuffer = { path = "../source" }
 

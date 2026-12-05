@@ -1,6 +1,5 @@
-//! The spark, its halo and particles, in ember on graphite (DESIGN.md): the drawing of the Redox boot splash
-//! (system/base/fbbootlogd-splash.patch, splash.rs), as it is there. ponytail: copied, as that
-//! patch copied it from the greeter; the early-boot programs stay without dependencies.
+//! The spark, its halo and particles, in ember on graphite (DESIGN.md). ponytail: no dependencies,
+//! so the splash can draw early in boot.
 
 use std::f32::consts::TAU;
 

@@ -34,17 +34,14 @@ chmod 755 "$MNT"
 sed -i 's|^#Server = https://geo.mirror.pkgbuild.com|Server = https://geo.mirror.pkgbuild.com|' "$MNT/etc/pacman.d/mirrorlist"
 
 tar -C "$LINUX/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite-dir -xpf -
-install -Dm644 "$REPO/recipes/iskra-desktop/wallpaper.png" "$MNT/usr/share/backgrounds/iskra/dusk.png"
 # As linux/build-image.sh: /usr/share/cosmic is the packages' (pacman refuses to overwrite it).
-mkdir -p "$MNT/etc/skel/.config/cosmic"; cp -r "$REPO/recipes/iskra-desktop/cosmic/." "$MNT/etc/skel/.config/cosmic/"
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs from there
 for app in iskra-agent iskra-voice iskra-run iskra-hw iskra-settings; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
-cp -r "$REPO/system/polling" "$B/polling"
 git clone -q https://github.com/jackpot51/softbuffer.git "$B/iskra-desktop/source"
 git -C "$B/iskra-desktop/source" checkout -q 204aaffafc63cdc71232dcff3b30bd4891391595
-patch -d "$B/iskra-desktop/source" -p1 -s < "$REPO/system/softbuffer/argb.patch"
+patch -d "$B/iskra-desktop/source" -p1 -s < "$REPO/linux/patches/softbuffer-argb.patch"
 install -Dm644 "$REPO/apps/iskra-run/data/org.iskra.Run.desktop" "$MNT/usr/share/applications/org.iskra.Run.desktop"
 # x86_64: graphics drivers for PCs (docs/GPU.md): iskra-hw picks them from the PCI IDs.
 install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT/usr/share/applications/org.iskra.Settings.desktop"

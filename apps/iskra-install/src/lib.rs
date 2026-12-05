@@ -543,7 +543,7 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     let loader_dir = if plan.reused_esp.is_some() { "efi" } else { "boot" };
     // With another system on the disk, show the menu (systemd-boot lists Windows by itself).
     write(&root, &format!("{loader_dir}/loader/loader.conf"), if plan.alongside { "timeout 5\n" } else { "timeout 0\n" })?;
-    // UTM/QEMU's virtio GPU: the full Retina size, for sharp text (docs/UTM.md). Not on a PC.
+    // UTM/QEMU's virtio GPU: the full Retina size, for sharp text. Not on a PC.
     let video = if sh("systemd-detect-virt", &["--vm", "--quiet"], None).is_ok() { " video=Virtual-1:2560x1600@60" } else { "" };
     // The passphrase prompt goes to /dev/console: on arm64 (ACPI SPCR) that is the serial port
     // unless told otherwise, which leaves the screen black. There is no plymouth.

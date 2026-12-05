@@ -18,11 +18,11 @@ use crate::config;
 
 const URL: &str = "https://api.anthropic.com/v1/messages";
 pub const MODEL: &str = "claude-opus-5-5";
-const SYSTEM: &str = "You are the assistant built into the desktop of Iskra, an operating system \
-    based on Redox OS (a Rust microkernel, not Linux; its shell is ion). You answer in a narrow \
+const SYSTEM: &str = "You are the assistant built into the desktop of Iskra Linux (Arch Linux, \
+    the cosmic-comp compositor, Iskra's own shell). You answer in a narrow \
     chat panel that shows plain text, so do not use Markdown. Answer briefly and concretely. You \
     cannot see the screen or files, or run anything: you only have what the user writes. If you \
-    are not sure that something works on Iskra or Redox, say so.";
+    are not sure that something works on Iskra, say so.";
 const SYSTEM_DESKTOP: &str = "You are the assistant built into the desktop of Iskra Linux (Arch Linux \
     ARM, the cosmic-comp compositor, Iskra's own shell). You answer in a narrow chat panel that shows \
     plain text, so do not use Markdown. Answer briefly and concretely. With your tools you can see and \
@@ -93,7 +93,7 @@ pub fn ask(key: String, history: History, question: String) -> impl iced::future
     })
 }
 
-/// The desktop tools, from iskra-agent; none where it is missing (Redox). Read once, so that the
+/// The desktop tools, from iskra-agent; none where it is missing. Read once, so that the
 /// tools stay the same for the whole conversation.
 fn tools() -> &'static [Value] {
     static TOOLS: OnceLock<Vec<Value>> = OnceLock::new();

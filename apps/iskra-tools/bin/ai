@@ -35,7 +35,7 @@ if [ ! -t 0 ]; then
 $(cat)
 </input>"
 fi
-system="You are the assistant built into Iskra, a Rust microkernel OS based on Redox OS. Answer briefly and concretely; the user reads your answer in a terminal or a small panel."
+system="You are the assistant built into Iskra Linux (Arch Linux with Iskra's own Rust desktop). Answer briefly and concretely; the user reads your answer in a terminal or a small panel."
 
 provider="${AI_PROVIDER:-}"
 [ -n "$provider" ] || { [ -n "${ANTHROPIC_API_KEY:-}" ] && provider=anthropic || provider=lmstudio; }

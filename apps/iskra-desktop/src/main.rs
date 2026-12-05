@@ -61,24 +61,14 @@ const TEXT_3: u32 = 0xa3a7b0;
 /// A window pill on the taskbar, and the gap between pills.
 const PILL_W: u32 = 200;
 const PILL_GAP: u32 = 4;
-#[cfg(target_os = "redox")]
-const VOLUME: &str = "/scheme/audio/volume";
 /// A pinned tile in the start menu.
 const SETTINGS: &str = "iskra-settings";
 const USER_SETTINGS: &str = "cosmic-settings users";
-/// Linux's `shutdown` waits a minute; Redox's acts at once.
-#[cfg(target_os = "redox")]
-const POWEROFF: &str = "shutdown";
-#[cfg(target_os = "redox")]
-const REBOOT: &str = "shutdown -r";
-#[cfg(not(target_os = "redox"))]
+/// `shutdown` waits a minute; systemctl acts at once.
 const POWEROFF: &str = "systemctl poweroff";
-#[cfg(not(target_os = "redox"))]
 const REBOOT: &str = "systemctl reboot";
 /// cosmic-greeter's lock screen (session-start) answers logind's Lock.
-#[cfg(not(target_os = "redox"))]
 const LOCK: &str = "loginctl lock-session";
-#[cfg(not(target_os = "redox"))]
 const SCREENSHOT: &str = "iskra-agent screenshot save_to=~/Pictures/";
 
 use icons::Kind;
@@ -200,8 +190,6 @@ struct App {
     dnd: bool,
     brightness: Option<(String, u8)>,
     night: Option<Id>,
-    /// What iskra-vmmd says about the driver VM; None without iskra-vmmd.
-    drivers: Option<String>,
     apps: Vec<AppEntry>,
     windows: Vec<Window>,
     /// Commands started from here whose window has not opened yet.
@@ -290,7 +278,6 @@ enum Message {
     Dnd(bool),
     Night(bool),
     Brightness(u8),
-    Drivers(Option<String>),
     LogOut,
     /// A surface got its size: blur what is behind its glass (Linux).
     Sized(Id, iced::Size),
@@ -612,7 +599,6 @@ const MONTHS: [&str; 12] = [
 /// The time and date shown in the top bar.
 /// Iskra Settings' "Follow time of day": COSMIC's auto_switch needs cosmic-settings-daemon, which
 /// the image does not have, so the panel flips is_dark itself: light from 7:00 to 19:00.
-#[cfg(not(target_os = "redox"))]
 fn follow_day() {
     let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/cosmic/com.system76.CosmicTheme.Mode/v1");
     let read = |key: &str| std::fs::read_to_string(dir.join(key)).unwrap_or_default().trim().to_string();
@@ -636,25 +622,15 @@ fn clock() -> (String, String) {
     )
 }
 
-#[cfg(target_os = "redox")]
-fn volume() -> Option<u8> {
-    std::fs::read_to_string(VOLUME).ok()?.trim().parse().ok()
-}
 
-#[cfg(target_os = "redox")]
-fn set_volume(v: u8) {
-    let _ = std::fs::write(VOLUME, v.to_string());
-}
 
 /// On Linux: PipeWire's default output, through wpctl ("Volume: 0.40").
-#[cfg(not(target_os = "redox"))]
 fn volume() -> Option<u8> {
     let out = Command::new("wpctl").args(["get-volume", "@DEFAULT_AUDIO_SINK@"]).output().ok()?;
     let v: f32 = String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1)?.parse().ok()?;
     Some((v * 100.0).round().min(100.0) as u8)
 }
 
-#[cfg(not(target_os = "redox"))]
 fn set_volume(v: u8) {
     let _ = Command::new("wpctl").args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v}%")]).status();
 }
@@ -697,7 +673,7 @@ impl Control {
 }
 
 /// Watches the compositor's window list on its own thread, and wakes the shell only when it
-/// changes. (Timers in iced are late on Redox while nothing is drawn.)
+/// changes.
 fn watch() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(8, |mut out| async move {
         std::thread::spawn(move || {
@@ -752,45 +728,16 @@ fn watch() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
-/// Asks iskra-vmmd about the driver VM now and then, on its own thread (it may answer late).
-fn watch_drivers() -> impl iced::futures::Stream<Item = Message> {
-    iced::stream::channel(1, |mut out| async move {
-        std::thread::spawn(move || {
-            let ask = || -> Option<String> {
-                let mut conn = UnixStream::connect("/tmp/iskra-vmmd.sock").ok()?;
-                conn.write_all(b"status\n").ok()?;
-                let mut line = String::new();
-                BufReader::new(conn).read_line(&mut line).ok()?;
-                Some(line.trim().strip_prefix("driver VM: ")?.to_string())
-            };
-            let mut last = None;
-            loop {
-                let now = ask();
-                if last.as_ref() != Some(&now) {
-                    match out.try_send(Message::Drivers(now.clone())) {
-                        Ok(()) => last = Some(now),
-                        Err(err) if err.is_disconnected() => return,
-                        Err(_) => {} // full: sent again next time
-                    }
-                }
-                std::thread::sleep(Duration::from_secs(5));
-            }
-        });
-        std::future::pending::<()>().await;
-    })
-}
-
 /// (busy, total) CPU time since boot, of all CPUs.
 fn cpu_time() -> Option<(u64, u64)> {
     // Same layout on both: "cpu user nice system idle ...".
-    let stat = std::fs::read_to_string(if cfg!(target_os = "redox") { "/scheme/sys/stat" } else { "/proc/stat" }).ok()?;
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
     let mut n = stat.lines().next()?.strip_prefix("cpu")?.split_whitespace().map_while(|n| n.parse::<u64>().ok());
     let busy = n.next()? + n.next()? + n.next()?; // user, nice, kernel
     Some((busy, busy + n.next()?))
 }
 
 /// Memory used and in all, in bytes.
-#[cfg(not(target_os = "redox"))]
 fn memory() -> Option<(u64, u64)> {
     let info = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb = |key: &str| info.lines().find(|l| l.starts_with(key))?.split_whitespace().nth(1)?.parse::<u64>().ok();
@@ -798,12 +745,6 @@ fn memory() -> Option<(u64, u64)> {
     Some(((total - kb("MemAvailable:")?) * 1024, total * 1024))
 }
 
-#[cfg(target_os = "redox")]
-fn memory() -> Option<(u64, u64)> {
-    let stat = libredox::Fd::open("/scheme/memory", libredox::flag::O_PATH, 0).ok()?.statvfs().ok()?;
-    let (blocks, size) = (stat.f_blocks as u64, stat.f_bsize as u64);
-    Some(((blocks - stat.f_bfree as u64) * size, blocks * size))
-}
 
 /// What the top bar shows: CPU use (%), memory used and in all (tenths of a GiB), and the
 /// busiest processes.
@@ -901,7 +842,6 @@ impl App {
             dnd: false,
             brightness: None,
             night: None,
-            drivers: None,
             apps: apps(),
             windows: Vec::new(),
             starting: Vec::new(),
@@ -1057,8 +997,7 @@ impl App {
         }
     }
 
-    /// The tile under the pointer changed: looks at it again after a delay. (On a thread, because
-    /// iced's timers are late on Redox while nothing is drawn.)
+    /// The tile under the pointer changed: looks at it again after a delay.
     fn hover_later(&mut self, ms: u64) -> Task<Message> {
         self.hover_gen += 1;
         let gen = self.hover_gen;
@@ -1248,7 +1187,6 @@ impl App {
             Message::Tick => {
                 (self.time, self.date) = clock();
                 self.listening = listening();
-                #[cfg(not(target_os = "redox"))]
                 follow_day();
                 self.starting.retain(|(_, since)| since.elapsed() < STARTING);
             }
@@ -1410,7 +1348,6 @@ impl App {
                     return self.close_popup();
                 }
             }
-            Message::Drivers(status) => self.drivers = status,
             // The greeter sees the session end and has the compositor end it for every app.
             Message::LogOut => return iced::exit(),
             Message::Volume(v) => {
@@ -1453,12 +1390,7 @@ impl App {
             .zip(&names)
             .map(|(w, name)| runner::Window { id: w.id, app: name, title: &w.title })
             .collect();
-        #[allow(unused_mut)]
-        let mut hits = runner::search(&self.query, &apps, &windows, &self.files, cfg!(not(target_os = "redox")));
-        // Redox: no xdg-open, clipboard tool or screenshot tool (yet).
-        #[cfg(target_os = "redox")]
-        hits.retain(|h| !matches!(h.run, runner::Run::Open(_) | runner::Run::Copy(_) | runner::Run::Session("screenshot")));
-        hits
+        runner::search(&self.query, &apps, &windows, &self.files, true)
     }
 
     fn run(&mut self, run: runner::Run) -> Task<Message> {
@@ -1474,11 +1406,9 @@ impl App {
             Run::Shell(cmd) => self.launch(&format!("!{cmd}")),
             Run::Copy(text) => self.launch(&format!("!iskra-agent clipboard_set text={}", quote(&text))),
             Run::Session("logout") => self.update(Message::LogOut),
-            #[cfg(not(target_os = "redox"))]
             Run::Session("lock") => self.launch(LOCK),
             Run::Session("reboot") => self.launch(REBOOT),
             Run::Session("poweroff") => self.launch(POWEROFF),
-            #[cfg(not(target_os = "redox"))]
             Run::Session("screenshot") => {
                 // After the launcher has gone from the screen.
                 let close = self.close_popup();
@@ -1651,13 +1581,7 @@ impl App {
         let history = row![icon(&self.icons.history, 18.0), label("History".into(), TEXT_2)].spacing(8).align_y(middle);
         let history = button(container(history).padding([0, 12]).center_y(h)).padding(0).style(pill(false));
         right = right.push(history.on_press(Message::Launch("iskra-history show".into())));
-        // Green: the driver VM answers. Amber: it is starting, or starting again.
-        let mut tray = row![].spacing(12).align_y(middle);
-        if let Some(status) = &self.drivers {
-            let color = if status.starts_with("up") { Color::from_rgb(0.4, 0.88, 0.62) } else { Color::from_rgb(1.0, 0.75, 0.45) };
-            tray = tray.push(filled(8.0, 8.0, color));
-        }
-        let tray = tray.push(icon(&self.icons.network, 18.0)).push(icon(&self.icons.volume, 18.0));
+        let tray = row![].spacing(12).align_y(middle).push(icon(&self.icons.network, 18.0)).push(icon(&self.icons.volume, 18.0));
         let tray = button(container(tray).padding([0, 12]).center_y(h)).padding(0).style(square(open(Popup::Settings)));
         let clock = column![label(self.time.clone(), TEXT_1), text(&self.date).size(12).color(rgb(TEXT_2))]
             .align_x(alignment::Horizontal::Right);
@@ -1954,7 +1878,6 @@ impl App {
             button(label).width(Length::Fill).height(ROW_H as f32).padding([9, 10]).style(flat(false)).on_press(message)
         };
         let body = column![];
-        #[cfg(not(target_os = "redox"))]
         let body = body.push(item(&self.icons.lock, "Lock", Message::Launch(LOCK.into())));
         let body = body
             .push(item(&self.icons.logout, "Log out", Message::LogOut))
@@ -2248,10 +2171,6 @@ impl App {
         if let Some((_, b)) = &self.brightness {
             controls = controls.push(slide(&self.icons.sun, *b, Message::Brightness));
         }
-        if let Some(status) = &self.drivers {
-            let line = row![icon(&self.icons.network, 18.0), text(format!("Driver VM: {status}")).size(12).color(white(0.75))];
-            controls = controls.push(line.spacing(12).align_y(middle));
-        }
 
         let quiet = if self.dnd { "Do not disturb is on" } else { "No new notifications" };
         let body = column![
@@ -2390,7 +2309,6 @@ pub fn main() -> iced::Result {
             Subscription::batch([
                 iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
                 Subscription::run(watch),
-                Subscription::run(watch_drivers),
                 Subscription::run(watch_stats),
                 event::listen_with(listen),
             ])

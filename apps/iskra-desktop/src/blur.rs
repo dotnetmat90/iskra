@@ -1,7 +1,6 @@
 //! Real blur behind the panel's glass on Linux (cosmic-comp's ext-background-effect-v1). iced's
 //! layer surfaces can't ask for it themselves (set_blur is a TODO there), so this asks on iced's
 //! own Wayland connection, with a queue of its own, for each surface's rounded rectangle.
-//! On Redox, iskra-comp blurs by the surface's namespace instead.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

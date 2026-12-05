@@ -1,8 +1,8 @@
 # Iskra design: ember on graphite
 
 How Iskra should look and feel. Every Iskra app, the shell (taskbar, Hub, History, settings,
-installer) and every new screen follows this file. It replaces the earlier blue-accent mockups
-in `design/` for new work.
+installer) and every new screen follows this file. The skills in `.claude/skills/` turn it into
+steps for building and reviewing apps.
 
 Reference screens: the "Iskra desktop: Hub and History" design canvas, which shows the
 Hub/start menu with the taskbar, and the History timeline.

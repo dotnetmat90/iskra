@@ -1,8 +1,7 @@
-# Iskra Linux (experiment)
+# The Iskra Linux desktop
 
-Iskra's look and panel on a Linux base, to compare with Omarchy (docs/PLAN.md §4.2) and to use
-day to day while the Redox desktop matures. It is **not** Iskra the OS: no Redox kernel, no Iskra
-hypervisor (Linux has KVM).
+What the desktop is made of, and how it starts. The plan is [PLAN.md](PLAN.md); the look is
+[DESIGN.md](../DESIGN.md).
 
 The desktop is Rust from the compositor up, with no Qt and no C++ desktop code. After login the
 whole system uses about 0.3 GB of RAM (cosmic-comp 95 MB, Xwayland 63 MB, the panel 18 MB,
@@ -12,11 +11,11 @@ cosmic-bg 16 MB); with Hyprland it was 0.37 GB. Whisper is loaded only while it 
 |---|---|
 | Base | Arch Linux ARM (aarch64), as Omarchy is Arch |
 | Compositor | cosmic-comp, COSMIC's compositor (Rust, Smithay), run by `linux/files/usr/bin/iskra-session` |
-| Panel | `apps/iskra-desktop`: the same code as on Redox, with Linux parts behind `cfg(target_os)` |
+| Panel | `apps/iskra-desktop`: taskbar, Hub, History button and top bar (iced, layer-shell) |
 | Agent API | `apps/iskra-agent`: everything the user can do on the desktop, for the panel's AI and other agents |
 | Dictation | `apps/iskra-voice`: OpenAI's Whisper on the CPU, in Rust (candle), offline |
 | Wallpaper | cosmic-bg |
-| Boot splash | `apps/iskra-splash`: the spark and its particles, as on Redox, on the framebuffer (std only) |
+| Boot splash | `apps/iskra-splash`: the spark and its particles on the framebuffer (std only) |
 | Settings | `apps/iskra-settings`: Appearance (accent, dark, light or by time of day, scale), History and privacy, Drivers, Updates and snapshots; COSMIC Settings for the rest |
 | Apps | COSMIC Terminal, Files, Text Editor and Settings (Rust), and Chromium |
 | Look | Dusk wallpaper, Papirus icons, Inter and JetBrains Mono, COSMIC apps in Iskra's colours |
