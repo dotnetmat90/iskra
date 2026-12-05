@@ -57,14 +57,29 @@ Intel and hybrid laptops: `cargo test --lib` in `apps/iskra-hw`.
 ## What was tested here (no real GPU available)
 
 - Unit tests (passing), which check package selection, kernel parameters, the initramfs drop-in and fingerprints.
-- `iskra-hw`, `iskra-agent` and `iskra-desktop` build (aarch64). `iskra-hw detect`, `plan` and
-  `--pci` were tried by hand.
-- **Not yet done:** the x86_64 image build and a QEMU (TCG) boot. The build was paused before it
-  finished. The plan for that test:
-  - boot with std VGA and virtio-gpu, and check that `iskra-hw boot` changes nothing;
-  - run `iskra-hw apply --pci 10de:2684`, which installs NVIDIA's driver from the cache, then check
-    that the VM still boots;
-  - on the next boot, check that the driver is removed again and the VM reboots exactly once.
+- The x86_64 image was built and booted in QEMU (TCG, q35, OVMF, std VGA, 2 GB). The boot path:
+  1. The image ships a generic initramfs (973 modules, no `autodetect` or `kms`). On first boot,
+     `iskra-hw.service` sees new GPUs and builds one that fits the machine (19 modules, 15 MB),
+     then the desktop starts (`greetd` waits for it). No units fail.
+  2. `iskra-hw apply --pci 10de:2684` (a pretended RTX 4090):
+     - installs nvidia-open and nvidia-utils 620.85.02 offline from `/var/lib/iskra-hw/pkg`;
+     - enables the suspend services;
+     - adds `nvidia_drm.modeset=1 nvidia_drm.fbdev=1`;
+     - writes the early-KMS initramfs.
+     On the next boot the nvidia module loads from the initramfs ("No NVIDIA GPU found"), and
+     `iskra-hw.service` sees the real GPU again: it removes the driver, the parameters and the
+     initramfs config, and rebuilds the initramfs.
+  3. The GUI path: Settings → Drivers → **Open Drivers** opens the iskra-hw window
+     (`ISKRA_HW_PCI=10de:2684` pretends the card). After choosing the NVIDIA driver and
+     **Apply**, cosmic-osd (the polkit agent) shows "Authentication Required" for
+     `iskra-hw apply --nvidia proprietary`. With the password entered, it installs the
+     same way as step 2. Choosing the open driver and applying removes it again.
+- Seen only in the emulator:
+  - Under TCG the ESP's device took longer than systemd's 90 s default, so the test boots used
+    `systemd.default_device_timeout_sec=900`.
+  - An apply took about 4 minutes under TCG; expect well under a minute on a PC.
+  - Clicks sent by `iskra-agent pointer_click` sometimes needed a second click on the
+    Apply button (hover first).
 
 ## Checklist for real PCs
 

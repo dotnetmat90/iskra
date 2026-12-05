@@ -102,6 +102,9 @@ useradd -m -G wheel,iskra-agent -s /bin/bash iskra
 passwd -d iskra
 echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel; chmod 440 /etc/sudoers.d/wheel
 echo iskra > /etc/hostname
+# x86_64: the bootstrap has no time zone or keymap, and systemd-firstboot would ask for them at
+# the first boot, on the console, before the desktop.
+systemd-firstboot --timezone=UTC --keymap=us
 # Polish too, for Iskra Run's "Polish language" (Windows apps read LANG).
 sed -i -e "s/^#en_US.UTF-8/en_US.UTF-8/" -e "s/^#pl_PL.UTF-8/pl_PL.UTF-8/" /etc/locale.gen; locale-gen >/dev/null
 cat >> /etc/fstab <<F

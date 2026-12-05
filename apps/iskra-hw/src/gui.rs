@@ -10,7 +10,7 @@ use iskra_hw::{self as hw, Gpu, Nvidia};
 use std::process::Command;
 
 pub fn run() {
-    let s = cosmic::app::Settings::default().size(Size::new(720., 560.));
+    let s = cosmic::app::Settings::default().size(Size::new(760., 700.));
     if let Err(e) = cosmic::app::run::<Ui>(s, ()) {
         eprintln!("iskra-hw: {e}");
         std::process::exit(1);
@@ -73,10 +73,14 @@ impl cosmic::Application for Ui {
                         .map_err(|e| format!("pkexec: {e}"))
                         .and_then(|o| {
                             let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
-                            match (o.status.success(), v["error"].as_str()) {
-                                (true, _) => Ok(v["reboot"].as_bool().unwrap_or(false)),
-                                (false, Some(e)) => Err(e.to_string()),
-                                (false, None) => Err("not authorized".into()),
+                            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                            match (o.status.success(), v["error"].as_str(), o.status.code()) {
+                                (true, _, _) => Ok(v["reboot"].as_bool().unwrap_or(false)),
+                                (false, Some(e), _) => Err(e.to_string()),
+                                // pkexec: 126 the password dialog was dismissed, 127 not authorized.
+                                (false, None, Some(126)) => Err("Cancelled.".into()),
+                                (false, None, _) if !stderr.is_empty() => Err(stderr),
+                                (false, None, _) => Err("Not authorized.".into()),
                             }
                         });
                     let _ = tx.send(r);
@@ -132,9 +136,6 @@ impl cosmic::Application for Ui {
         } else {
             page = page.push(text::body("AMD and Intel graphics use the open-source Mesa drivers, which are built in. There is nothing to choose."));
         }
-        if hw::hybrid(&self.gpus) {
-            page = page.push(text::body("To run an app on the discrete GPU, right-click it in the taskbar: \"Run on discrete GPU\"."));
-        }
         match &self.result {
             Some(Ok(true)) => {
                 page = page.push(text::heading("Done. Restart to use the new driver.")).push(button::standard("Restart now").on_press(Msg::Reboot))
@@ -142,6 +143,9 @@ impl cosmic::Application for Ui {
             Some(Ok(false)) => page = page.push(text::heading("Done. Nothing else to do.")),
             Some(Err(e)) => page = page.push(text::heading(format!("⚠ {e}"))),
             None => {}
+        }
+        if hw::hybrid(&self.gpus) {
+            page = page.push(text::body("To run an app on the discrete GPU, right-click it in the taskbar: \"Run on discrete GPU\"."));
         }
         widget::container(widget::scrollable(page).id(widget::Id::new("drivers")))
             .padding(sp.space_l)
