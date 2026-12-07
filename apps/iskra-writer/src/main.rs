@@ -4,6 +4,7 @@ mod io;
 mod layout;
 mod render;
 mod spell;
+mod templates;
 mod ui;
 #[cfg(test)]
 mod tests;

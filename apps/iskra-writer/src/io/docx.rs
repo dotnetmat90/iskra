@@ -1606,6 +1606,12 @@ fn settings_xml(doc: &Document) -> String {
 
 /// Saves as .docx.
 pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
+    write_as(doc, false)
+}
+
+/// Saves as .docx, or as a Word template (.dotx) with `template`: the same package with the
+/// template main content type.
+pub fn write_as(doc: &Document, template: bool) -> Result<Vec<u8>, String> {
     let mut w = Wr { doc, media_out: HashMap::new(), note_ids: HashMap::new(), endnotes: false, draw_id: 0, rev_id: 0 };
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut doc_rels = PartRels::default();
@@ -1812,7 +1818,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>, String> {
         }
     }
     let mut ct = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="jpg" ContentType="image/jpeg"/><Default Extension="gif" ContentType="image/gif"/><Default Extension="bmp" ContentType="image/bmp"/><Default Extension="tif" ContentType="image/tiff"/><Default Extension="tiff" ContentType="image/tiff"/><Default Extension="emf" ContentType="image/x-emf"/><Default Extension="wmf" ContentType="image/x-wmf"/><Default Extension="svg" ContentType="image/svg+xml"/><Default Extension="webp" ContentType="image/webp"/>"#);
-    ct += &format!(r#"<Override PartName="/word/document.xml" ContentType="{CT}document.main+xml"/>"#);
+    ct += &format!(r#"<Override PartName="/word/document.xml" ContentType="{CT}{}.main+xml"/>"#, if template { "template" } else { "document" });
     ct += r#"<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>"#;
     for (p, t) in &ct_over {
         ct += &format!(r#"<Override PartName="{p}" ContentType="{t}"/>"#);

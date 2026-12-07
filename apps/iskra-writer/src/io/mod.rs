@@ -11,7 +11,7 @@ fn ext(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
-/// Opens .docx, .odt, .rtf, .md or .txt (by extension; anything else is tried as .docx, then as text).
+/// Opens .docx, .dotx, .odt, .rtf, .md or .txt (by extension; anything else is tried as .docx, then as text).
 pub fn open(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     match ext(path).as_str() {
@@ -19,17 +19,19 @@ pub fn open(path: &Path) -> Result<Document, String> {
         "txt" | "text" => Ok(text::import(&String::from_utf8_lossy(&bytes), false)),
         "odt" => odt::read(&bytes),
         "rtf" => rtf::read(&bytes),
+        "docx" | "dotx" | "docm" | "dotm" => docx::read(&bytes),
         _ => docx::read(&bytes).or_else(|e| if bytes.starts_with(b"PK") { Err(e) } else { Ok(text::import(&String::from_utf8_lossy(&bytes), false)) }),
     }
 }
 
-/// Saves as .docx, .odt, .rtf, .md or .txt by extension. (PDF needs a layout: see render::pdf.)
+/// Saves as .docx, .dotx (Word template), .odt, .rtf, .md or .txt by extension. (PDF needs a layout: see render::pdf.)
 pub fn save(doc: &Document, path: &Path) -> Result<(), String> {
     let bytes = match ext(path).as_str() {
         "md" | "markdown" => text::markdown(doc).into_bytes(),
         "txt" | "text" => text::plain(doc).into_bytes(),
         "odt" => odt::write(doc)?,
         "rtf" => rtf::write(doc),
+        "dotx" => docx::write_as(doc, true)?,
         _ => docx::write(doc)?,
     };
     write_atomic(path, &bytes)

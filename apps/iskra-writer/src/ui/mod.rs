@@ -124,6 +124,16 @@ pub enum Action {
     Share,
     /// An AI chip (chrome::AI_CHIPS).
     Ai(u8),
+    /// File → New from template: the gallery.
+    Templates,
+    /// Save the document as a .dotx in ~/Templates/Iskra.
+    SaveTemplate,
+    /// Copy the caret's formatting onto the next selection.
+    FormatPainter,
+    /// lower case → UPPER CASE → Capitalised Words.
+    ChangeCase,
+    LineSpace,
+    Symbol,
 }
 
 impl menu::Action for Action {
@@ -147,12 +157,17 @@ pub enum Pop {
     Color,
     Highlight,
     Share,
+    Spacing,
+    Symbol,
 }
 
 /// What to do once unsaved changes are dealt with.
 #[derive(Clone, Debug)]
 pub enum Then {
     New,
+    /// A built-in template (templates::all() index) or a user template file, as a new document.
+    Template(usize),
+    UserTemplate(PathBuf),
     Open,
     OpenPath(PathBuf),
     Quit,
@@ -160,6 +175,8 @@ pub enum Then {
 
 pub enum Dialog {
     Files(Browser),
+    /// The New gallery: the category shown (templates::CATEGORIES index; past the end: My templates).
+    Templates(usize),
     Table { rows: String, cols: String },
     Comment(String),
     Link(String),
@@ -227,6 +244,12 @@ pub enum Message {
     AiSend,
     AiReply(Result<String, String>),
     AiReplace,
+    /// Line spacing, a multiple of single.
+    Spacing(f32),
+    InsertText(String),
+    TemplateCat(usize),
+    Template(usize),
+    UserTemplate(usize),
 }
 
 pub const CLIP_MIME: &str = "application/x-iskra-writer";
@@ -312,6 +335,10 @@ pub struct App {
     ai_sel: Option<(u64, Sel)>,
     /// A writer_ask call from the agent socket, answered with Iskra's reply.
     ai_waiting: Option<ipc::Req>,
+    /// Format painter: the formatting to put on the next selection.
+    painter: Option<CharProps>,
+    /// Template thumbnails, rendered when the gallery first opens (built-in by id, user ones by path).
+    thumbs: HashMap<String, cosmic::widget::image::Handle>,
 }
 
 fn key_binds() -> HashMap<KeyBind, Action> {
@@ -404,6 +431,40 @@ impl App {
 
     fn refresh_styles(&mut self) {
         self.styles = self.ed.doc.set.styles.iter().filter(|s| s.quick && s.kind == StyleKind::Para).map(|s| (s.id.clone(), display_name(&s.name))).collect();
+    }
+
+    /// First-page thumbnails of the templates (built-in ones once, user ones when new).
+    fn render_thumbs(&mut self) {
+        let mut todo: Vec<(String, Document)> = Vec::new();
+        for t in crate::templates::all() {
+            if !self.thumbs.contains_key(t.id) {
+                todo.push((t.id.to_string(), (t.build)()));
+            }
+        }
+        for (_, p) in crate::templates::user() {
+            let k = p.display().to_string();
+            if !self.thumbs.contains_key(&k) {
+                if let Ok(d) = io::open(&p) {
+                    todo.push((k, d));
+                }
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let mut fsl = cosmic::iced::advanced::graphics::text::font_system().write().unwrap();
+        let fs = fsl.raw();
+        let mut raster = crate::render::raster::Raster::default();
+        raster.paper = Some(style::PAPER_RGB);
+        for (k, d) in todo {
+            let l = Engine::new().document(fs, &d);
+            // 150 px wide cards on a 2× screen.
+            let Some(page) = l.pages.first() else { continue };
+            if let Some(pm) = raster.page(fs, &d.media, page, 300.0 / page.setup.width) {
+                self.thumbs.insert(k, cosmic::widget::image::Handle::from_rgba(pm.width(), pm.height(), crate::render::raster::rgba(&pm)));
+            }
+            raster.forget_images();
+        }
     }
 
     fn relayout(&mut self) {
@@ -615,7 +676,19 @@ impl App {
                 }
                 return Task::none();
             }
-            Input::Release => return Task::none(),
+            Input::Release => {
+                // Format painter: once a selection is made, it takes the copied formatting.
+                if self.ed.sel.is_empty() || self.painter.is_none() {
+                    return Task::none();
+                }
+                let f = self.painter.take().unwrap();
+                self.status.clear();
+                self.ed.set_char(move |c| {
+                    let (comment, rev, lang, link) = (c.comment, c.rev, c.lang.clone(), c.link.clone());
+                    *c = CharProps { comment, rev, lang, link, ..f.clone() };
+                });
+                return self.after_edit();
+            }
             Input::Context { page, x, y } => {
                 // Right-click on a marked word: suggestions.
                 let Some(p) = self.layout.hit(page, x, y, Some(self.story)) else { return Task::none() };
@@ -742,6 +815,24 @@ impl App {
                 Task::none()
             }
             Then::OpenPath(p) => self.open_path(p),
+            Then::Template(i) => {
+                let t = &crate::templates::all()[i];
+                self.load((t.build)(), None);
+                self.status = format!("New document from “{}”", t.name);
+                self.after_edit()
+            }
+            // A template becomes a new untitled document, so saving never overwrites it.
+            Then::UserTemplate(p) => match io::open(&p) {
+                Ok(d) => {
+                    self.load(d, None);
+                    self.status = format!("New document from {}", p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default());
+                    self.after_edit()
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::Error(format!("Could not open {}: {e}", p.display())));
+                    Task::none()
+                }
+            },
             Then::Quit => {
                 if let Some(r) = self.recovery.take() {
                     io::drop_recovery(&r);
@@ -772,6 +863,12 @@ impl App {
             };
         }
         match io::open(&p) {
+            Ok(d) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dotx")) => {
+                // A Word template opens as a new, untitled document based on it (as in Word).
+                self.load(d, None);
+                self.status = format!("New document from {}", p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default());
+                self.after_edit()
+            }
             Ok(d) => {
                 let docx = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("docx"));
                 self.load(d, Some(p));
@@ -911,6 +1008,46 @@ impl App {
             AskIskra => return self.ask(String::new()),
             Share => self.pop = Some(Pop::Share),
             Ai(i) => return self.ask(chrome::AI_CHIPS[i as usize].into()),
+            Templates => {
+                self.render_thumbs();
+                self.dialog = Some(Dialog::Templates(0));
+            }
+            SaveTemplate => {
+                let dir = crate::templates::user_dir();
+                let name = self.doc_name();
+                let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Template".into());
+                let file = dir.join(format!("{stem}.dotx"));
+                self.status = match std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| io::save(&self.ed.doc, &file)) {
+                    Ok(()) => format!("Saved as template {}", file.display()),
+                    Err(e) => format!("Could not save the template: {e}"),
+                };
+                self.thumbs.remove(&file.display().to_string());
+            }
+            FormatPainter => {
+                self.painter = if self.painter.is_some() { None } else { Some(self.ed.caret_props()) };
+                self.status = if self.painter.is_some() { "Select text to paint the formatting on".into() } else { String::new() };
+            }
+            ChangeCase => {
+                let t = ed.selected_text();
+                if t.is_empty() {
+                    return Task::none();
+                }
+                let title = |t: &str| {
+                    let mut up = true;
+                    t.chars().map(|c| {
+                        let r: String = if up { c.to_uppercase().collect() } else { c.to_lowercase().collect() };
+                        up = !c.is_alphanumeric();
+                        r
+                    }).collect::<String>()
+                };
+                let new = if t == t.to_lowercase() { t.to_uppercase() } else if t == t.to_uppercase() { title(&t) } else { t.to_lowercase() };
+                // ponytail: retyped with the formatting at its start; mixed formatting inside is lost.
+                let start = ed.sel.ordered().0.clone();
+                ed.insert_text(&new);
+                ed.sel = Sel { anchor: start, focus: ed.sel.focus.clone() };
+            }
+            LineSpace => self.pop = Some(Pop::Spacing),
+            Symbol => self.pop = Some(Pop::Symbol),
         }
         self.caret_on = true;
         self.after_edit()
@@ -1190,6 +1327,8 @@ impl cosmic::Application for App {
             ai_busy: false,
             ai_sel: None,
             ai_waiting: None,
+            painter: None,
+            thumbs: HashMap::new(),
         };
         app.cache.lock().unwrap().raster.paper = Some(style::PAPER_RGB);
         app.refresh_styles();
@@ -1209,6 +1348,7 @@ impl cosmic::Application for App {
     fn header_start(&self) -> Vec<Element<'_, Message>> {
         use menu::Item as I;
         let b = |l: &'static str, a: Action| I::Button(l, None, a);
+        let bi = |l: &'static str, svg: &'static str, a: Action| I::Button(l, Some(style::handle(svg)), a);
         vec![
             widget::responsive_menu_bar()
                 .item_height(menu::ItemHeight::Dynamic(36))
@@ -1223,32 +1363,34 @@ impl cosmic::Application for App {
                         (
                             "File",
                             vec![
-                                b("New", Action::New),
-                                b("Open…", Action::Open),
+                                bi("New", style::FILE_PLUS, Action::New),
+                                bi("New from template…", style::TEMPLATE, Action::Templates),
+                                bi("Open…", style::FOLDER, Action::Open),
                                 I::Divider,
-                                b("Save", Action::Save),
-                                b("Save as…", Action::SaveAs),
+                                bi("Save", style::SAVE, Action::Save),
+                                bi("Save as…", style::SAVE, Action::SaveAs),
+                                bi("Save as template", style::TEMPLATE, Action::SaveTemplate),
                                 I::Folder("Export", vec![b("PDF…", Action::ExportPdf), b("Markdown…", Action::ExportMd), b("Plain text…", Action::ExportTxt)]),
                                 I::Divider,
-                                b("Properties", Action::Info),
+                                bi("Properties", style::INFO, Action::Info),
                                 I::Divider,
-                                b("Quit", Action::Quit),
+                                bi("Quit", style::LOG_OUT, Action::Quit),
                             ],
                         ),
                         (
                             "Edit",
                             vec![
-                                b("Undo", Action::Undo),
-                                b("Redo", Action::Redo),
+                                bi("Undo", style::UNDO, Action::Undo),
+                                bi("Redo", style::REDO, Action::Redo),
                                 I::Divider,
-                                b("Cut", Action::Cut),
-                                b("Copy", Action::Copy),
-                                b("Paste", Action::Paste),
-                                b("Paste as plain text", Action::PastePlain),
-                                b("Select all", Action::SelectAll),
+                                bi("Cut", style::SCISSORS, Action::Cut),
+                                bi("Copy", style::COPY, Action::Copy),
+                                bi("Paste", style::PASTE, Action::Paste),
+                                bi("Paste as plain text", style::PASTE, Action::PastePlain),
+                                bi("Select all", style::SELECT_ALL, Action::SelectAll),
                                 I::Divider,
-                                b("Find…", Action::Find),
-                                b("Replace…", Action::Replace),
+                                bi("Find…", style::SEARCH, Action::Find),
+                                bi("Replace…", style::REPLACE, Action::Replace),
                             ],
                         ),
                     ],
@@ -1267,6 +1409,7 @@ impl cosmic::Application for App {
         let field = |i: usize, label: &'static str, v: &str| text_input(label, v.to_string()).on_input(move |s| Message::Field(i, s)).on_submit(|_| Message::DialogOk);
         Some(match d {
             Dialog::Files(b) => b.view(Message::Files),
+            Dialog::Templates(cat) => self.template_gallery(*cat),
             Dialog::Table { rows, cols } => widget::dialog()
                 .title("Insert table")
                 .control(widget::Row::new().spacing(12).push(widget::Column::new().push(text::caption("Rows")).push(field(0, "Rows", rows))).push(widget::Column::new().push(text::caption("Columns")).push(field(1, "Columns", cols))))
@@ -1463,6 +1606,27 @@ impl cosmic::Application for App {
                 self.pop = None;
                 self.ed.set_char(move |p| p.highlight = c);
                 return self.after_edit();
+            }
+            Message::Spacing(v) => {
+                self.pop = None;
+                self.ed.set_para(move |p| p.line = Some(LineSpacing::Auto(v)));
+                return self.after_edit();
+            }
+            Message::InsertText(t) => {
+                self.pop = None;
+                self.ed.insert_text(&t);
+                return self.after_edit();
+            }
+            Message::TemplateCat(i) => self.dialog = Some(Dialog::Templates(i)),
+            Message::Template(i) => {
+                self.dialog = None;
+                return self.guard(Then::Template(i));
+            }
+            Message::UserTemplate(i) => {
+                self.dialog = None;
+                if let Some((_, p)) = crate::templates::user().into_iter().nth(i) {
+                    return self.guard(Then::UserTemplate(p));
+                }
             }
             Message::Pop(p) => self.pop = p,
             Message::Panel(p) => {

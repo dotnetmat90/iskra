@@ -571,3 +571,62 @@ fn deep_nesting_is_cut() {
     let root = crate::io::xml::parse(x.as_bytes()).unwrap();
     assert_eq!(root.child("body").unwrap().els().last().unwrap().text(), "after");
 }
+
+/// Every built-in template builds, lays out and survives a .docx round trip.
+#[test]
+fn templates_build_layout_round_trip() {
+    let all = crate::templates::all();
+    assert_eq!(all[0].id, "blank");
+    let mut fs = cosmic_text::FontSystem::new();
+    let mut ids = std::collections::HashSet::new();
+    for t in all {
+        assert!(ids.insert(t.id), "duplicate id {}", t.id);
+        assert!(crate::templates::CATEGORIES.contains(&t.category), "{}: category {}", t.id, t.category);
+        let d = (t.build)();
+        let l = Engine::new().document(&mut fs, &d);
+        assert!(!l.pages.is_empty(), "{}: no pages", t.id);
+        let back = docx::read(&docx::write(&d).unwrap()).unwrap();
+        assert_eq!(back.plain_text(), d.plain_text(), "{}: text changed in .docx", t.id);
+    }
+}
+
+/// .dotx: saved with the template content type, opened like a .docx.
+#[test]
+fn dotx_save_open() {
+    let d = (crate::templates::all().iter().find(|t| t.id == "invoice").unwrap().build)();
+    let dir = std::env::temp_dir().join(format!("iskra-dotx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Faktura.dotx");
+    crate::io::save(&d, &path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let ct = |b: &[u8]| {
+        use std::io::Read;
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(b.to_vec())).unwrap();
+        let mut s = String::new();
+        z.by_name("[Content_Types].xml").unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    assert!(ct(&bytes).contains("application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"));
+    assert!(!ct(&docx::write(&d).unwrap()).contains("template.main"));
+    let back = crate::io::open(&path).unwrap();
+    assert_eq!(back.plain_text(), d.plain_text());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// First-page previews of every template as PNGs, for looking at them:
+/// `ISKRA_PREVIEW_DIR=/tmp/p cargo test --release template_previews -- --ignored`.
+#[test]
+#[ignore]
+fn template_previews() {
+    let dir = std::path::PathBuf::from(std::env::var("ISKRA_PREVIEW_DIR").expect("ISKRA_PREVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut fs = cosmic_text::FontSystem::new();
+    let mut r = crate::render::raster::Raster::default();
+    r.paper = Some((0xFFFFFF, 0x000000));
+    for t in crate::templates::all() {
+        let d = (t.build)();
+        let l = Engine::new().document(&mut fs, &d);
+        let pm = r.page(&mut fs, &d.media, &l.pages[0], 1.0).unwrap();
+        pm.save_png(dir.join(format!("{}.png", t.id))).unwrap();
+    }
+}

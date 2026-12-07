@@ -90,6 +90,12 @@ const LABELS: &[(Action, &str)] = {
         (Review, "Comments and changes"),
         (AskIskra, "Ask Iskra"),
         (Share, "Share"),
+        (Templates, "New from template"),
+        (SaveTemplate, "Save as template"),
+        (FormatPainter, "Format painter"),
+        (ChangeCase, "Change case"),
+        (LineSpace, "Line spacing"),
+        (Symbol, "Symbol"),
     ]
 };
 
@@ -138,15 +144,46 @@ fn text_tool<'a>(a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
     button::custom(t).height(Length::Fixed(style::TARGET)).padding([0, 14]).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press_maybe(enabled.then_some(Message::Act(a))).into()
 }
 
-/// A 44 px tool with an icon and its label (Insert's main objects, as in Word).
-fn labelled_tool<'a>(svg: &'static str, a: Action) -> Element<'a, Message> {
-    let row = widget::Row::new().spacing(8).align_y(Alignment::Center).push(style::icon(svg).size(20)).push(text(label(a)).size(style::FS_CONTROL));
-    button::custom(container(row).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 14]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Act(a)).into()
+/// A large ribbon button: the icon over the label (Word's "Paste", "Table"…), two rows tall.
+fn big<'a>(svg: &'static str, a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
+    let col = widget::Column::new().spacing(6).align_x(Alignment::Center).push(style::icon(svg).size(24)).push(text(label(a)).size(style::FS_CONTROL).align_x(Alignment::Center));
+    button::custom(container(col).center_y(Length::Fill))
+        .height(Length::Fixed(2.0 * style::TARGET + 4.0))
+        .padding([0, 10])
+        .class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON))
+        .on_press_maybe(enabled.then_some(Message::Act(a)))
+        .into()
 }
 
-fn sep<'a>() -> Element<'a, Message> {
-    let line = container(widget::space::horizontal().width(Length::Fixed(1.0)).height(Length::Fixed(24.0))).class(style::surface(style::LINE, 0.0, None));
-    container(line).padding([0, 4]).into()
+/// A small ribbon button: icon and label in one 44 px row.
+fn small<'a>(svg: &'static str, a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
+    let row = widget::Row::new().spacing(8).align_y(Alignment::Center).push(style::icon(svg).size(18)).push(text(label(a)).size(style::FS_CONTROL));
+    button::custom(container(row).height(Length::Fill).align_y(Alignment::Center))
+        .height(Length::Fixed(style::TARGET))
+        .padding([0, 12])
+        .class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON))
+        .on_press_maybe(enabled.then_some(Message::Act(a)))
+        .into()
+}
+
+fn row<'a>(items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    widget::Row::with_children(items).spacing(2).align_y(Alignment::Center).into()
+}
+
+/// Two 44 px rows, one over the other.
+fn rows<'a>(top: Vec<Element<'a, Message>>, bottom: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    let r = |v: Vec<Element<'a, Message>>| widget::Row::with_children(v).spacing(2).height(Length::Fixed(style::TARGET)).align_y(Alignment::Center);
+    widget::Column::new().spacing(4).push(r(top)).push(r(bottom)).into()
+}
+
+/// A ribbon group: its tools, its name under them, a hairline after it.
+fn group<'a>(name: &'static str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let col = widget::Column::new()
+        .align_x(Alignment::Center)
+        .spacing(2)
+        .push(container(content).height(Length::Fixed(2.0 * style::TARGET + 4.0)).align_y(Alignment::Center))
+        .push(text(name).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3)));
+    widget::Row::new().push(container(col).padding([0, 6])).push(container(widget::space::vertical().width(Length::Fixed(1.0))).height(Length::Fixed(96.0)).class(style::surface(style::LINE, 0.0, None))).into()
 }
 
 fn lang_name(tag: &str) -> String {
@@ -205,7 +242,8 @@ impl App {
             .push(widget::space::horizontal())
             .push(tool_tip(ask, Action::AskIskra, "Ctrl+Shift+I"))
             .push(share);
-        let tools = widget::flex_row(self.tools()).spacing(2).align_items(Alignment::Center);
+        // Scrolls sideways only in narrow windows; the padding keeps its bar off the group names.
+        let tools = widget::scrollable::horizontal(container(widget::Row::with_children(self.tools()).spacing(4).align_y(Alignment::Center)).padding([0, 0, 10, 0]));
         let col = widget::Column::new().push(top).push(container(tools).padding([0, 8, 4, 8]).width(Length::Fill));
         container(col).width(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None)).into()
     }
@@ -216,10 +254,13 @@ impl App {
         container(col).class(style::surface(style::SURFACE_2, style::R_CARD, Some(style::LINE))).into()
     }
 
-    /// The tools of the selected tab.
+    /// The tools of the selected tab, in Word's groups: each group is two 44 px rows (or one
+    /// large button) over its name.
     fn tools(&self) -> Vec<Element<'_, Message>> {
         use Action::*;
         let mut v: Vec<Element<'_, Message>> = Vec::new();
+        let panel_on = |p: Panel| self.panel == Some(p) && self.core.window.show_context;
+        let in_table = self.ed.table_at().is_some();
         match self.tab {
             0 => {
                 let cp = self.ed.caret_props();
@@ -258,77 +299,192 @@ impl App {
                 let color_pop = if self.pop == Some(Pop::Color) { color_pop.popup(self.palette(false)).on_close(Message::Pop(None)) } else { color_pop };
                 let hl = widget::popover(tooltip(button::custom(style::icon(style::HIGHLIGHT).size(20)).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Highlight))), text::body("Highlight"), tooltip::Position::Bottom));
                 let hl = if self.pop == Some(Pop::Highlight) { hl.popup(self.palette(true)).on_close(Message::Pop(None)) } else { hl };
-                v.extend([
-                    icon_tool(style::UNDO, Undo, false, "Ctrl+Z"),
-                    icon_tool(style::REDO, Redo, false, "Ctrl+Shift+Z"),
-                    sep(),
-                    widget::dropdown(style_names, style_sel, Message::Style).width(Length::Fixed(130.0)).into(),
-                    widget::dropdown(fonts, font_sel, Message::Font).width(Length::Fixed(150.0)).into(),
-                    widget::dropdown(sizes, size_sel, Message::Size).width(Length::Fixed(64.0)).into(),
-                    sep(),
-                    letter_tool("B", Bold, cp.bold == Some(true), "Ctrl+B", bold),
-                    letter_tool("I", Italic, cp.italic == Some(true), "Ctrl+I", italic),
-                    icon_tool(style::UNDERLINE, Underline, cp.underline == Some(true), "Ctrl+U"),
-                    icon_tool(style::STRIKE, Strike, cp.strike == Some(true), ""),
-                    color_pop.into(),
-                    hl.into(),
-                    sep(),
-                    icon_tool(style::ALIGN_LEFT, Left, al == Align::Left, "Ctrl+L"),
-                    icon_tool(style::ALIGN_CENTER, Center, al == Align::Center, "Ctrl+E"),
-                    icon_tool(style::ALIGN_RIGHT, Right, al == Align::Right, "Ctrl+R"),
-                    icon_tool(style::JUSTIFY, Justify, al == Align::Justify, "Ctrl+J"),
-                    sep(),
-                    icon_tool(style::LIST, Bullets, listed == Some(true), "Ctrl+Shift+L"),
-                    icon_tool(style::LIST_ORDERED, Numbers, listed == Some(false), ""),
-                    icon_tool(style::OUTDENT, Outdent, false, ""),
-                    icon_tool(style::INDENT, Indent, false, ""),
-                ]);
+                let spacing = widget::popover(icon_tool(style::LINE_SPACING, LineSpace, false, ""));
+                let spacing = if self.pop == Some(Pop::Spacing) { spacing.popup(self.spacing_menu(pp.line)).on_close(Message::Pop(None)) } else { spacing };
+
+                v.push(group("Clipboard", row(vec![
+                    big(style::PASTE, Paste, false, true),
+                    rows(vec![icon_tool(style::SCISSORS, Cut, false, "Ctrl+X"), icon_tool(style::COPY, Copy, false, "Ctrl+C")], vec![icon_tool(style::PAINTBRUSH, FormatPainter, self.painter.is_some(), ""), icon_tool(style::UNDO, Undo, false, "Ctrl+Z")]),
+                ])));
+                v.push(group("Font", rows(
+                    vec![
+                        widget::dropdown(fonts, font_sel, Message::Font).width(Length::Fixed(150.0)).into(),
+                        widget::dropdown(sizes, size_sel, Message::Size).width(Length::Fixed(68.0)).into(),
+                        icon_tool(style::CASE, ChangeCase, false, ""),
+                        icon_tool(style::CLEAR_FORMAT, ClearFormat, false, ""),
+                    ],
+                    vec![
+                        letter_tool("B", Bold, cp.bold == Some(true), "Ctrl+B", bold),
+                        letter_tool("I", Italic, cp.italic == Some(true), "Ctrl+I", italic),
+                        icon_tool(style::UNDERLINE, Underline, cp.underline == Some(true), "Ctrl+U"),
+                        icon_tool(style::STRIKE, Strike, cp.strike == Some(true), ""),
+                        icon_tool(style::SUBSCRIPT, Sub, cp.valign == Some(-1), "Ctrl+="),
+                        icon_tool(style::SUPERSCRIPT, Super, cp.valign == Some(1), "Ctrl+Shift++"),
+                        color_pop.into(),
+                        hl.into(),
+                    ],
+                )));
+                v.push(group("Paragraph", rows(
+                    vec![
+                        icon_tool(style::LIST, Bullets, listed == Some(true), "Ctrl+Shift+L"),
+                        icon_tool(style::LIST_ORDERED, Numbers, listed == Some(false), ""),
+                        icon_tool(style::OUTDENT, Outdent, false, ""),
+                        icon_tool(style::INDENT, Indent, false, ""),
+                        spacing.into(),
+                    ],
+                    vec![
+                        icon_tool(style::ALIGN_LEFT, Left, al == Align::Left, "Ctrl+L"),
+                        icon_tool(style::ALIGN_CENTER, Center, al == Align::Center, "Ctrl+E"),
+                        icon_tool(style::ALIGN_RIGHT, Right, al == Align::Right, "Ctrl+R"),
+                        icon_tool(style::JUSTIFY, Justify, al == Align::Justify, "Ctrl+J"),
+                    ],
+                )));
+                // The style gallery: the first quick styles drawn in their own look, then all styles.
+                let tiles: Vec<Element<'_, Message>> = self.styles.iter().enumerate().take(3).map(|(i, (id, name))| self.style_tile(i, id, name, style_sel == Some(i))).collect();
+                v.push(group("Styles", rows(tiles, vec![widget::dropdown(style_names, style_sel, Message::Style).width(Length::Fixed(280.0)).into()])));
+                v.push(group("Editing", rows(vec![small(style::SEARCH, Find, false, true)], vec![small(style::REPLACE, Replace, false, true)])));
             }
             1 => {
-                for (svg, a) in [(style::TABLE, InsertTable), (style::IMAGE, InsertImage), (style::LINK, Link), (style::COMMENT, Comment)] {
-                    v.push(labelled_tool(svg, a));
-                }
-                v.push(sep());
-                for a in [PageBreak, SectionBreak(false), SectionBreak(true)] {
-                    v.push(text_tool(a, false, true));
-                }
-                v.push(sep());
-                for a in [Footnote, Endnote, CrossRef, PageNum, PageCount, Toc, Header, Footer] {
-                    v.push(text_tool(a, false, true));
-                }
+                v.push(group("Pages", row(vec![big(style::PAGE_BREAK, PageBreak, false, true), big(style::TEMPLATE, Templates, false, true)])));
+                v.push(group("Tables", big(style::TABLE, InsertTable, false, true)));
+                v.push(group("Illustrations", big(style::IMAGE, InsertImage, false, true)));
+                v.push(group("Links", row(vec![big(style::LINK, Link, false, true), big(style::BOOKMARK, CrossRef, false, true)])));
+                v.push(group("Comments", big(style::COMMENT, Comment, false, true)));
+                v.push(group("Header & footer", row(vec![
+                    rows(vec![small(style::PANEL_TOP, Header, false, true)], vec![small(style::PANEL_BOTTOM, Footer, false, true)]),
+                    rows(vec![small(style::HASH, PageNum, false, true)], vec![small(style::SIGMA, PageCount, false, true)]),
+                ])));
+                v.push(group("References", row(vec![
+                    big(style::OUTLINE, Toc, false, true),
+                    rows(vec![small(style::FOOTNOTE, Footnote, false, true)], vec![small(style::FILE_TEXT, Endnote, false, true)]),
+                ])));
+                let sym = widget::popover(big(style::OMEGA, Symbol, false, true));
+                let sym = if self.pop == Some(Pop::Symbol) { sym.popup(self.symbols()).on_close(Message::Pop(None)) } else { sym };
+                v.push(group("Symbols", sym));
             }
             2 => {
-                v.push(text_tool(PageSetup, self.panel == Some(Panel::Page) && self.core.window.show_context, true));
-                v.push(text_tool(Outdent, false, true));
-                v.push(text_tool(Indent, false, true));
-                v.push(sep());
-                let t = self.ed.table_at().is_some();
-                for a in [RowAbove, RowBelow, ColLeft, ColRight, Merge, Split, DelRow, DelCol, DelTable] {
-                    v.push(text_tool(a, false, t));
-                }
+                v.push(group("Page", big(style::RULER, PageSetup, panel_on(Panel::Page), true)));
+                v.push(group("Breaks", rows(vec![small(style::PAGE_BREAK, PageBreak, false, true)], vec![small(style::SECTION, SectionBreak(false), false, true)])));
+                let spacing = widget::popover(small(style::LINE_SPACING, LineSpace, false, true));
+                let spacing = if self.pop == Some(Pop::Spacing) { spacing.popup(self.spacing_menu(self.ed.doc.resolve_para(self.ed.para(&self.ed.sel.focus)).0.line)).on_close(Message::Pop(None)) } else { spacing };
+                v.push(group("Paragraph", row(vec![
+                    rows(vec![small(style::OUTDENT, Outdent, false, true)], vec![small(style::INDENT, Indent, false, true)]),
+                    rows(vec![spacing.into()], vec![small(style::SECTION, SectionBreak(true), false, true)]),
+                ])));
+                v.push(group("Table", row(vec![
+                    rows(vec![small(style::ROW_ABOVE, RowAbove, false, in_table)], vec![small(style::ROW_BELOW, RowBelow, false, in_table)]),
+                    rows(vec![small(style::COL_LEFT, ColLeft, false, in_table)], vec![small(style::COL_RIGHT, ColRight, false, in_table)]),
+                    rows(vec![small(style::MERGE, Merge, false, in_table)], vec![small(style::SPLIT, Split, false, in_table)]),
+                    rows(vec![small(style::TRASH, DelRow, false, in_table)], vec![small(style::TRASH, DelCol, false, in_table)]),
+                    big(style::TRASH, DelTable, false, in_table),
+                ])));
             }
             3 => {
-                v.push(text_tool(Spelling, self.spell_on, true));
-                v.push(text_tool(Track, self.ed.doc.set.track_changes, true));
-                v.push(text_tool(Markup, self.eng.markup(), true));
-                v.push(sep());
-                for a in [Accept, Reject, AcceptAll, RejectAll] {
-                    v.push(text_tool(a, false, true));
-                }
-                v.push(sep());
-                v.push(text_tool(Comment, false, true));
-                v.push(text_tool(Review, self.panel == Some(Panel::Review) && self.core.window.show_context, true));
+                v.push(group("Proofing", big(style::SPELL, Spelling, self.spell_on, true)));
+                v.push(group("Comments", row(vec![big(style::COMMENT, Comment, false, true), big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true)])));
+                v.push(group("Tracking", row(vec![big(style::TRACK, Track, self.ed.doc.set.track_changes, true), big(style::EYE, Markup, self.eng.markup(), true)])));
+                v.push(group("Changes", row(vec![
+                    rows(vec![small(style::CHECK, Accept, false, true)], vec![small(style::CLOSE, Reject, false, true)]),
+                    rows(vec![small(style::CHECK_ALL, AcceptAll, false, true)], vec![small(style::CIRCLE_X, RejectAll, false, true)]),
+                ])));
             }
             _ => {
-                v.push(text_tool(ZoomOut, false, true));
-                v.push(text_tool(ZoomReset, self.zoom == 1.0, true));
-                v.push(text_tool(ZoomIn, false, true));
-                v.push(sep());
-                v.push(text_tool(Review, self.panel == Some(Panel::Review) && self.core.window.show_context, true));
-                v.push(text_tool(Info, self.panel == Some(Panel::Info) && self.core.window.show_context, true));
+                v.push(group("Zoom", row(vec![big(style::ZOOM_OUT, ZoomOut, false, true), big(style::FIT, ZoomReset, self.zoom == 1.0, true), big(style::ZOOM_IN, ZoomIn, false, true)])));
+                v.push(group("Show", row(vec![big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true), big(style::INFO, Info, panel_on(Panel::Info), true)])));
             }
         }
         v
+    }
+
+    /// A style gallery tile: the style's name in its own font, weight and colour (sizes kept to the tile).
+    fn style_tile<'a>(&self, i: usize, id: &str, name: &'a str, on: bool) -> Element<'a, Message> {
+        let (_, c) = self.ed.doc.para_style(Some(id));
+        let c = self.ed.doc.resolve_char(&c, &CharProps::default());
+        let font = cosmic::iced::Font {
+            weight: if c.bold == Some(true) { cosmic::iced::font::Weight::Bold } else { cosmic::iced::font::Weight::Normal },
+            style: if c.italic == Some(true) { cosmic::iced::font::Style::Italic } else { cosmic::iced::font::Style::Normal },
+            ..cosmic::iced::Font::DEFAULT
+        };
+        let t = text(name.to_string()).size(c.size.unwrap_or(11.0).clamp(12.0, 15.0)).font(font).class(cosmic::theme::Text::Color(c.color.filter(|c| *c != 0).map_or(style::INK, rgb)));
+        let tile = container(t).padding([0, 10]).height(Length::Fill).width(Length::Fixed(92.0)).align_y(Alignment::Center).clip(true).class(style::surface(style::PAPER, style::R_SMALL, Some(if on { style::EMBER } else { style::LINE })));
+        tooltip(button::custom(tile).padding(0).height(Length::Fixed(style::TARGET)).class(style::class(style::Kind::Quiet, style::R_SMALL)).on_press(Message::Style(i)), text::body(name.to_string()), tooltip::Position::Bottom).into()
+    }
+
+    fn spacing_menu(&self, cur: Option<LineSpacing>) -> Element<'_, Message> {
+        let cur = match cur {
+            Some(LineSpacing::Auto(v)) => v,
+            _ => 1.0,
+        };
+        let mut col = widget::Column::new().spacing(2).padding(8);
+        for v in [1.0f32, 1.15, 1.5, 2.0, 2.5, 3.0] {
+            let on = (cur - v).abs() < 0.01;
+            col = col.push(button::custom(container(text(format!("{v}")).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).width(Length::Fixed(120.0)).height(Length::Fixed(style::TARGET)).padding([0, 12]).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press(Message::Spacing(v)));
+        }
+        container(col).class(style::surface(style::SURFACE_2, style::R_CARD, Some(style::LINE))).into()
+    }
+
+    /// Symbols Word users reach for most (Insert → Symbol).
+    fn symbols(&self) -> Element<'_, Message> {
+        const SYMS: &str = "©®™€£$¥§¶°±×÷≠≤≥≈∞–—…„”«»•·←→↑↓✓αβπΩµ½¼¾";
+        let mut col = widget::Column::new().spacing(2).padding(8);
+        let chars: Vec<char> = SYMS.chars().collect();
+        for chunk in chars.chunks(8) {
+            let mut r = widget::Row::new().spacing(2);
+            for &c in chunk {
+                r = r.push(button::custom(container(text(c.to_string()).size(16)).center(Length::Fill)).width(Length::Fixed(style::TARGET)).height(Length::Fixed(style::TARGET)).padding(0).class(style::class(style::Kind::Quiet, style::R_SMALL)).on_press(Message::InsertText(c.to_string())));
+            }
+            col = col.push(r);
+        }
+        container(col).class(style::surface(style::SURFACE_2, style::R_CARD, Some(style::LINE))).into()
+    }
+
+    /// File → New from template: Word's gallery, by category, with first-page previews.
+    pub(super) fn template_gallery(&self, cat: usize) -> Element<'_, Message> {
+        use crate::templates;
+        let cats = templates::CATEGORIES;
+        let mut nav = widget::Column::new().spacing(2).width(Length::Fixed(180.0));
+        for (i, c) in cats.iter().chain(std::iter::once(&"My templates")).enumerate() {
+            nav = nav.push(style::row(text(c.to_string()).size(style::FS_CONTROL), i == cat, Some(Message::TemplateCat(i))));
+        }
+        let card = |thumb: Option<&cosmic::widget::image::Handle>, name: String, msg: Message| -> Element<'_, Message> {
+            let img: Element<'_, Message> = match thumb {
+                Some(h) => cosmic::widget::image(h.clone()).width(Length::Fixed(150.0)).into(),
+                None => container(style::icon(style::FILE_TEXT).size(40)).center(Length::Fill).width(Length::Fixed(150.0)).height(Length::Fixed(212.0)).class(style::surface(style::PAPER, 2.0, None)).into(),
+            };
+            let col = widget::Column::new().spacing(8).align_x(Alignment::Center).push(container(img).class(style::surface(style::PAPER, 2.0, Some(style::LINE)))).push(text(name).size(style::FS_CONTROL).width(Length::Fixed(150.0)).align_x(Alignment::Center));
+            button::custom(col).padding(8).class(style::class(style::Kind::Row, style::R_CARD)).on_press(msg).into()
+        };
+        let mut cards: Vec<Element<'_, Message>> = Vec::new();
+        if cat < cats.len() {
+            for (i, t) in templates::all().iter().enumerate().filter(|(_, t)| t.category == cats[cat]) {
+                cards.push(tooltip(card(self.thumbs.get(t.id), t.name.to_string(), Message::Template(i)), text::body(t.description), tooltip::Position::Bottom).into());
+            }
+        } else {
+            for (i, (name, p)) in templates::user().into_iter().enumerate() {
+                cards.push(card(self.thumbs.get(&p.display().to_string()), name, Message::UserTemplate(i)));
+            }
+        }
+        let body: Element<'_, Message> = if cards.is_empty() {
+            widget::Column::new()
+                .spacing(8)
+                .push(style::title("No templates of your own yet"))
+                .push(style::meta(format!("Save a document with File › Save as template; it appears here (from {}). Word .dotx files there show up too.", templates::user_dir().display())))
+                .into()
+        } else {
+            widget::scrollable(widget::flex_row(cards).spacing(12).row_spacing(12)).height(Length::Fill).into()
+        };
+        let head = widget::Row::new()
+            .align_y(Alignment::Center)
+            .push(text("New document").size(style::FS_PANEL_TITLE).font(style::HEADING))
+            .push(widget::space::horizontal())
+            .push(tooltip(button::custom(style::icon(style::CLOSE)).padding(13).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::DialogCancel), text::body("Close   Esc"), tooltip::Position::Bottom));
+        let main = widget::Row::new().spacing(20).push(nav).push(style::hairline(true)).push(body);
+        container(widget::Column::new().spacing(16).push(head).push(main))
+            .padding(24)
+            .width(Length::Fixed(960.0))
+            .height(Length::Fixed(640.0))
+            .class(style::surface(style::SURFACE_1, style::R_PANEL, Some(style::LINE)))
+            .into()
     }
 
     /// The 28 px status bar: page X of Y, words, language, track changes, zoom.
