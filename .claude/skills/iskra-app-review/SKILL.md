@@ -18,11 +18,11 @@ Read DESIGN.md first. Go through every section; report each finding as
       then check that no single view can show two at once.
 - [ ] No gradients, glow, neon, blur on UI surfaces; shadows only on floating panels.
 - [ ] Every AI action (chip, button, answer card) uses the ember tint (`Kind::Ai`, `style::ai()`,
-      `ai_chip()`, `ai::view`). Non-AI actions never use it.
+      `Kind::Ai`, `ai::view`). Non-AI actions never use it.
 - [ ] Activity colours appear only in History; app identity colours only on app marks.
 - [ ] Documents/pages are paper `#F4F1EC` with ink `#2A2622` (`PAPER`, `INK`).
 - [ ] Contrast ≥ 4.5:1 for every text/background pair used. Writer's
-      `contrast_pairs` test (`apps/iskra-writer/src/ui/style.rs`) shows how; add pairs it lacks.
+      `contrast_pairs` test (`apps/iskra-photos/src/style.rs`) shows how; add pairs it lacks.
 - [ ] Colour never carries meaning alone (selected also has a border/fill change, errors have
       words).
 
@@ -85,7 +85,7 @@ Read DESIGN.md first. Go through every section; report each finding as
 
 - [ ] Rust only; libcosmic only (no GTK/Qt/C UI crates); no HTTP/TLS in the app (AI goes through
       `ai::ask`).
-- [ ] Reuses `iskra-photos/src/{style,ipc,ai}.rs` or Writer's style by `#[path]`, no copied
+- [ ] Reuses `iskra-photos/src/{style,ipc,ai}.rs` by `#[path]`, no copied
       token tables.
 - [ ] Blocking work off the UI thread (`ipc::blocking`); root via `pkexec` on a thread.
 - [ ] libcosmic at rev 93eb5d71 (Cargo.lock or `rev =`).
@@ -102,16 +102,6 @@ Read DESIGN.md first. Go through every section; report each finding as
 
 ## Known deviations in the current apps (don't copy them)
 
-- Two style modules disagree (`apps/iskra-photos/src/style.rs` vs `apps/iskra-writer/src/ui/style.rs`):
-  theme `radius_xl` 20 vs 12 (stock libcosmic buttons use it; DESIGN says 12), quiet and danger
-  buttons without the `line` border in Photos, `primary_container_bg` surface-3 vs surface-2.
-- Space Grotesk isn't installed; headings use Inter Display / Inter SemiBold.
-- Only Install has Polish UI strings; Photos, Player, PDF are English-only, and their .desktop
-  files lack `Name[pl]`.
-- Some tool names differ from labels: Photos "Move to trash" → `photos_delete`, "Details" →
-  `photos_show_info`.
-- Writer's `writer_*` tools exist on its socket but aren't in iskra-agent's `tools()` or dispatch.
-- Writer's status bar zoom buttons are under 44 px.
-- `linux/x86_64/build-image.sh` doesn't build Photos, Player, PDF, Writer, Install or History,
-  and its inline mimeapps.list has only Iskra Run's types.
-- Writer's .desktop lives in `linux/files/usr/share/applications/`, the others in `apps/*/data/`.
+- Only Install has Polish UI strings; Photos, Player, PDF, Writer, Settings and Drivers are
+  English-only inside (their .desktop files have `Name[pl]`).
+- Writer's ribbon has no group labels (Word's Clipboard, Font, Paragraph, Styles) and no ruler.

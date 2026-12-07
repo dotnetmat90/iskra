@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Iskra Photos
+Name[pl]=Iskra Zdjęcia
 GenericName=Image viewer
+GenericName[pl]=Przeglądarka obrazów
 Comment=View, rotate and share pictures; slideshows
+Comment[pl]=Oglądaj, obracaj i udostępniaj zdjęcia; pokazy slajdów
 Exec=iskra-photos %f
 Icon=image-viewer
 Categories=Graphics;Viewer;Photography;

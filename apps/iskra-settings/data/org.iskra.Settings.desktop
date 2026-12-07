@@ -6,5 +6,5 @@ Comment=Appearance, history and privacy, drivers, updates and snapshots
 Comment[pl]=Wygląd, historia i prywatność, sterowniki, aktualizacje i migawki
 Exec=iskra-settings
 Icon=preferences-system
-Keywords=settings;appearance;theme;accent;dark;light;scale;history;privacy;drivers;updates;snapshots;
+Keywords=settings;appearance;theme;dark;light;scale;history;privacy;drivers;updates;snapshots;
 Categories=Settings;System;

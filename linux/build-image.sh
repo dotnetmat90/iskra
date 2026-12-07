@@ -50,7 +50,7 @@ install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT
 # Drivers (iskra-hw): Settings opens it; on ARM there is nothing to choose, so no service or firmware.
 install -Dm644 "$REPO/apps/iskra-hw/data/org.iskra.Drivers.desktop" "$MNT/usr/share/applications/org.iskra.Drivers.desktop"
 # Photos, Player, PDF (pure Rust; Player and PDF include iskra-photos/src/{ipc,style,ai}.rs by relative path).
-for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player iskra-pdf/data/org.iskra.PDF; do
+for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player iskra-pdf/data/org.iskra.PDF iskra-writer/data/org.iskra.Writer; do
     install -Dm644 "$REPO/apps/$d.desktop" "$MNT/usr/share/applications/${d##*/}.desktop"; done
 install -Dm644 "$HERE/hangover/PKGBUILD" "$B/hangover/PKGBUILD"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs

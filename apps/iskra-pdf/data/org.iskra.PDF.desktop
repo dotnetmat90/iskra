@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Iskra PDF
+Name[pl]=Iskra PDF
 GenericName=PDF viewer
+GenericName[pl]=Przeglądarka PDF
 Comment=Read PDF documents: search, outline, dark mode
+Comment[pl]=Czytaj dokumenty PDF: wyszukiwanie, spis treści, tryb ciemny
 Exec=iskra-pdf %f
 Icon=document-viewer
 Categories=Office;Viewer;Graphics;

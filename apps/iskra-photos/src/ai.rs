@@ -1,5 +1,5 @@
-//! AI for Photos, Player and PDF through iskra-agent's `ai_ask` tool. The agent alone holds the
-//! user's API key and makes the web calls, so the apps have no HTTP or TLS code. Player and PDF
+//! AI for the Iskra apps (Photos, Player, PDF, Writer) through iskra-agent's `ai_ask` tool. The agent alone holds the
+//! user's API key and makes the web calls, so the apps have no HTTP or TLS code. The other apps
 //! include this file by path, like ipc.rs.
 #![allow(dead_code)]
 
@@ -78,7 +78,7 @@ pub fn scratch(app: &str) -> PathBuf {
 
 /// The AI answer in a side panel: what was asked, then the answer (or why there is none).
 pub fn view<'a, M: 'a>(s: Option<&State>) -> cosmic::Element<'a, M> {
-    use crate::style;
+    use super::style;
     use cosmic::iced::Length;
     use cosmic::widget::{self, text};
     let (title, body, color) = match s {

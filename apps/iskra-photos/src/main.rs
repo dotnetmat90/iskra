@@ -246,7 +246,7 @@ impl App {
             "photos_flip" => Msg::Edit(if r.str("axis") == Some("vertical") { Op::FlipV } else { Op::FlipH }),
             "photos_save" => Msg::Save,
             "photos_slideshow" => Msg::Slideshow(r.flag("on").unwrap_or(!self.slideshow)),
-            "photos_show_info" => Msg::Info(r.flag("on").unwrap_or(!self.info)),
+            "photos_details" => Msg::Info(r.flag("on").unwrap_or(!self.info)),
             "photos_crop" => match r.str("ratio").and_then(|s| s.split_once(':')).and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?))) {
                 Some((a, b)) if a > 0 && b > 0 => Msg::Edit(Op::Crop(a, b)),
                 _ => return self.answer(r, Err("give ratio as width:height, e.g. 1:1, 4:3, 3:2 or 16:9".into())),
@@ -264,7 +264,7 @@ impl App {
                 }
                 return self.update(Msg::Ai(a));
             }
-            "photos_delete" => Msg::Delete,
+            "photos_trash" => Msg::Delete,
             "photos_set_wallpaper" => Msg::Wallpaper,
             "photos_open_with" => {
                 let Some(p) = self.files.get(self.idx).cloned() else { return self.answer(r, Err("no picture is open".into())) };

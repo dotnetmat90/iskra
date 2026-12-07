@@ -122,24 +122,30 @@ fn tool_tip<'a>(content: impl Into<Element<'a, Message>>, a: Action, keys: &str)
 }
 
 /// A 44 px icon tool.
-fn icon_tool<'a>(icon: &'static str, a: Action, on: bool, keys: &str) -> Element<'a, Message> {
-    tool_tip(button::custom(widget::icon::from_name(icon).size(20).icon()).padding(12).class(style::tool(on)).on_press(Message::Act(a)), a, keys)
+fn icon_tool<'a>(svg: &'static str, a: Action, on: bool, keys: &str) -> Element<'a, Message> {
+    tool_tip(button::custom(style::icon(svg).size(20)).padding(12).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press(Message::Act(a)), a, keys)
 }
 
 /// A 44 px tool showing a letter (B, I, list marks).
 fn letter_tool<'a>(l: &'static str, a: Action, on: bool, keys: &str, font: cosmic::iced::Font) -> Element<'a, Message> {
     let t = text(l).font(font).size(16).width(Length::Fixed(20.0)).height(Length::Fixed(20.0)).align_x(Alignment::Center).align_y(Alignment::Center);
-    tool_tip(button::custom(t).padding(12).class(style::tool(on)).on_press(Message::Act(a)), a, keys)
+    tool_tip(button::custom(t).padding(12).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press(Message::Act(a)), a, keys)
 }
 
 /// A 44 px labelled tool; sized by its label, so longer Polish labels fit.
 fn text_tool<'a>(a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
     let t = container(text(label(a)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center);
-    button::custom(t).height(Length::Fixed(style::TARGET)).padding([0, 14]).class(style::tool(on)).on_press_maybe(enabled.then_some(Message::Act(a))).into()
+    button::custom(t).height(Length::Fixed(style::TARGET)).padding([0, 14]).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press_maybe(enabled.then_some(Message::Act(a))).into()
+}
+
+/// A 44 px tool with an icon and its label (Insert's main objects, as in Word).
+fn labelled_tool<'a>(svg: &'static str, a: Action) -> Element<'a, Message> {
+    let row = widget::Row::new().spacing(8).align_y(Alignment::Center).push(style::icon(svg).size(20)).push(text(label(a)).size(style::FS_CONTROL));
+    button::custom(container(row).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 14]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Act(a)).into()
 }
 
 fn sep<'a>() -> Element<'a, Message> {
-    let line = container(widget::space::horizontal().width(Length::Fixed(1.0)).height(Length::Fixed(24.0))).class(style::hairline());
+    let line = container(widget::space::horizontal().width(Length::Fixed(1.0)).height(Length::Fixed(24.0))).class(style::surface(style::LINE, 0.0, None));
     container(line).padding([0, 4]).into()
 }
 
@@ -187,9 +193,9 @@ impl App {
         let ask = button::custom(container(widget::Row::new().spacing(8).align_y(Alignment::Center).push(spark()).push(text(label(Action::AskIskra)).size(style::FS_CONTROL))).height(Length::Fill).align_y(Alignment::Center))
             .height(Length::Fixed(style::TARGET))
             .padding([0, 16])
-            .class(style::ai())
+            .class(style::class(style::Kind::Ai, style::R_BUTTON))
             .on_press(Message::Act(Action::AskIskra));
-        let share = widget::popover(button::custom(container(text(label(Action::Share)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::secondary()).on_press(Message::Act(Action::Share)));
+        let share = widget::popover(button::custom(container(text(label(Action::Share)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::class(style::Kind::Secondary, style::R_BUTTON)).on_press(Message::Act(Action::Share)));
         let share = if self.pop == Some(Pop::Share) { share.popup(self.share_menu()).on_close(Message::Pop(None)) } else { share };
         let top = widget::Row::new()
             .spacing(8)
@@ -201,13 +207,13 @@ impl App {
             .push(share);
         let tools = widget::flex_row(self.tools()).spacing(2).align_items(Alignment::Center);
         let col = widget::Column::new().push(top).push(container(tools).padding([0, 8, 4, 8]).width(Length::Fill));
-        container(col).width(Length::Fill).class(style::surface(style::SURFACE_1, None, 0.0)).into()
+        container(col).width(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None)).into()
     }
 
     fn share_menu(&self) -> Element<'_, Message> {
-        let item = |a: Action| -> Element<'_, Message> { button::custom(container(text(label(a)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).width(Length::Fixed(220.0)).height(Length::Fixed(style::TARGET)).padding([0, 12]).class(style::tool(false)).on_press(Message::Act(a)).into() };
+        let item = |a: Action| -> Element<'_, Message> { button::custom(container(text(label(a)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).width(Length::Fixed(220.0)).height(Length::Fixed(style::TARGET)).padding([0, 12]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Act(a)).into() };
         let col = widget::Column::new().spacing(2).padding(8).push(item(Action::ExportPdf)).push(item(Action::ExportMd)).push(item(Action::ExportTxt)).push(item(Action::SaveAs));
-        container(col).class(style::surface(style::SURFACE_2, Some(style::LINE), style::R_CARD)).into()
+        container(col).class(style::surface(style::SURFACE_2, style::R_CARD, Some(style::LINE))).into()
     }
 
     /// The tools of the selected tab.
@@ -222,53 +228,65 @@ impl App {
                 let style_names: Vec<String> = self.styles.iter().map(|s| s.1.clone()).collect();
                 let style_sel = self.styles.iter().position(|s| s.0 == style_id);
                 let font = cp.font.as_deref().unwrap_or("Inter").to_string();
-                let font_sel = self.fonts.iter().position(|f| f.eq_ignore_ascii_case(&font));
+                // A font the document names but this system lacks is still shown (Word does too).
+                let mut fonts = self.fonts.clone();
+                let font_sel = Some(fonts.iter().position(|f| f.eq_ignore_ascii_case(&font)).unwrap_or_else(|| {
+                    // Last, so the indices of the installed fonts (Message::Font) stay the same.
+                    fonts.push(font.clone());
+                    fonts.len() - 1
+                }));
                 let size = cp.size.unwrap_or(11.0);
-                let size_sel = SIZES.iter().position(|s| s.parse::<f32>().ok() == Some(size));
+                let mut sizes: Vec<String> = SIZES.iter().map(|s| s.to_string()).collect();
+                let size_sel = Some(SIZES.iter().position(|s| s.parse::<f32>().ok() == Some(size)).unwrap_or_else(|| {
+                    // Last, like a missing font: Message::Size indexes SIZES.
+                    sizes.push(format!("{size}"));
+                    sizes.len() - 1
+                }));
                 let bold = cosmic::iced::Font { weight: cosmic::iced::font::Weight::Bold, ..cosmic::iced::Font::DEFAULT };
                 let italic = cosmic::iced::Font { style: cosmic::iced::font::Style::Italic, ..cosmic::iced::Font::DEFAULT };
                 let al = pp.align.unwrap_or_default();
                 let listed = pp.num.filter(|n| n.0 != 0).map(|(id, lvl)| self.ed.doc.num_level(id, lvl).is_none_or(|l| l.format == NumFormat::Bullet));
-                // "A" in the text's colour; automatic shows in the chrome's own text colour.
-                let a = text("A").size(16).width(Length::Fixed(20.0)).height(Length::Fixed(20.0)).align_x(Alignment::Center).align_y(Alignment::Center);
-                let a = match cp.color.filter(|c| *c != 0) {
-                    Some(c) => a.class(cosmic::theme::Text::Color(rgb(c))),
-                    None => a,
-                };
-                let color_pop = widget::popover(tooltip(button::custom(a).padding(12).class(style::tool(false)).on_press(Message::Pop(Some(Pop::Color))), text::body("Text colour"), tooltip::Position::Bottom));
+                // "A" over a bar in the text's colour, as in Word (a dark blue "A" alone vanishes on graphite).
+                let bar = cp.color.filter(|c| *c != 0).map_or(style::TEXT_2, rgb);
+                let a = widget::Column::new()
+                    .align_x(Alignment::Center)
+                    .push(text("A").size(15).height(Length::Fixed(16.0)))
+                    .push(container(widget::space::horizontal().width(Length::Fixed(18.0)).height(Length::Fixed(3.0))).class(style::surface(bar, 1.0, None)))
+                    .width(Length::Fixed(20.0))
+                    .height(Length::Fixed(20.0));
+                let color_pop = widget::popover(tooltip(button::custom(a).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Color))), text::body("Text colour"), tooltip::Position::Bottom));
                 let color_pop = if self.pop == Some(Pop::Color) { color_pop.popup(self.palette(false)).on_close(Message::Pop(None)) } else { color_pop };
-                let hl = widget::popover(tooltip(button::custom(widget::icon::from_name("text-highlight-symbolic").size(20).icon()).padding(12).class(style::tool(false)).on_press(Message::Pop(Some(Pop::Highlight))), text::body("Highlight"), tooltip::Position::Bottom));
+                let hl = widget::popover(tooltip(button::custom(style::icon(style::HIGHLIGHT).size(20)).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Highlight))), text::body("Highlight"), tooltip::Position::Bottom));
                 let hl = if self.pop == Some(Pop::Highlight) { hl.popup(self.palette(true)).on_close(Message::Pop(None)) } else { hl };
                 v.extend([
-                    icon_tool("edit-undo-symbolic", Undo, false, "Ctrl+Z"),
-                    icon_tool("edit-redo-symbolic", Redo, false, "Ctrl+Shift+Z"),
+                    icon_tool(style::UNDO, Undo, false, "Ctrl+Z"),
+                    icon_tool(style::REDO, Redo, false, "Ctrl+Shift+Z"),
                     sep(),
                     widget::dropdown(style_names, style_sel, Message::Style).width(Length::Fixed(130.0)).into(),
-                    widget::dropdown(self.fonts.clone(), font_sel, Message::Font).width(Length::Fixed(150.0)).into(),
-                    widget::dropdown(&SIZES[..], size_sel, Message::Size).width(Length::Fixed(64.0)).into(),
+                    widget::dropdown(fonts, font_sel, Message::Font).width(Length::Fixed(150.0)).into(),
+                    widget::dropdown(sizes, size_sel, Message::Size).width(Length::Fixed(64.0)).into(),
                     sep(),
                     letter_tool("B", Bold, cp.bold == Some(true), "Ctrl+B", bold),
                     letter_tool("I", Italic, cp.italic == Some(true), "Ctrl+I", italic),
-                    icon_tool("format-text-underline-symbolic", Underline, cp.underline == Some(true), "Ctrl+U"),
-                    icon_tool("format-text-strikethrough-symbolic", Strike, cp.strike == Some(true), ""),
+                    icon_tool(style::UNDERLINE, Underline, cp.underline == Some(true), "Ctrl+U"),
+                    icon_tool(style::STRIKE, Strike, cp.strike == Some(true), ""),
                     color_pop.into(),
                     hl.into(),
                     sep(),
-                    icon_tool("format-justify-left-symbolic", Left, al == Align::Left, "Ctrl+L"),
-                    icon_tool("format-justify-center-symbolic", Center, al == Align::Center, "Ctrl+E"),
-                    icon_tool("format-justify-right-symbolic", Right, al == Align::Right, "Ctrl+R"),
-                    icon_tool("format-justify-fill-symbolic", Justify, al == Align::Justify, "Ctrl+J"),
+                    icon_tool(style::ALIGN_LEFT, Left, al == Align::Left, "Ctrl+L"),
+                    icon_tool(style::ALIGN_CENTER, Center, al == Align::Center, "Ctrl+E"),
+                    icon_tool(style::ALIGN_RIGHT, Right, al == Align::Right, "Ctrl+R"),
+                    icon_tool(style::JUSTIFY, Justify, al == Align::Justify, "Ctrl+J"),
                     sep(),
-                    letter_tool("•", Bullets, listed == Some(true), "Ctrl+Shift+L", cosmic::iced::Font::DEFAULT),
-                    letter_tool("1.", Numbers, listed == Some(false), "", cosmic::iced::Font::DEFAULT),
-                    sep(),
-                    text_tool(InsertTable, false, true),
-                    text_tool(Comment, false, true),
+                    icon_tool(style::LIST, Bullets, listed == Some(true), "Ctrl+Shift+L"),
+                    icon_tool(style::LIST_ORDERED, Numbers, listed == Some(false), ""),
+                    icon_tool(style::OUTDENT, Outdent, false, ""),
+                    icon_tool(style::INDENT, Indent, false, ""),
                 ]);
             }
             1 => {
-                for a in [InsertTable, InsertImage, Link, Comment] {
-                    v.push(text_tool(a, false, true));
+                for (svg, a) in [(style::TABLE, InsertTable), (style::IMAGE, InsertImage), (style::LINK, Link), (style::COMMENT, Comment)] {
+                    v.push(labelled_tool(svg, a));
                 }
                 v.push(sep());
                 for a in [PageBreak, SectionBreak(false), SectionBreak(true)] {
@@ -324,11 +342,12 @@ impl App {
         };
         let sel_words = if self.ed.sel.is_empty() { String::new() } else { format!(" ({} selected)", self.ed.selected_text().split_whitespace().count()) };
         let meta = |s: String| text(s).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3));
-        let small = |s: String, m: Message| button::custom(meta(s)).padding([2, 8]).class(style::tool(false)).on_press(m);
+        // 44 px targets (DESIGN §4): the status bar is as tall as one.
+        let small = |s: String, m: Message| button::custom(container(meta(s)).center(Length::Fill)).height(Length::Fill).width(Length::Shrink).padding([0, 14]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(m);
         let row = widget::Row::new()
             .spacing(16)
             .padding([0, 12])
-            .height(Length::Fixed(style::STATUS_BAR))
+            .height(Length::Fixed(style::TARGET))
             .align_y(Alignment::Center)
             .push(meta(format!("Page {} of {}", page + 1, self.layout.pages.len().max(1))))
             .push(meta(format!("{words} words{sel_words}")))
@@ -339,7 +358,7 @@ impl App {
             .push(small("−".into(), Message::Act(Action::ZoomOut)))
             .push(small(format!("{:.0} %", self.zoom * 100.0), Message::Act(Action::ZoomReset)))
             .push(small("+".into(), Message::Act(Action::ZoomIn)));
-        widget::Column::new().push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::hairline())).push(container(row).width(Length::Fill).class(style::surface(style::SURFACE_1, None, 0.0))).into()
+        widget::Column::new().push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::surface(style::LINE, 0.0, None))).push(container(row).width(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None))).into()
     }
 
     /// The 340 px right side panel, when one is open.
@@ -357,10 +376,10 @@ impl App {
         let head = widget::Row::new()
             .align_y(Alignment::Center)
             .push(text(title).size(style::FS_PANEL_TITLE).width(Length::Fill))
-            .push(tooltip(button::custom(widget::icon::from_name("window-close-symbolic").size(18).icon()).padding(13).class(style::tool(false)).on_press(Message::Panel(None)), text::body("Close panel   Esc"), tooltip::Position::Bottom));
+            .push(tooltip(button::custom(style::icon(style::CLOSE)).padding(13).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Panel(None)), text::body("Close panel   Esc"), tooltip::Position::Bottom));
         let col = widget::Column::new().spacing(16).padding([16, 20]).push(head).push(widget::scrollable(content).height(Length::Fill));
-        let panel = container(col).width(Length::Fixed(style::SIDE_PANEL)).height(Length::Fill).class(style::surface(style::SURFACE_1, None, 0.0));
-        let line = container(widget::space::vertical().width(Length::Fixed(1.0))).height(Length::Fill).class(style::hairline());
+        let panel = container(col).width(Length::Fixed(style::SIDE_PANEL)).height(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None));
+        let line = container(widget::space::vertical().width(Length::Fixed(1.0))).height(Length::Fill).class(style::surface(style::LINE, 0.0, None));
         Some(widget::Row::new().push(line).push(panel).into())
     }
 
@@ -368,13 +387,13 @@ impl App {
     fn iskra_panel(&self) -> Element<'_, Message> {
         let target = if self.ed.sel.is_empty() { "the paragraph at the caret" } else { "the selected text" };
         let chips: Vec<Element<'_, Message>> = (0..AI_CHIPS.len() as u8)
-            .map(|i| button::custom(text(AI_CHIPS[i as usize]).size(style::FS_CONTROL)).padding([13, 16]).class(style::ai_chip()).on_press(Message::Act(Action::Ai(i))).into())
+            .map(|i| button::custom(text(AI_CHIPS[i as usize]).size(style::FS_CONTROL)).padding([13, 16]).class(style::class(style::Kind::Ai, style::R_CHIP)).on_press(Message::Act(Action::Ai(i))).into())
             .collect();
         let mut col = widget::Column::new()
             .spacing(16)
             .push(text(format!("Works on {target}.")).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3)))
             .push(widget::flex_row(chips).spacing(8));
-        let card = |t: String| container(text(t).size(style::FS_BODY)).padding(12).width(Length::Fill).class(style::surface(style::EMBER_TINT, Some(style::EMBER_TINT_LINE), style::R_CARD));
+        let card = |t: String| container(text(t).size(style::FS_BODY)).padding(12).width(Length::Fill).class(style::surface(style::TINT, style::R_CARD, Some(style::TINT_LINE)));
         if self.ai_busy {
             col = col.push(card("Thinking…".into()));
         }
@@ -382,10 +401,10 @@ impl App {
             Some(Ok(t)) => {
                 col = col.push(card(t.clone()));
                 if self.ai_sel.as_ref().is_some_and(|(g, _)| *g == self.ed.generation) {
-                    col = col.push(button::custom(container(text("Replace").size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::ai()).on_press(Message::AiReplace));
+                    col = col.push(button::custom(container(text("Replace").size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::class(style::Kind::Ai, style::R_BUTTON)).on_press(Message::AiReplace));
                 }
             }
-            Some(Err(e)) => col = col.push(text(e.clone()).size(style::FS_BODY).class(cosmic::theme::Text::Color(style::DANGER_TEXT))),
+            Some(Err(e)) => col = col.push(text(e.clone()).size(style::FS_BODY).class(cosmic::theme::Text::Color(style::DANGER))),
             None => {}
         }
         col.push(
@@ -433,7 +452,7 @@ impl App {
         };
         self.ai_reply = None;
         self.ai_busy = true;
-        cosmic::task::future(async move { Message::AiReply(ipc::blocking(move || ask_agent(&full, &text)).await) })
+        cosmic::task::future(async move { Message::AiReply(ipc::blocking(move || ai::ask(&full, Some(&text), &[], false).map(|a| a.text)).await) })
     }
 
     pub(super) fn ai_done(&mut self, r: Result<String, String>) {
@@ -510,26 +529,6 @@ impl App {
             t => r.reply(Err(format!("unknown tool {t}"))),
         }
         Task::none()
-    }
-}
-
-pub const NO_KEY: &str = "Add your AI key in Settings › AI";
-
-/// One ai_ask call on iskra-agent's socket (blocking; run off the UI thread).
-fn ask_agent(prompt: &str, text: &str) -> Result<String, String> {
-    use std::io::{BufRead, BufReader, Write};
-    let sock = ipc::path("iskra-agent");
-    let Ok(mut c) = std::os::unix::net::UnixStream::connect(&sock) else { return Err(NO_KEY.into()) };
-    let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(180)));
-    writeln!(c, "{}", json!({"tool": "ai_ask", "params": {"prompt": prompt, "text": text}})).map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    BufReader::new(c).read_line(&mut line).map_err(|e| format!("Iskra didn't answer: {e}"))?;
-    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    match v.get("error").and_then(|e| e.as_str()) {
-        Some("no_key") => Err(NO_KEY.into()),
-        Some(e) if e.starts_with("unknown tool") => Err(NO_KEY.into()),
-        Some(e) => Err(e.to_string()),
-        None => v["ok"]["text"].as_str().map(String::from).ok_or_else(|| "Iskra sent an empty answer".into()),
     }
 }
 

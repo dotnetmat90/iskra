@@ -2,9 +2,12 @@
 
 mod chrome;
 mod files;
+#[path = "../../../iskra-photos/src/ai.rs"]
+mod ai;
 #[path = "../../../iskra-photos/src/ipc.rs"]
 mod ipc;
 pub mod page;
+#[path = "../../../iskra-photos/src/style.rs"]
 pub mod style;
 
 use crate::doc::*;
@@ -400,7 +403,7 @@ impl App {
     }
 
     fn refresh_styles(&mut self) {
-        self.styles = self.ed.doc.set.styles.iter().filter(|s| s.quick && s.kind == StyleKind::Para).map(|s| (s.id.clone(), s.name.clone())).collect();
+        self.styles = self.ed.doc.set.styles.iter().filter(|s| s.quick && s.kind == StyleKind::Para).map(|s| (s.id.clone(), display_name(&s.name))).collect();
     }
 
     fn relayout(&mut self) {
@@ -412,7 +415,11 @@ impl App {
         if self.fonts.is_empty() {
             self.fonts = self.eng.fonts.list(fs);
         }
+        let t = std::time::Instant::now();
         self.layout = Arc::new(self.eng.document(fs, &self.ed.doc));
+        if timing() {
+            eprintln!("layout {} pages: {:?}", self.layout.pages.len(), t.elapsed());
+        }
         self.laid = Some(self.ed.generation);
         if self.ed.doc.set.styles.len() != self.styles.len() {
             self.refresh_styles();
@@ -1442,7 +1449,8 @@ impl cosmic::Application for App {
                 }
             }
             Message::Size(i) => {
-                let z: f32 = SIZES[i].parse().unwrap_or(11.0);
+                // The last entry may be the document's own size, not in SIZES: already set.
+                let Some(z) = SIZES.get(i).and_then(|s| s.parse::<f32>().ok()) else { return Task::none() };
                 self.ed.set_char(move |c| c.size = Some(z));
                 return self.after_edit();
             }
@@ -1696,8 +1704,20 @@ impl cosmic::Application for App {
     fn view(&self) -> Element<'_, Message> {
         let pages = PageView { layout: &self.layout, media: &self.ed.doc.media, cache: &self.cache, zoom: self.zoom, overlay: self.overlay(), hide: self.dialog.is_some(), on_input: Box::new(Message::Input), id: PAGE_ID.clone() };
         let area = widget::scrollable(Element::from(pages)).id(SCROLL_ID.clone()).on_scroll(Message::Scrolled).width(Length::Fill).height(Length::Fill);
-        let bg = container(area).width(Length::Fill).height(Length::Fill).class(style::surface(style::BG, None, 0.0));
+        let bg = container(area).width(Length::Fill).height(Length::Fill).class(style::surface(style::BG, 0.0, None));
         let body = widget::Row::new().push(bg).push_maybe(self.side_panel());
-        widget::Column::new().push(self.toolbar()).push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::hairline())).push(body).into()
+        widget::Column::new().push(self.toolbar()).push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::surface(style::LINE, 0.0, None))).push(body).into()
     }
+}
+
+/// Word stores its built-in style names in lower case ("heading 1") and shows them capitalised.
+fn display_name(n: &str) -> String {
+    let mut c = n.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// ISKRA_WRITER_TIMING=1 prints layout and page raster times to stderr.
+pub(crate) fn timing() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var_os("ISKRA_WRITER_TIMING").is_some())
 }

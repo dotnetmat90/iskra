@@ -9,42 +9,39 @@ DESIGN.md (repo root) is the source of truth. This skill tells you which code al
 implements it, so you reuse it instead of re-typing hex values. Iskra is Rust-only and
 Linux-only: libcosmic (iced) for app windows, no GTK/Qt/C toolkits.
 
-## 1. Which style module
+## 1. The style module
 
-There are two, both made from DESIGN.md §2–5. Do not write a third.
+There is one: `apps/iskra-photos/src/style.rs`, made from DESIGN.md §2–5. Every app with its
+own window includes it by path (Photos, Player, PDF, Install, Settings, Drivers, Writer; the
+Suite's Grid and Stage will too). Do not write a second one; add what's missing to it.
 
-| Module | Used by | Has |
-|---|---|---|
-| `apps/iskra-photos/src/style.rs` | Photos, Player, PDF, Install (included by path) | tokens, `theme()`, `settings(w,h)`, `Kind` button classes, `tool`, `chip`, `row`, `toolbar`, `fill`, `surface`, `hairline`, `title`/`heading`/`body`/`meta`/`field`, Lucide outline icons (`svg!` consts) |
-| `apps/iskra-writer/src/ui/style.rs` | Writer; meant for the Suite (Grid, Stage) per its header | tokens + size constants (`TARGET`, `R_*`, `FS_*`, `SIDE_PANEL`), `theme()`, `flat`/`primary`/`secondary`/`quiet`/`tool`/`ai`/`ai_chip`/`tab`/`danger`, `surface`, `hairline`, `input(ember)` (ask bar), a 4.5:1 contrast test |
-
-Default for a new standalone app: include Photos' kit (plus `ipc.rs` and `ai.rs`, see §6):
+It has: the tokens, size constants (`TARGET`, `R_*`, `FS_*`, `SIDE_PANEL`), `theme()`,
+`settings(w,h)`, `Kind` button classes and `class(kind, radius)`, `tool`, `chip`, `row`,
+`toolbar`, `fill`, `surface`, `hairline`, `input(ember)` (fields and the ask bar),
+`title`/`heading`/`body`/`meta`/`field`, Lucide outline icons (`svg!` consts) and a 4.5:1
+contrast test.
 
 ```rust
 #[path = "../../iskra-photos/src/style.rs"]
 mod style;
 use style::Kind;
 ```
+(From a module one folder deeper, as Writer's `src/ui/mod.rs`, the path starts `../../../`.)
 
-Suite apps (Grid, Stage): `#[path = "../../iskra-writer/src/ui/style.rs"] mod style;`.
-If you need something only the other module has (e.g. Writer's `input(true)` ask-bar style, or
-size constants), copy that one function into your app with a comment naming its origin; don't
-fork the whole file.
-
-Known differences (prefer DESIGN.md when they disagree; see iskra-app-review):
-- Theme radii: Photos sets `radius_xl = 20`; Writer sets `radius_xl = 12` because libcosmic's
-  stock buttons use `radius_xl` (Writer's comment). DESIGN says buttons are 12, so Writer's is right
-  for stock libcosmic buttons; Photos' own `Kind` buttons pass 12 explicitly, so they're fine.
-- Quiet/danger: DESIGN gives quiet buttons a `line` border; Photos' `Kind::Quiet` (toolbar tools)
-  and `Kind::Danger` have none, Writer's `quiet()`/`danger()` have one. Writer's `tool()` matches Photos' `Quiet`.
-- Icons: Photos embeds Lucide SVGs (1.8 stroke, `style::icon(style::CROP)`); Writer uses
-  freedesktop names (`widget::icon::from_name("edit-undo-symbolic")`). For new apps use Photos'
-  embedded SVGs (theme-independent, DESIGN's 1.8 px stroke). Add new ones with the `svg!` macro
+Notes:
+- Theme radii follow DESIGN: libcosmic's stock buttons use `radius_xl` = 12, inputs and cards 14,
+  dialogs 20. `theme()` also sets libcosmic's "accent text" to text-1, so focused title bars and
+  menus stay neutral: ember is for the one important thing.
+- Buttons: toolbar tools are `Kind::Quiet` (no border, as in Word's ribbon); DESIGN's quiet
+  button with a `line` border outside toolbars is `Kind::Outline`; `Kind::Danger` has the `line`
+  border too.
+- Icons: only the embedded Lucide SVGs (1.8 stroke, `style::icon(style::CROP)`), never
+  freedesktop icon names, so apps look the same under any icon theme. Add new ones with `svg!`
   from Lucide (ISC, `apps/iskra-desktop/icons/LICENSE-lucide`).
-- Headings: Space Grotesk isn't in the image. `style::HEADING` uses "Inter Display" Semibold,
-  Install uses `style::BOLD`. Keep the `ponytail:` note; switch when the font is installed.
+- Headings: `style::HEADING` is Space Grotesk Semibold (variable TTF vendored in
+  linux/files/usr/share/fonts/space-grotesk, OFL); Install uses `style::BOLD`.
 
-## 2. Tokens → code (Photos' names; Writer's in brackets where different)
+## 2. Tokens → code
 
 | DESIGN | Rust const | Use |
 |---|---|---|
@@ -56,12 +53,12 @@ Known differences (prefer DESIGN.md when they disagree; see iskra-app-review):
 | text-1..4 | `TEXT_1`..`TEXT_4` | primary, headings, metadata (≥12 px), hints/disabled |
 | ember `#FF7A2F` | `EMBER` | focus ring, selection border, the ONE primary button |
 | ember-soft | `EMBER_SOFT` | selected row/tab/toggle fill (`Kind::On`, `Kind::Selected`) |
-| ember-tint + line + text | `TINT`, `TINT_LINE`, `TINT_TEXT` [`EMBER_TINT*`] | every AI chip/button/answer |
+| ember-tint + line + text | `TINT`, `TINT_LINE`, `TINT_TEXT` | every AI chip/button/answer |
 | ember-text | `EMBER_TEXT` | links |
 | on-ember | `ON_EMBER` | text on the primary button |
-| danger-text | `DANGER` [`DANGER_TEXT`] | destructive button text, error lines |
-| paper / ink | `PAPER`, `INK` [`PAPER_TEXT`] | document pages only |
-| close hover `#C4453A` | `.destructive(...)` in `theme()` [`CLOSE_HOVER`] | |
+| danger-text | `DANGER` | destructive button text, error lines |
+| paper / ink | `PAPER`, `INK` (`PAPER_RGB` for rasterisers) | document pages only |
+| close hover `#C4453A` | `CLOSE_HOVER`, set as `.destructive(...)` in `theme()` | |
 
 Never write a raw hex in an app. Activity colours (`#8C6BFF` etc.) are History-only; app
 identity colours (DESIGN §2) are for app marks, not UI.
@@ -77,10 +74,10 @@ cosmic::app::run::<App>(style::settings(1180., 780.), arg)
 text tints, radii; so libcosmic's own widgets (dropdowns, togglers, sliders, text inputs,
 focus rings) come out in Iskra colours too.
 
-Settings and Drivers (`apps/iskra-settings`, `apps/iskra-hw`) instead use `Settings::default()`
-plus stock `settings::section()`/`button::suggested`; they follow the user's COSMIC theme, which
-Settings itself writes (`set_theme`: accent and `window_hint`, dark + light). That's fine for
-settings-style pages; any app with its own toolbar/canvas uses `style::settings`.
+Settings and Drivers (`apps/iskra-settings`, `apps/iskra-hw`) also use `style::settings`, with
+stock `settings::section()`/togglers/`button::suggested` that the theme colours. Settings writes
+the COSMIC theme for every other app (`set_theme`: ember accent and `window_hint`, dark + light);
+there is no accent picker, DESIGN allows only ember.
 
 ## 4. Components (all from `apps/iskra-photos/src/style.rs` unless noted)
 
@@ -102,7 +99,7 @@ under; `style::fill()` pushes the rest right. Order seen in Photos/PDF: open, na
 tools, AI tool, fill, primary, view toggles, danger last.
 
 **Chips**: `style::chip("Describe this photo", Kind::Ai, msg)` gives a pill (radius 999), 13 px,
-44 px tall, spark icon for `Kind::Ai`. Writer: `button::custom(text(..).size(FS_CONTROL)).padding([13,16]).class(style::ai_chip())`.
+44 px tall, spark icon for `Kind::Ai`. Writer's chips: `button::custom(..).class(style::class(Kind::Ai, style::R_CHIP))`.
 
 **List rows**: `style::row(content, selected, msg)`: 44 px, full width, radius 10, ember-soft when
 selected. Rows are separated by spacing or `hairline`, never cards inside cards.

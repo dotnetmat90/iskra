@@ -6,19 +6,19 @@
 //! and pacman through pkexec (cosmic-osd is the session's polkit agent). Everything else (displays,
 //! Wi-Fi, keyboard, users) stays in COSMIC Settings, one button away.
 
+#[path = "../../iskra-photos/src/style.rs"]
+mod style;
+
 use cosmic::app::Task;
 use cosmic::cosmic_config::CosmicConfigEntry;
 use cosmic::cosmic_theme::palette::Srgb;
 use cosmic::cosmic_theme::{Theme, ThemeBuilder, ThemeMode};
-use cosmic::iced::{Background, Border, Color, Length, Size};
+use cosmic::iced::Length;
 use cosmic::widget::{self, button, nav_bar, settings, text};
 use cosmic::{executor, ApplicationExt, Core, Element};
 use serde_json::Value;
 use std::process::{Command, Stdio};
 
-/// Ember first (DESIGN.md's accent), then the activity colours and a blue.
-const ACCENTS: [(&str, u32); 5] =
-    [("Ember", 0xFF7A2F), ("Violet", 0x8C6BFF), ("Teal", 0x3DC9A0), ("Amber", 0xE8A23D), ("Blue", 0x4C9BFF)];
 /// A page: a column in libcosmic's theme (iced's own Theme is the default otherwise).
 type Col<'a> = widget::Column<'a, Msg, cosmic::Theme, cosmic::Renderer>;
 
@@ -26,8 +26,7 @@ const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 const SCALE_LABELS: [&str; 5] = ["100 %", "125 %", "150 %", "175 %", "200 %"];
 
 fn main() {
-    let s = cosmic::app::Settings::default().size(Size::new(900., 640.));
-    if let Err(e) = cosmic::app::run::<Ui>(s, ()) {
+    if let Err(e) = cosmic::app::run::<Ui>(style::settings(900., 640.), ()) {
         eprintln!("iskra-settings: {e}");
         std::process::exit(1);
     }
@@ -51,7 +50,6 @@ enum Mode {
 
 #[derive(Clone, Debug)]
 enum Msg {
-    Accent(u32),
     Mode(Mode),
     Scale(usize),
     Pause(bool),
@@ -74,7 +72,6 @@ struct Output {
 struct Ui {
     core: Core,
     nav: nav_bar::Model,
-    accent: u32,
     mode: Mode,
     output: Option<Output>,
     scale: Option<usize>,
@@ -123,7 +120,6 @@ impl cosmic::Application for Ui {
         let mut ui = Ui {
             core,
             nav,
-            accent: accent(),
             mode: mode(),
             output,
             scale,
@@ -151,10 +147,6 @@ impl cosmic::Application for Ui {
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Accent(c) => {
-                self.accent = c;
-                self.status = set_theme(Some(c)).err().unwrap_or_default();
-            }
             Msg::Mode(m) => {
                 self.mode = m;
                 self.status = set_mode(m).err().unwrap_or_default();
@@ -226,14 +218,8 @@ impl cosmic::Application for Ui {
 
 impl Ui {
     fn appearance(&self) -> Col<'_> {
-        let mut swatches = widget::row::with_capacity(ACCENTS.len()).spacing(8);
-        for (_, c) in ACCENTS {
-            swatches = swatches.push(swatch(c, c == self.accent));
-        }
-        let name = ACCENTS.iter().find(|a| a.1 == self.accent).map_or("Custom", |a| a.0);
         let look = settings::section()
             .title("Look")
-            .add(settings::item::builder("Accent colour").description(name).control(swatches))
             .add(settings::item::builder("Dark").radio(Mode::Dark, Some(self.mode), Msg::Mode))
             .add(settings::item::builder("Light").radio(Mode::Light, Some(self.mode), Msg::Mode))
             .add(
@@ -382,28 +368,6 @@ fn more<'a>() -> Element<'a, Msg> {
         .into()
 }
 
-/// A round accent swatch; the picked one has a light ring.
-fn swatch<'a>(c: u32, picked: bool) -> Element<'a, Msg> {
-    let color = hex(c);
-    let dot = widget::container(widget::Space::new().width(28).height(28)).class(cosmic::theme::Container::custom(move |_| {
-        widget::container::Style {
-            background: Some(Background::Color(color)),
-            border: Border { color: if picked { hex(0xECEDEF) } else { Color::TRANSPARENT }, width: 2., radius: 14.0.into() },
-            ..Default::default()
-        }
-    }));
-    button::custom(dot).padding(2).class(cosmic::theme::Button::Text).on_press(Msg::Accent(c)).into()
-}
-
-fn hex(h: u32) -> Color {
-    Color::from_rgb8((h >> 16) as u8, (h >> 8) as u8, h as u8)
-}
-
-fn to_hex(c: Srgb) -> u32 {
-    let b = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
-    b(c.red) << 16 | b(c.green) << 8 | b(c.blue)
-}
-
 fn builder(dark: bool) -> Result<(cosmic::cosmic_config::Config, ThemeBuilder), String> {
     let config = if dark { ThemeBuilder::dark_config() } else { ThemeBuilder::light_config() }.map_err(|e| e.to_string())?;
     let b = match ThemeBuilder::get_entry(&config) {
@@ -415,21 +379,16 @@ fn builder(dark: bool) -> Result<(cosmic::cosmic_config::Config, ThemeBuilder), 
     Ok((config, b))
 }
 
-fn accent() -> u32 {
-    builder(true).ok().and_then(|(_, b)| b.accent).map_or(ACCENTS[0].1, to_hex)
-}
-
-/// Writes the accent into both builders and rebuilds both themes (what COSMIC Settings does).
-fn set_theme(accent: Option<u32>) -> Result<(), String> {
+/// Writes ember (DESIGN.md's only accent) into both builders and rebuilds both themes (what COSMIC
+/// Settings does).
+fn set_theme() -> Result<(), String> {
     for dark in [true, false] {
         let (config, mut b) = builder(dark)?;
-        if let Some(c) = accent {
-            let c = hex(c);
-            b.accent = Some(Srgb::new(c.r, c.g, c.b));
-            // The active window's border follows the accent (DESIGN.md: 1 px in the accent).
-            b.window_hint = b.accent;
-            b.write_entry(&config).map_err(|e| e.to_string())?;
-        }
+        let c = style::EMBER;
+        b.accent = Some(Srgb::new(c.r, c.g, c.b));
+        // The active window's border follows the accent (DESIGN.md: 1 px in the accent).
+        b.window_hint = b.accent;
+        b.write_entry(&config).map_err(|e| e.to_string())?;
         let theme = if dark { Theme::dark_config() } else { Theme::light_config() }.map_err(|e| e.to_string())?;
         b.build().write_entry(&theme).map_err(|e| e.to_string())?;
     }
@@ -448,10 +407,8 @@ fn mode() -> Mode {
 }
 
 fn set_mode(m: Mode) -> Result<(), String> {
-    if m != Mode::Dark {
-        // The light theme must exist, in the same accent.
-        set_theme(None)?;
-    }
+    // Both themes exist and are ember (also undoes an accent picked before Iskra dropped the picker).
+    set_theme()?;
     let config = ThemeMode::config().map_err(|e| e.to_string())?;
     let mut t = ThemeMode::get_entry(&config).unwrap_or_else(|(_, t)| t);
     t.auto_switch = m == Mode::Auto;
@@ -543,6 +500,5 @@ mod tests {
         let (o, s) = parse_randr(&strip_ansi(list));
         let o = o.unwrap();
         assert_eq!((o.name.as_str(), o.size, o.refresh.as_str(), s), ("Virtual-1", (2560, 1600), "60.000", Some(4)));
-        assert_eq!(to_hex(Srgb::new(1., 122. / 255., 47. / 255.)), 0xFF7A2F);
     }
 }

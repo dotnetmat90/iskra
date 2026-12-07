@@ -73,7 +73,9 @@ code), `iskra-new-app` (a new app, from crate to image and agent tools) and `isk
 ## Licence
 
 Iskra's code is MIT licensed (see LICENSE). Fonts and icons come from Arch packages under their own
-licences (Inter and JetBrains Mono: SIL OFL 1.1; Papirus: GPL-3.0).
+licences (Inter and JetBrains Mono: SIL OFL 1.1; Papirus: GPL-3.0), except Space Grotesk (SIL OFL
+1.1, vendored from floriankarsten/space-grotesk in linux/files/usr/share/fonts/space-grotesk with
+its OFL.txt).
 
 Iskra started on Redox OS; that history is in the archived repository `dotnetmat90/iskra-os` and
 in this repository's git history before 2026-12-05.

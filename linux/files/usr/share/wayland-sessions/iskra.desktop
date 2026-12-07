@@ -1,6 +1,8 @@
 [Desktop Entry]
 Name=Iskra
+Name[pl]=Iskra
 Comment=Iskra's desktop on cosmic-comp
+Comment[pl]=Pulpit Iskra na cosmic-comp
 Exec=iskra-session
 Type=Application
 DesktopNames=COSMIC

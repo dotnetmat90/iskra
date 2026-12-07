@@ -2,16 +2,18 @@
 //! NVIDIA's driver or the open one. Applying runs `pkexec iskra-hw apply --nvidia ...` (the same
 //! as the CLI and iskra-agent), then offers a restart.
 
+#[path = "../../iskra-photos/src/style.rs"]
+mod style;
+
 use cosmic::app::Task;
-use cosmic::iced::{Length, Size};
+use cosmic::iced::Length;
 use cosmic::widget::{self, button, settings, text};
 use cosmic::{executor, Core, Element};
 use iskra_hw::{self as hw, Gpu, Nvidia};
 use std::process::Command;
 
 pub fn run() {
-    let s = cosmic::app::Settings::default().size(Size::new(760., 700.));
-    if let Err(e) = cosmic::app::run::<Ui>(s, ()) {
+    if let Err(e) = cosmic::app::run::<Ui>(style::settings(760., 700.), ()) {
         eprintln!("iskra-hw: {e}");
         std::process::exit(1);
     }

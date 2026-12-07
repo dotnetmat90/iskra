@@ -226,8 +226,12 @@ impl<'a, M: Clone> Widget<M, cosmic::Theme, Renderer> for PageView<'a, M> {
                     let under = old.map(|(_, h, _)| h.clone());
                     let mut fsl = cosmic::iced::advanced::graphics::text::font_system().write().unwrap();
                     let fs = fsl.raw();
+                    let t = Instant::now();
                     let pm = cache.raster.page(fs, self.media, page, px_scale);
                     drop(fsl);
+                    if super::timing() {
+                        eprintln!("raster page {} at {px_scale}: {:?}", i + 1, t.elapsed());
+                    }
                     match pm {
                         Some(pm) => {
                             let h = image::Handle::from_rgba(pm.width(), pm.height(), raster::rgba(&pm));

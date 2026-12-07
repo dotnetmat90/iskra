@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Iskra Run
+Name[pl]=Iskra Run
 GenericName=Windows apps
+GenericName[pl]=Programy Windows
 Comment=Install and run Windows programs (.exe, .msi)
+Comment[pl]=Instaluj i uruchamiaj programy Windows (.exe, .msi)
 Exec=iskra-run open %f
 Icon=wine
 Categories=System;Emulator;

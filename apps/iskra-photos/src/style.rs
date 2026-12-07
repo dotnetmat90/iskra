@@ -1,7 +1,7 @@
-//! The Iskra look (DESIGN.md, "ember on graphite") for Photos, Player and PDF: the tokens, a
-//! libcosmic theme made from them, the button and panel styles, and outline icons (Lucide, ISC,
-//! see apps/iskra-desktop/icons/LICENSE-lucide; 1.8 px stroke). Player and PDF include this file
-//! by path, like ipc.rs.
+//! The Iskra UI kit (DESIGN.md, "ember on graphite"): the tokens, a libcosmic theme made from
+//! them, the button, panel and input styles, and outline icons (Lucide, ISC, see
+//! apps/iskra-desktop/icons/LICENSE-lucide; 1.8 px stroke). The one style module of every Iskra
+//! app: include it by path, `#[path = "../../iskra-photos/src/style.rs"] mod style;`.
 #![allow(dead_code)]
 
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
@@ -32,34 +32,61 @@ pub const ON_EMBER: Color = hex(0x1A0F08);
 pub const DANGER: Color = hex(0xFFB4A8);
 pub const PAPER: Color = hex(0xF4F1EC);
 pub const INK: Color = hex(0x2A2622);
+/// PAPER and INK as 0xRRGGBB, for page rasterisers.
+pub const PAPER_RGB: (u32, u32) = (0xF4F1EC, 0x2A2622);
+pub const CLOSE_HOVER: Color = hex(0xC4453A);
+/// Muted app identity colours (DESIGN.md §2), for app marks only.
+pub const APP_WRITER: Color = hex(0x2B4A7A);
+
+// Sizes, logical px (DESIGN.md §3–5).
+pub const TARGET: f32 = 44.0;
+pub const SIDE_PANEL: f32 = 340.0;
+pub const R_PANEL: f32 = 20.0;
+pub const R_SECTION: f32 = 18.0;
+pub const R_CARD: f32 = 14.0;
+pub const R_BUTTON: f32 = 12.0;
+pub const R_SMALL: f32 = 10.0;
+pub const R_CHIP: f32 = 999.0;
+pub const R_KBD: f32 = 6.0;
+pub const FS_PAGE_TITLE: u16 = 28;
+pub const FS_PANEL_TITLE: u16 = 20;
+pub const FS_SECTION: u16 = 16;
+pub const FS_BODY: u16 = 14;
+pub const FS_CONTROL: u16 = 13;
+pub const FS_META: u16 = 12;
 
 pub const FONT: cosmic::font::Font = cosmic::font::Font::with_name("Inter");
-// ponytail: DESIGN.md wants Space Grotesk for headings; the image has no such font yet, so Inter
-// Display (installed) stands in. Switch the name once the font is in linux/build-image.sh.
+/// Headings (DESIGN.md): Space Grotesk, vendored in linux/files/usr/share/fonts/space-grotesk.
 pub const HEADING: cosmic::font::Font =
-    cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..cosmic::font::Font::with_name("Inter Display") };
+    cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..cosmic::font::Font::with_name("Space Grotesk") };
 pub const BOLD: cosmic::font::Font = cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..FONT };
 
-/// The app theme: graphite surfaces, the ember accent (focus rings, selection, sliders).
+/// The app theme: graphite surfaces, the ember accent (focus rings, selection, sliders), DESIGN
+/// radii. libcosmic's stock buttons use radius_xl, inputs radius_s, cards radius_m, dialogs radius_l.
 pub fn theme() -> Theme {
     use cosmic::cosmic_theme::palette::{Srgb, Srgba};
     let rgb = |c: Color| Srgb::new(c.r, c.g, c.b);
     let rgba = |c: Color| Srgba::new(c.r, c.g, c.b, 1.0);
-    let mut radii = cosmic::cosmic_theme::CornerRadii::default();
-    radii.radius_xs = [8.; 4];
-    radii.radius_s = [10.; 4];
-    radii.radius_m = [14.; 4];
-    radii.radius_l = [18.; 4];
-    radii.radius_xl = [20.; 4];
-    let t = cosmic::cosmic_theme::ThemeBuilder::dark()
+    let mut b = cosmic::cosmic_theme::ThemeBuilder::dark()
         .bg_color(rgba(SURFACE_1))
-        .primary_container_bg(rgba(SURFACE_3))
+        .primary_container_bg(rgba(SURFACE_2))
         .accent(rgb(EMBER))
         .neutral_tint(rgb(SURFACE_3))
         .text_tint(rgb(TEXT_1))
-        .destructive(rgb(hex(0xC4453A)))
-        .corner_radii(radii)
-        .build();
+        .destructive(rgb(CLOSE_HOVER));
+    b.secondary_container_bg = Some(rgba(SURFACE_3));
+    b.corner_radii = cosmic::cosmic_theme::CornerRadii {
+        radius_0: [0.; 4],
+        radius_xs: [R_KBD; 4],
+        radius_s: [R_CARD; 4],
+        radius_m: [R_CARD; 4],
+        radius_l: [R_PANEL; 4],
+        radius_xl: [R_BUTTON; 4],
+    };
+    let mut t = b.build();
+    // libcosmic draws focused title bars (menus, window buttons) and selected menu items in
+    // "accent text"; DESIGN keeps ember for the one important thing, so they stay neutral.
+    t.accent_text = Some(rgba(TEXT_1));
     Theme::custom(std::sync::Arc::new(t))
 }
 
@@ -78,8 +105,10 @@ pub enum Kind {
     Primary,
     /// AI actions: the ember tint.
     Ai,
-    /// Destructive: danger text, no fill.
+    /// Destructive: danger text, no fill, a line border.
     Danger,
+    /// Quiet with a line border (DESIGN's quiet button, outside toolbars).
+    Outline,
     /// A toggle that is on, or the selected list item: ember-soft with an ember border.
     On,
     /// A list row.
@@ -94,14 +123,15 @@ fn bstyle(k: Kind, radius: f32, hover: bool, press: bool, focus: bool) -> button
         Kind::Secondary => (Some(SURFACE_3), LINE_STRONG, TEXT_1),
         Kind::Primary => (Some(EMBER), EMBER, ON_EMBER),
         Kind::Ai => (Some(TINT), TINT_LINE, TINT_TEXT),
-        Kind::Danger => (None, Color::TRANSPARENT, DANGER),
+        Kind::Danger => (None, LINE, DANGER),
+        Kind::Outline => (None, LINE, TEXT_2),
         Kind::On => (Some(EMBER_SOFT), EMBER, TINT_TEXT),
         Kind::Selected => (Some(EMBER_SOFT), Color::TRANSPARENT, TINT_TEXT),
     };
     let lift = match (hover, press, k) {
         (_, _, Kind::Primary) => bg.map(|c| if press { hex(0xE86A22) } else if hover { hex(0xFF8A45) } else { c }),
-        (_, true, Kind::Quiet | Kind::Row | Kind::Danger) => Some(LINE_STRONG),
-        (true, _, Kind::Quiet | Kind::Row | Kind::Danger) => Some(SURFACE_3),
+        (_, true, Kind::Quiet | Kind::Row | Kind::Danger | Kind::Outline) => Some(LINE_STRONG),
+        (true, _, Kind::Quiet | Kind::Row | Kind::Danger | Kind::Outline) => Some(SURFACE_3),
         (true, _, _) | (_, true, _) => bg.map(|c| Color { r: c.r + 0.04, g: c.g + 0.04, b: c.b + 0.04, a: 1. }),
         _ => bg,
     };
@@ -230,6 +260,30 @@ pub fn field<'a, M: 'a>(k: &str, v: impl Into<String>) -> Element<'a, M> {
     widget::column::with_capacity(2).push(meta(k.to_string())).push(text(v.into()).size(13).class(cosmic::theme::Text::Color(TEXT_1))).spacing(2).into()
 }
 
+/// Text inputs: surface-3, 14 radius; `ember` gives the ask bar's 1 px ember border.
+pub fn input(ember: bool) -> cosmic::theme::TextInput {
+    let look = move |focused: bool| widget::text_input::Appearance {
+        background: SURFACE_3.into(),
+        border_radius: R_CARD.into(),
+        border_width: if focused { 2. } else { 1. },
+        border_offset: None,
+        border_color: if ember || focused { EMBER } else { LINE },
+        label_color: TEXT_2,
+        placeholder_color: TEXT_3,
+        selected_text_color: ON_EMBER,
+        icon_color: Some(if ember { EMBER } else { TEXT_2 }),
+        text_color: Some(TEXT_1),
+        selected_fill: EMBER,
+    };
+    cosmic::theme::TextInput::Custom {
+        active: Box::new(move |_| look(false)),
+        error: Box::new(move |_| look(false)),
+        hovered: Box::new(move |_| look(false)),
+        focused: Box::new(move |_| look(true)),
+        disabled: Box::new(move |_| look(false)),
+    }
+}
+
 macro_rules! svg {
     ($name:ident, $body:literal) => {
         pub const $name: &str = concat!(
@@ -291,3 +345,51 @@ svg!(MINUS, r#"<path d="M5 12h14"/>"#);
 svg!(REFRESH, r#"<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>"#);
 svg!(REPEAT_ONE, r#"<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/>"#);
 svg!(BACK, r#"<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>"#);
+
+svg!(REDO, r#"<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>"#);
+svg!(UNDERLINE, r#"<path d="M6 4v6a6 6 0 0 0 12 0V4"/><path d="M4 20h16"/>"#);
+svg!(STRIKE, r#"<path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><path d="M4 12h16"/>"#);
+svg!(ALIGN_LEFT, r#"<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>"#);
+svg!(ALIGN_CENTER, r#"<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>"#);
+svg!(ALIGN_RIGHT, r#"<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>"#);
+svg!(JUSTIFY, r#"<path d="M3 5h18"/><path d="M3 12h18"/><path d="M3 19h18"/>"#);
+svg!(LIST, r#"<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>"#);
+svg!(LIST_ORDERED, r#"<path d="M10 12h11"/><path d="M10 18h11"/><path d="M10 6h11"/><path d="M4 10h2"/><path d="M4 6h1v4"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/>"#);
+svg!(INDENT, r#"<path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m3 8 4 4-4 4"/>"#);
+svg!(OUTDENT, r#"<path d="M21 5H11"/><path d="M21 12H11"/><path d="M21 19H11"/><path d="m7 8-4 4 4 4"/>"#);
+svg!(TABLE, r#"<path d="M12 3v18"/><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/>"#);
+svg!(COMMENT, r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#);
+svg!(LINK, r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#);
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    fn lum(c: Color) -> f32 {
+        let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// DESIGN.md: text contrast at least 4.5:1 in every pairing the styles use.
+    #[test]
+    fn contrast_pairs() {
+        for (fg, bg) in [
+            (TEXT_1, SURFACE_1),
+            (TEXT_2, SURFACE_1),
+            (TEXT_3, SURFACE_1),
+            (TEXT_3, SURFACE_3),
+            (TEXT_4, SURFACE_1),
+            (TINT_TEXT, TINT),
+            (TINT_TEXT, EMBER_SOFT),
+            (ON_EMBER, EMBER),
+            (INK, PAPER),
+            (DANGER, SURFACE_1),
+        ] {
+            assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}: {}", contrast(fg, bg));
+        }
+    }
+}

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Writer
+Name[pl]=Iskra Writer
+GenericName=Word processor
+GenericName[pl]=Edytor tekstu
+Comment=Write and edit documents (.docx, .odt, .rtf, Markdown, text) and export PDF
+Comment[pl]=Pisz i edytuj dokumenty (.docx, .odt, .rtf, Markdown, tekst) i eksportuj do PDF
+Exec=iskra-writer %f
+Icon=accessories-text-editor
+Categories=Office;WordProcessor;
+Keywords=word;docx;odt;rtf;document;writer;pdf;edytor;tekst;dokument;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;text/markdown;
+StartupNotify=true
+StartupWMClass=org.iskra.Writer

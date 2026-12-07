@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Iskra Player
+Name[pl]=Iskra Odtwarzacz
 GenericName=Music player
+GenericName[pl]=Odtwarzacz muzyki
 Comment=Play your music: albums, artists, a play queue
+Comment[pl]=Słuchaj muzyki: albumy, wykonawcy, kolejka odtwarzania
 Exec=iskra-player %F
 Icon=multimedia-audio-player
 Categories=AudioVideo;Audio;Player;Music;
