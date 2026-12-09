@@ -1,4 +1,5 @@
-//! API keys: ~/.config/iskra/keys/<provider id>, file 0600, folder 0700. Nothing else in Iskra
+//! API keys: ~/.config/iskra/keys/<provider id>, file 0600, folder 0700 (AI Plus's sign-in token is
+//! the same, in ~/.config/iskra/ai-plus-token). Nothing else in Iskra
 //! reads or writes a key file. A key never goes into ai.toml, a log, a command line or another
 //! program's config.
 use std::io::Write;
@@ -22,7 +23,16 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Where the Iskra AI Plus sign-in token lives: the one key that is not in `keys/`. Nothing else in
+/// Iskra names this file.
+pub fn plus_token_path() -> PathBuf {
+    config_dir().join("ai-plus-token")
+}
+
 fn file(id: &str) -> Result<PathBuf, String> {
+    if id == "plus" {
+        return Ok(plus_token_path());
+    }
     if valid_id(id) { Ok(dir().join(id)) } else { Err(format!("bad provider id {id:?}")) }
 }
 
@@ -59,7 +69,7 @@ pub fn set(id: &str, key: &str) -> Result<(), String> {
     if key.is_empty() || key.contains(['\n', '\r']) {
         return Err("The key is empty or has more than one line.".into());
     }
-    let d = dir();
+    let d = path.parent().map(Path::to_path_buf).unwrap_or_else(dir);
     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     write_private(&path, key.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))

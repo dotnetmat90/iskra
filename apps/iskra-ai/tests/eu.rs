@@ -78,7 +78,13 @@ fn mistral_and_local_models_work() {
     assert_eq!(cfg.ask(Job::Quick, "hi", None, &[], false).unwrap().text, "Hello, world");
     assert_eq!(ollama.count(), 1);
     // AI Plus that says it is European.
-    let plus_stub = Stub::start(sse(OPENAI_TEXT));
+    let plus_stub = Stub::start(|req| {
+        if req.path.ends_with("/info") {
+            (200, vec![("content-type".into(), "application/json".into())], "{\"eu\":true,\"upstreams\":[\"mistral\"]}".into())
+        } else {
+            (200, vec![("content-type".into(), "text/event-stream".into())], OPENAI_TEXT.into())
+        }
+    });
     let mut plus = provider("plus", "openai", &plus_stub.url());
     plus.eu = Some(true);
     assert!(config(plus).ask(Job::Quick, "hi", None, &[], false).is_ok());

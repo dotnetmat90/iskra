@@ -5,6 +5,7 @@ mod anthropic;
 mod http;
 pub mod keys;
 mod openai;
+pub mod plus;
 pub mod probe;
 pub mod providers;
 pub mod tools;
@@ -180,6 +181,9 @@ impl Config {
             }
             if !matches!(p.kind.as_str(), "anthropic" | "openai") {
                 return Err(format!("{}: unknown kind {:?}", p.id, p.kind));
+            }
+            if p.id == plus::ID && !(p.url.starts_with("https://") || is_loopback(&p.url)) {
+                return Err(format!("{}: the sign-in token only goes to an https address", p.id));
             }
             if p.local && !is_loopback(&p.url) {
                 return Err(format!("{}: marked local, but {} is not a loopback address", p.id, providers::host(&p.url)));
