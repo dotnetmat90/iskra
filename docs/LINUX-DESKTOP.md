@@ -102,11 +102,21 @@ user's would.
   `iskra-agent type_text text="Cześć"`.
 - **Socket**: `$XDG_RUNTIME_DIR/iskra-agent.sock`, one JSON line per call,
   `{"tool": "open", "params": {"target": "https://example.org"}}` → `{"ok": …}` or `{"error": "…"}`.
-- **MCP** (stdio): `iskra-agent mcp`. For Claude Code in the VM: `claude mcp add iskra -- iskra-agent mcp`.
-  Screenshots come back as images.
+- **MCP** (stdio): `iskra-agent mcp`, for any MCP client. Settings › AI › Coding agents finds
+  Claude Code, OpenAI Codex CLI, Gemini CLI, opencode and goose, and connects or disconnects them
+  (it adds one `iskra` entry; by hand, for Claude Code:
+  `claude mcp add --scope user iskra -- iskra-agent mcp`; Codex: `[mcp_servers.iskra]` with
+  `command = "iskra-agent"`, `args = ["mcp"]` in `~/.codex/config.toml`; Gemini CLI:
+  `mcpServers.iskra` in `~/.gemini/settings.json`; opencode: `mcp.iskra` in
+  `~/.config/opencode/opencode.json`; goose: `extensions.iskra` in `~/.config/goose/config.yaml`).
+  Any other client takes the command `iskra-agent mcp`. Screenshots come back as images. A key is
+  never written into an agent's config; "Use my Iskra key" passes it in the environment, only
+  when Iskra starts the agent (docs/AI.md).
 
-The panel's AI chat (Claude, with the user's own API key) has the same tools. It keeps the
-conversation as the API sent it, thinking and tool calls included, and only appends to it.
+The panel's AI chat (the provider and model chosen in Settings › AI) has the same tools, if the
+model can call tools. It keeps the conversation as the API sent it, thinking and tool calls
+included, and only appends to it. `iskra-agent ai_ask` and the terminal `ai` command use the same
+settings; `iskra-agent ai_settings eu_only=true` is the "European AI only" switch.
 
 ## Dictation: iskra-voice
 

@@ -1,10 +1,46 @@
 # Iskra AI: any provider, any agent, one set of tools
 
-Written 2026-12-09. Status: **design**. Tasks are in docs/SONNET-PLAN.md, phase P3.
+Written 2026-12-09. Status: **done** for P3 (T3.1 to T3.8 and this page; the installer's AI choice,
+T3.9, comes after P1). Tasks are in docs/SONNET-PLAN.md, phase P3. The section "Where it stands" below
+is the starting point, from before P3; "What differs from the design" lists where the code went another way.
 
-## Where it stands
+## What differs from the design
 
-Today Iskra's AI is tied to Anthropic, in three separate places:
+- **`stream()` returns the answer's content blocks**, in Anthropic's shape (thinking with its
+  signature, text, tool calls), to be appended to the history. The Hub runs the tool loop itself,
+  because it runs the tools. `Event::Failed` exists for callers that forward an `Err`; `stream()`
+  returns the error and does not send it as an event.
+- **`ask()` streams too:** there is one code path per wire format, so a quick answer is a streamed
+  one that is collected. The 100k character cap stays in the apps.
+- **One gate:** `iskra-ai/src/http.rs::request()` is the only function that sends a request. It
+  checks cloud on/off and European AI only, reads the key, makes the call with no redirects, and
+  removes the key from any error text.
+- **Keys of loopback providers:** a key file is sent if there is one, local or not; only a provider
+  that is not marked `local` must have one. A custom provider's key is optional.
+- **European AI only** is true for a provider that is marked `local` with a loopback URL, for a
+  European preset (Mistral AI) on its own host or on loopback, and for AI Plus when its `eu` is
+  true. Anything else is refused before any network call, so Anthropic or OpenAI at a loopback
+  address (a tunnel, a test stub) is refused too: only the name and the host decide, not the
+  address alone.
+- **Settings › AI** edits everything in memory and writes with one primary button, Save (ai.toml,
+  then the keys). Test saves first. Models are listed from `GET /models` (loopback servers at
+  once, the others when you press Test or Save); a provider without a list gets a "type a model id"
+  field. With European AI only on, a non-European provider is greyed with the reason, and the
+  pickers do not offer its models.
+- **Coding agents:** goose's YAML is edited line by line (no YAML crate); JSON and TOML are parsed and
+  written back with the other entries kept (JSON keeps its key order, TOML its comments).
+  "Run" starts `cosmic-term` with the key in its environment only if "Use my Iskra key" is ticked.
+  If cosmic-term is already running and takes the window itself, the key does not arrive and the
+  agent uses its own login.
+- **The terminal `ai` command** is `iskra-agent ai_ask` with the question and, when something is
+  piped in, `text=@-` (iskra-agent reads stdin: no limit on the size of an argument). `ai.env` is
+  imported once and renamed `ai.env.migrated`.
+- **`iskra-agent ai_settings`** shows the AI switches and sets `eu_only=true|false`.
+
+
+## Where it stands (before P3)
+
+Before P3, Iskra's AI was tied to Anthropic, in three separate places:
 
 | Where | What it does | Provider |
 |---|---|---|

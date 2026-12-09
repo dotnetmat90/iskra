@@ -19,7 +19,8 @@ Iskra's own assets.
 - **History:** a timeline of your day; restore a window or a whole stretch of work, reopen what
   you closed (Super+Shift+T), pause or delete (docs/LINUX-HISTORY.md).
 - **Settings:** appearance (accent, dark, light or by time of day, scale), history and privacy,
-  drivers, updates and snapshots, and the AI key; COSMIC Settings for the rest.
+  drivers, updates and snapshots, and AI (any provider or a model on this computer, European AI
+  only, coding agents; docs/AI.md); COSMIC Settings for the rest.
 - **Top bar:** the active window's title, a CPU graph, memory use and the busiest process. Click
   it for a process list with End buttons.
 - **Login and lock:** cosmic-greeter, in the same theme.
@@ -80,8 +81,9 @@ code), `iskra-new-app` (a new app, from crate to image and agent tools) and `isk
   checks it with tests and reviews.
 - **Marked in the history:** commits made with AI help carry a `Co-Authored-By` trailer naming the
   model.
-- **AI in the running system is optional:** nothing is sent anywhere unless you add an API key or
-  sign in to Iskra AI Plus. Dictation runs locally (Whisper on the CPU).
+- **AI in the running system is optional:** nothing is sent anywhere unless you add a provider and
+  its API key in Settings › AI (Anthropic, OpenAI, Mistral, others, or a model on this computer)
+  or sign in to Iskra AI Plus. "European AI only" restricts it to Mistral and local models. Dictation runs locally (Whisper on the CPU).
 - **Contributors may use AI too,** if they say so in the commit trailer and understand and test
   what they submit.
 
