@@ -570,7 +570,11 @@ impl Editor {
 
     /// Inserts an object character (image, field, note mark) at the caret.
     pub fn insert_obj(&mut self, obj: Inline) {
-        self.begin(Kind::Other);
+        self.change(|e| e.put_obj(obj));
+    }
+
+    /// `insert_obj` inside a step that is already open.
+    fn put_obj(&mut self, obj: Inline) {
         self.remove_selection();
         let mut props = self.typing_props();
         if let Inline::Note(_) = obj {
@@ -582,7 +586,6 @@ impl Editor {
         p.insert_obj(off, obj, props);
         self.put_para(&path, p);
         self.sel = Sel::caret(Pos { path, off: off + OBJ.len_utf8() });
-        self.end();
     }
 
     /// Pastes blocks at the caret.
@@ -592,6 +595,23 @@ impl Editor {
         }
         self.begin(Kind::Other);
         self.remove_selection();
+        // A pasted text box gets a copy of its text as a story of its own, so the two boxes
+        // do not share (and undo does not lose) one story.
+        let mut frag = frag;
+        for b in &mut frag {
+            if let Block::Para(p) = b {
+                for r in &mut p.runs {
+                    if let Some(Inline::Shape(sh)) = &mut r.obj {
+                        let src = sh.story.and_then(|s| self.doc.stories.get(s)).filter(|x| x.kind == StoryKind::TextBox).cloned();
+                        sh.story = src.map(|st| {
+                            self.op(Op::PushStory(st));
+                            self.doc.stories.len() - 1
+                        });
+                    }
+                }
+                p.rev = next_rev();
+            }
+        }
         let path = self.sel.focus.path.clone();
         let off = self.sel.focus.off;
         let p = para(&self.doc, &path).clone();
@@ -1156,13 +1176,12 @@ impl Editor {
 
     /// A footnote, or with `end` an endnote, at the caret.
     pub fn insert_note(&mut self, text: &str, end: bool) {
-        self.begin(Kind::Other);
-        let p = Para::styled("FootnoteText", text);
-        let story = Story { kind: if end { StoryKind::Endnote } else { StoryKind::Footnote }, blocks: vec![Block::Para(p)] };
-        self.op(Op::PushStory(story));
-        let idx = self.doc.stories.len() - 1;
-        self.end();
-        self.insert_obj(Inline::Note(idx));
+        self.change(|e| {
+            let p = Para::styled("FootnoteText", text);
+            e.op(Op::PushStory(Story { kind: if end { StoryKind::Endnote } else { StoryKind::Footnote }, blocks: vec![Block::Para(p)] }));
+            let idx = e.doc.stories.len() - 1;
+            e.put_obj(Inline::Note(idx));
+        });
     }
 
     /// A text box (`text`: its first paragraph), rectangle or ellipse at the caret, floating in the
@@ -1173,14 +1192,15 @@ impl Editor {
             self.op(Op::PushStory(Story { kind: StoryKind::TextBox, blocks: vec![Block::Para(Para::new(t))] }));
             self.doc.stories.len() - 1
         });
-        self.end();
         let cw = self.doc.set.sections.last().map(|s| s.page.content_width()).unwrap_or(450.0);
         let (fill, line) = match (prst, text) {
             (_, Some(_)) => (None, Some(Border { width: 0.75, color: 0x2A2622 })),
             _ => (Some(0xD9E2F3), Some(Border { width: 1.0, color: 0x2F528F })),
         };
         let float = Float { x: (((cw - w) / 2.0).max(0.0) * 10.0).round() / 10.0, y: 0.0, wrap: Wrap::TopBottom };
-        self.insert_obj(Inline::Shape(ShapeRef { prst: prst.into(), w, h, float, fill, line, story, inset: [7.2, 3.6] }));
+        // One undo step: the story and the shape go (and come back) together.
+        self.put_obj(Inline::Shape(ShapeRef { prst: prst.into(), w, h, float, fill, line, story, inset: [7.2, 3.6] }));
+        self.end();
     }
 
     /// Answers comment `parent` (1-based id).

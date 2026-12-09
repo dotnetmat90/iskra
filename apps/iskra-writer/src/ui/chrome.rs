@@ -151,7 +151,12 @@ fn tool_tip<'a>(content: impl Into<Element<'a, Message>>, a: Action, keys: &str)
 
 /// A 44 px icon tool.
 fn icon_tool<'a>(svg: &'static str, a: Action, on: bool, keys: &str) -> Element<'a, Message> {
-    tool_tip(button::custom(style::icon(svg).size(20)).padding(12).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press(Message::Act(a)), a, keys)
+    icon_tool_if(svg, a, on, keys, true)
+}
+
+/// An icon tool that does nothing (and is not pressable) while `enabled` is false.
+fn icon_tool_if<'a>(svg: &'static str, a: Action, on: bool, keys: &str, enabled: bool) -> Element<'a, Message> {
+    tool_tip(button::custom(style::icon(svg).size(20)).padding(12).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press_maybe(enabled.then_some(Message::Act(a))), a, keys)
 }
 
 /// A 44 px tool showing a letter (B, I, list marks).
@@ -377,10 +382,10 @@ impl App {
                     _ => false,
                 };
                 v.push(group(tr("Wrap text"), row(vec![
-                    icon_tool(WRAP_INLINE, WrapText(0), wrap_on(0), ""),
-                    icon_tool(WRAP_SQUARE, WrapText(1), wrap_on(1), ""),
-                    icon_tool(WRAP_TIGHT, WrapText(2), wrap_on(2), ""),
-                    icon_tool(WRAP_TOP_BOTTOM, WrapText(3), wrap_on(3), ""),
+                    icon_tool_if(WRAP_INLINE, WrapText(0), wrap_on(0), "", wrap.is_some()),
+                    icon_tool_if(WRAP_SQUARE, WrapText(1), wrap_on(1), "", wrap.is_some()),
+                    icon_tool_if(WRAP_TIGHT, WrapText(2), wrap_on(2), "", wrap.is_some()),
+                    icon_tool_if(WRAP_TOP_BOTTOM, WrapText(3), wrap_on(3), "", wrap.is_some()),
                 ])));
                 v.push(group(tr("Links"), row(vec![big(style::LINK, Link, false, true), big(style::BOOKMARK, CrossRef, false, true)])));
                 v.push(group(tr("Comments"), big(style::COMMENT, Comment, false, true)));

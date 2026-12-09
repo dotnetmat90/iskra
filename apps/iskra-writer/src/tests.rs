@@ -830,3 +830,28 @@ fn image_wrapping_from_the_editor_round_trips_in_docx() {
     e.undo();
     assert_eq!(img(&e.doc).float.map(|f| f.wrap), Some(Wrap::Square));
 }
+
+#[test]
+fn shape_insert_is_one_undo_step_and_a_pasted_shape_gets_its_own_story() {
+    let shapes = |d: &Document| -> Vec<ShapeRef> { d.paras(0).iter().flat_map(|(_, p)| p.runs.iter().filter_map(|r| if let Some(Inline::Shape(s)) = &r.obj { Some(s.clone()) } else { None })).collect() };
+    let mut e = Editor::new(Document::new());
+    let stories = e.doc.stories.len();
+    e.insert_shape("rect", Some("Ramka"), 200.0, 80.0);
+    assert_eq!((shapes(&e.doc).len(), e.doc.stories.len()), (1, stories + 1));
+    // One undo takes out the shape and its story; redo brings both back.
+    e.undo();
+    assert_eq!((shapes(&e.doc).len(), e.doc.stories.len()), (0, stories), "no shape, no orphan story");
+    e.redo();
+    assert_eq!((shapes(&e.doc).len(), e.doc.stories.len()), (1, stories + 1));
+    // Paste a copy: it points at a new story with the same text.
+    let frag: Vec<Block> = e.doc.paras(0).iter().map(|(_, p)| Block::Para((*p).clone())).collect();
+    e.paste(frag);
+    let s = shapes(&e.doc);
+    assert_eq!(s.len(), 2);
+    let (a, b) = (s[0].story.unwrap(), s[1].story.unwrap());
+    assert_ne!(a, b, "not the same story");
+    assert_eq!(e.doc.shape_text(&s[0]), e.doc.shape_text(&s[1]));
+    // One undo removes the paste with its story.
+    e.undo();
+    assert_eq!((shapes(&e.doc).len(), e.doc.stories.len()), (1, stories + 1));
+}
