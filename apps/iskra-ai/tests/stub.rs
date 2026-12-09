@@ -116,3 +116,26 @@ fn no_key_and_cloud_off() {
     cfg.providers[0].url = stub.url();
     assert!(cfg.ask(Job::Quick, "hi", None, &[], false).is_ok());
 }
+
+#[test]
+fn models_test_and_tools_probe() {
+    let _h = TempHome::new("probe");
+    let stub = Stub::start(|req| {
+        if req.path.ends_with("/models") {
+            (200, vec![], "{\"data\":[{\"id\":\"b-model\"},{\"id\":\"a-model\"}]}".into())
+        } else if req.body.contains("\"tools\"") {
+            (200, vec![], OPENAI_TOOL.into())
+        } else {
+            (200, vec![], OPENAI_TEXT.into())
+        }
+    });
+    let cfg = config("openai", &stub.url());
+    let p = cfg.providers[0].clone();
+    assert_eq!(iskra_ai::probe::models(&cfg, &p).unwrap(), vec!["a-model", "b-model"]);
+    assert!(iskra_ai::probe::test(&cfg, &p, "a-model").is_ok());
+    assert_eq!(iskra_ai::probe::tools_supported(&cfg, &p, "a-model"), Ok(true));
+    // A model that answers in text only cannot use tools.
+    let plain = Stub::start(sse(OPENAI_TEXT));
+    let cfg = config("openai", &plain.url());
+    assert_eq!(iskra_ai::probe::tools_supported(&cfg, &cfg.providers[0], "m"), Ok(false));
+}

@@ -6,6 +6,7 @@
 //! and pacman through pkexec (cosmic-osd is the session's polkit agent). Everything else (displays,
 //! Wi-Fi, keyboard, users) stays in COSMIC Settings, one button away.
 
+mod ai;
 #[path = "../../iskra-photos/src/style.rs"]
 mod style;
 
@@ -20,7 +21,7 @@ use serde_json::Value;
 use std::process::{Command, Stdio};
 
 /// A page: a column in libcosmic's theme (iced's own Theme is the default otherwise).
-type Col<'a> = widget::Column<'a, Msg, cosmic::Theme, cosmic::Renderer>;
+type Col<'a> = ai::Col<'a>;
 
 const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 const SCALE_LABELS: [&str; 5] = ["100 %", "125 %", "150 %", "175 %", "200 %"];
@@ -58,8 +59,7 @@ enum Msg {
     Update,
     Done(String),
     Open(&'static str),
-    Key(String),
-    SaveKey,
+    Ai(ai::AiMsg),
 }
 
 /// A display as cosmic-randr lists it: name, mode, refresh in Hz.
@@ -79,9 +79,8 @@ struct Ui {
     snapshots: Vec<Value>,
     busy: bool,
     status: String,
-    /// The AI key being typed (never shown back), and whether one is saved.
-    key: String,
-    has_key: bool,
+    /// Settings › AI (src/ai.rs).
+    ai: ai::State,
 }
 
 impl cosmic::Application for Ui {
@@ -117,6 +116,7 @@ impl cosmic::Application for Ui {
             nav.activate_position(0);
         }
         let (output, scale) = display();
+        let (ai, ai_task) = ai::State::load();
         let mut ui = Ui {
             core,
             nav,
@@ -127,12 +127,11 @@ impl cosmic::Application for Ui {
             snapshots: snapshots(),
             busy: false,
             status: String::new(),
-            key: String::new(),
-            has_key: std::fs::read_to_string(key_path()).is_ok_and(|k| !k.trim().is_empty()),
+            ai,
         };
         ui.set_header_title("Settings".into());
         let title = ui.core.main_window_id().map(|id| ui.set_window_title("Settings".into(), id));
-        (ui, title.unwrap_or_else(Task::none))
+        (ui, Task::batch([title.unwrap_or_else(Task::none), ai_task]))
     }
 
     fn nav_model(&self) -> Option<&nav_bar::Model> {
@@ -180,17 +179,7 @@ impl cosmic::Application for Ui {
                 self.snapshots = snapshots();
             }
             Msg::Open(cmd) => spawn(cmd),
-            Msg::Key(k) => self.key = k,
-            Msg::SaveKey => {
-                self.status = match save_key(self.key.trim()) {
-                    Ok(()) => {
-                        self.has_key = !self.key.trim().is_empty();
-                        if self.has_key { "Key saved.".into() } else { "Key removed.".into() }
-                    }
-                    Err(e) => e,
-                };
-                self.key.clear();
-            }
+            Msg::Ai(m) => return self.ai.update(m),
         }
         Task::none()
     }
@@ -202,7 +191,7 @@ impl cosmic::Application for Ui {
             Page::History => self.history(),
             Page::Drivers => self.drivers(),
             Page::Updates => self.updates(),
-            Page::Ai => self.ai(),
+            Page::Ai => self.ai.view(),
         };
         let mut page = page.spacing(sp.space_m);
         if !self.status.is_empty() {
@@ -299,24 +288,6 @@ impl Ui {
         Col::new().push(text::title2("Updates and snapshots")).push(s).push(list)
     }
 
-    fn ai(&self) -> Col<'_> {
-        let input = widget::text_input(if self.has_key { "A key is saved. Paste a new one to replace it" } else { "Paste your Anthropic API key" }, &self.key)
-            .password()
-            .on_input(Msg::Key)
-            .on_submit(|_| Msg::SaveKey)
-            .width(Length::Fill);
-        let save = if self.key.trim().is_empty() && self.has_key { "Remove key" } else { "Save" };
-        let s = settings::section()
-            .title("Claude")
-            .add(
-                settings::item::builder("API key")
-                    .description("Writer, Photos, PDF, History and the Hub ask Claude with this key. It stays on this computer, in ~/.config/iskra/ai-key, readable only by you.")
-                    .control(widget::Space::new().width(1)),
-            )
-            .add(widget::row::with_capacity(2).spacing(8).push(input).push(button::suggested(save).on_press(Msg::SaveKey)));
-        Col::new().push(text::title2("AI")).push(s)
-    }
-
     /// Runs a command as root (pkexec) off the UI thread; `done` is shown when it succeeds.
     fn background(&mut self, cmd: &[&str], done: &'static str) -> Task<Msg> {
         self.busy = true;
@@ -336,26 +307,6 @@ impl Ui {
         });
         cosmic::task::future(async move { Msg::Done(rx.await.unwrap_or_else(|_| "Stopped.".into())) })
     }
-}
-
-fn key_path() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/iskra/ai-key")
-}
-
-/// Writes the key readable only by the user (0600 from the start); an empty key removes it.
-fn save_key(key: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = key_path();
-    if key.is_empty() {
-        return std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| e.to_string());
-    }
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
-    // An older file keeps its mode on open: make it private too.
-    use std::os::unix::fs::PermissionsExt;
-    f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    f.write_all(format!("{key}\n").as_bytes()).map_err(|e| e.to_string())
 }
 
 fn more<'a>() -> Element<'a, Msg> {

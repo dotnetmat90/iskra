@@ -1,9 +1,11 @@
 //! Iskra's one AI client: the config (~/.config/iskra/ai.toml, no secrets), the keys, the
 //! providers and the two wire formats. No UI and no async runtime. See docs/AI.md.
+pub mod agents;
 mod anthropic;
 mod http;
 pub mod keys;
 mod openai;
+pub mod probe;
 pub mod providers;
 pub mod tools;
 
@@ -130,6 +132,20 @@ impl Provider {
 
     pub fn is_local(&self) -> bool {
         is_loopback(&self.url)
+    }
+
+    /// May this provider be used with "European AI only" on? Local models (marked local, and a
+    /// loopback address), and a European provider from the presets (Mistral AI) at its own host.
+    /// Custom providers never are. AI Plus is, only if its /v1/info said `eu: true` (T9.5).
+    pub fn eu_ok(&self) -> bool {
+        if self.local && is_loopback(&self.url) {
+            return true;
+        }
+        if self.id == "plus" {
+            return self.eu == Some(true);
+        }
+        // A European preset: its own host, or loopback (a tunnel or a test stub: the data stays here).
+        preset(&self.id).is_some_and(|i| i.eu && (providers::host(&self.url) == providers::host(i.url) || is_loopback(&self.url)))
     }
 
     /// Local ones need none; so does a custom one, optionally (its key is sent if there is one).
@@ -357,18 +373,27 @@ fn import_env(text: &str, cfg: &mut Config) -> bool {
 }
 
 #[cfg(test)]
+mod testutil {
+    use std::sync::{Mutex, MutexGuard};
+
+    /// $HOME is process-wide: unit tests that change it take turns.
+    static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+    pub fn home_lock() -> MutexGuard<'static, ()> {
+        HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::home_lock;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::Mutex;
-
-    /// $HOME is process-wide: tests that change it take turns.
-    pub static HOME_LOCK: Mutex<()> = Mutex::new(());
 
     pub struct TempHome(pub std::path::PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl TempHome {
         pub fn new(name: &str) -> TempHome {
-            let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = home_lock();
             let dir = std::env::temp_dir().join(format!("iskra-ai-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join(".config/iskra")).unwrap();
