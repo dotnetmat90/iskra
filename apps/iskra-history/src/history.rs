@@ -217,6 +217,11 @@ impl History {
         Some(&mut self.entries[i])
     }
 
+    /// Does this window have focus now?
+    pub fn is_focused(&self, window: &str) -> bool {
+        self.focused == window
+    }
+
     pub fn dirty(&self) -> bool {
         !self.touched.is_empty() || !self.gone.is_empty()
     }

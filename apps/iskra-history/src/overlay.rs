@@ -468,7 +468,7 @@ impl Ui {
         self.thumbs
             .entry(id)
             .or_insert_with(|| {
-                let src = Pixmap::load_png(path.as_ref()?).ok()?;
+                let src = crate::capture::load(path.as_ref()?)?;
                 // Cover-fit into the card's thumbnail, once.
                 let (tw, th) = (((CW - 16.0) * s) as u32, ((TH - 8.0) * s) as u32);
                 let k = (tw as f32 / src.width() as f32).max(th as f32 / src.height() as f32);

@@ -1,5 +1,6 @@
 //! Window thumbnails through ext-image-copy-capture (from apps/iskra-agent/src/capture.rs): one
-//! window, found by its ext-foreign-toplevel identifier, into shared memory, shrunk, as PNG.
+//! window, found by its ext-foreign-toplevel identifier, into shared memory, shrunk, as JPEG
+//! (a lossless PNG or WebP of a text-heavy page is 3-10 times bigger; both codecs are pure Rust).
 //! One short connection per shot.
 
 use std::os::fd::AsFd;
@@ -28,7 +29,7 @@ struct State {
     ready: Option<bool>,
 }
 
-/// A PNG of the window, at most `max_w` x `max_h`.
+/// A JPEG of the window, at most `max_w` x `max_h`.
 pub fn thumbnail(identifier: &str, max_w: u32, max_h: u32) -> Result<Vec<u8>, String> {
     let err = |e: &dyn std::fmt::Display| e.to_string();
     let conn = Connection::connect_to_env().map_err(|e| err(&e))?;
@@ -77,46 +78,64 @@ pub fn thumbnail(identifier: &str, max_w: u32, max_h: u32) -> Result<Vec<u8>, St
     }
     let mut pixels = vec![0u8; len];
     rustix::io::pread(&fd, &mut pixels, 0).map_err(|e| err(&e))?;
-    for px in pixels.chunks_exact_mut(4) {
-        if matches!(fmt, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888) {
-            px.swap(0, 2); // BGRA in memory -> RGBA
-        }
-        px[3] = 255;
-    }
     f.destroy();
     session.destroy();
     buffer.destroy();
     pool.destroy();
-    shrink(&pixels, w, h, max_w, max_h).encode_png().map_err(|e| err(&e))
+    // (A|X)RGB8888 is B G R A in memory, (A|X)BGR8888 is R G B A.
+    let bgr = matches!(fmt, wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888);
+    let (tw, th, rgb) = shrink(&pixels, w, h, max_w, max_h, bgr);
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, JPEG_QUALITY).encode(&rgb, tw as u16, th as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| err(&e))?;
+    Ok(jpeg)
 }
 
-/// Box-filter downscale (each output pixel is the mean of the block it covers).
-fn shrink(px: &[u8], w: u32, h: u32, max_w: u32, max_h: u32) -> tiny_skia::Pixmap {
+const JPEG_QUALITY: u8 = 70;
+
+/// A thumbnail file (JPEG, or the PNG older versions wrote) as a pixmap.
+pub fn load(path: &str) -> Option<tiny_skia::Pixmap> {
+    if path.ends_with(".png") {
+        return tiny_skia::Pixmap::load_png(path).ok();
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mut dec = zune_jpeg::JpegDecoder::new(&bytes);
+    let rgb = dec.decode().ok()?;
+    let (w, h) = dec.dimensions()?;
+    let mut pix = tiny_skia::Pixmap::new(w as u32, h as u32)?;
+    for (dst, src) in pix.data_mut().chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
+        dst.copy_from_slice(&[src[0], src[1], src[2], 255]);
+    }
+    Some(pix)
+}
+
+/// Box-filter downscale (each output pixel is the mean of the block it covers) of 32-bit pixels
+/// (alpha ignored) into packed RGB: (width, height, bytes).
+fn shrink(px: &[u8], w: u32, h: u32, max_w: u32, max_h: u32, bgr: bool) -> (u32, u32, Vec<u8>) {
     let s = (max_w as f32 / w as f32).min(max_h as f32 / h as f32).min(1.0);
     let (tw, th) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
-    let mut out = tiny_skia::Pixmap::new(tw, th).unwrap();
-    let data = out.data_mut();
+    let mut out = vec![0u8; (tw * th * 3) as usize];
+    let (r, b) = if bgr { (2, 0) } else { (0, 2) };
     for ty in 0..th {
         let (y0, y1) = (ty * h / th, ((ty + 1) * h / th).max(ty * h / th + 1));
         for tx in 0..tw {
             let (x0, x1) = (tx * w / tw, ((tx + 1) * w / tw).max(tx * w / tw + 1));
-            let mut sum = [0u32; 4];
+            let mut sum = [0u32; 3];
             for y in y0..y1 {
                 for x in x0..x1 {
                     let i = ((y * w + x) * 4) as usize;
-                    for c in 0..4 {
-                        sum[c] += px[i + c] as u32;
-                    }
+                    sum[0] += px[i + r] as u32;
+                    sum[1] += px[i + 1] as u32;
+                    sum[2] += px[i + b] as u32;
                 }
             }
             let n = (y1 - y0) * (x1 - x0);
-            let o = ((ty * tw + tx) * 4) as usize;
-            for c in 0..4 {
-                data[o + c] = (sum[c] / n) as u8;
+            let o = ((ty * tw + tx) * 3) as usize;
+            for c in 0..3 {
+                out[o + c] = (sum[c] / n) as u8;
             }
         }
     }
-    out
+    (tw, th, out)
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {

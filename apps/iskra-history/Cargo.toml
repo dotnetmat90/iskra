@@ -16,6 +16,8 @@ rustix = { version = "1", features = ["fs", "event"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 ab_glyph = "0.2"
 xkeysym = "0.2"
+jpeg-encoder = "0.6" # thumbnails: pure Rust
+zune-jpeg = "0.4" # and their decoder: pure Rust
 libc = "0.2" # sigwait for the stop signals; bindings to the libc Rust already links, no C is built
 
 [profile.release]

@@ -17,6 +17,7 @@ mod probe;
 mod store;
 mod wl;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -32,7 +33,9 @@ use store::Store;
 use serde_json::{json, Map, Value};
 
 const MAX_ENTRIES: usize = 2000;
-const THUMB: (u32, u32) = (480, 300);
+/// Thumbnails: at most this size (JPEG), taken once a window has kept focus for THUMB_AFTER_MS.
+const THUMB: (u32, u32) = (320, 200);
+const THUMB_AFTER_MS: u64 = 3_000;
 /// Changes reach the disk at most this often (and at once on delete, pause and exit).
 const SAVE_EVERY_MS: u64 = 10_000;
 
@@ -71,7 +74,19 @@ fn deny_file() -> PathBuf {
 }
 
 pub fn thumb_path(id: u64) -> PathBuf {
-    state_dir().join(format!("thumbs/{id}.png"))
+    state_dir().join(format!("thumbs/{id}.jpg"))
+}
+
+/// The thumbnail file of an entry: the JPEG, or the PNG an older version wrote.
+pub fn thumb_file(id: u64) -> PathBuf {
+    let jpg = thumb_path(id);
+    if jpg.exists() { jpg } else { jpg.with_extension("png") }
+}
+
+fn remove_thumb(id: u64) {
+    let p = thumb_path(id);
+    let _ = std::fs::remove_file(p.with_extension("png"));
+    let _ = std::fs::remove_file(p);
 }
 
 /// The tools for AI agents: name, description, JSON Schema properties, required.
@@ -101,6 +116,10 @@ struct Daemon {
     h: Mutex<History>,
     launches: Mutex<Vec<Launch>>,
     store: Mutex<Store>,
+    /// Per open window: its title and state when its last thumbnail was taken, and whose it was.
+    thumbs: Mutex<HashMap<String, ((String, bool, bool), u64)>>,
+    /// Shots waiting for their window to keep focus: (when, entry id).
+    due: Mutex<Vec<(u64, u64)>>,
     /// When the oldest unsaved change was made (0: nothing waiting).
     dirty_at: AtomicU64,
     /// Wakes the ticker when something it waits for may have changed.
@@ -125,47 +144,88 @@ impl Daemon {
         self.dirty_at.store(0, Ordering::Relaxed);
     }
 
-    /// After a commit: the new entry and the one before it (just left, maybe changed) get
-    /// their state and a thumbnail, off the Wayland thread.
+    /// After a commit: the new entry and the one before it (just left, maybe changed) get their
+    /// saved state, off the Wayland thread. The one just left gets a new thumbnail if it had focus
+    /// for THUMB_AFTER_MS and changed since its last; the new one's waits for that much focus.
     fn committed(self: &Arc<Self>, (id, evicted): (Option<u64>, Vec<u64>)) {
         for e in evicted {
-            let _ = std::fs::remove_file(thumb_path(e));
+            remove_thumb(e);
         }
         let Some(id) = id else { return };
-        let ids: Vec<u64> = {
+        let (prev, time) = {
             let h = self.h.lock().unwrap();
-            let i = h.entries.iter().position(|e| e.id == id).unwrap_or(0);
-            h.entries[i.saturating_sub(1)..=i].iter().map(|e| e.id).collect()
+            let i = h.entries.binary_search_by_key(&id, |e| e.id).unwrap_or(0);
+            (i.checked_sub(1).map(|p| h.entries[p].id), h.entries.get(i).map_or(0, |e| e.time))
         };
+        {
+            let mut due = self.due.lock().unwrap();
+            if !due.iter().any(|d| d.1 == id) {
+                due.push((time + THUMB_AFTER_MS, id));
+            }
+        }
         let d = self.clone();
         std::thread::spawn(move || {
-            for id in ids {
-                d.refresh(id);
+            for id in prev.into_iter().chain([id]) {
+                d.probe_entry(id);
             }
+            if let Some(p) = prev {
+                d.thumbnail(p, THUMB_AFTER_MS);
+            }
+            d.kick();
         });
     }
 
-    fn refresh(&self, id: u64) {
+    /// The saved state of the window behind an entry.
+    fn probe_entry(&self, id: u64) {
         let Some(e) = self.h.lock().unwrap().get(id).cloned() else { return };
         let open = self.wl.windows.lock().unwrap().iter().any(|w| w.identifier == e.window && w.app_id == e.app_id);
         if !open {
             return;
         }
         let saved = probe::probe(&e.app_id, &e.title);
-        let thumb = capture::thumbnail(&e.window, THUMB.0, THUMB.1)
-            .map_err(|err| eprintln!("iskra-history: thumbnail of {}: {err}", e.app_id))
-            .ok()
-            .is_some_and(|png| std::fs::write(thumb_path(id), png).is_ok());
         let mut h = self.h.lock().unwrap();
         if let Some(e) = h.get_mut(id) {
             // Keep what we knew when a probe finds less (the window's process went away).
             if saved.pid.is_some() || e.saved.argv.is_empty() {
                 e.saved = saved;
             }
-            e.thumb |= thumb;
         }
-        drop(h);
-        self.kick();
+    }
+
+    /// A thumbnail for an entry, if its window is open and it had focus for `min_focus` ms. A window
+    /// whose title and state are what they were at its last thumbnail gets a copy of that one.
+    fn thumbnail(&self, id: u64, min_focus: u64) {
+        let Some(e) = self.h.lock().unwrap().get(id).cloned() else { return };
+        let open = self.wl.windows.lock().unwrap().iter().any(|w| w.identifier == e.window && w.app_id == e.app_id);
+        if !open || self.h.lock().unwrap().paused || e.until.saturating_sub(e.time) < min_focus {
+            return;
+        }
+        let key = (e.title.clone(), e.maximized, e.fullscreen);
+        let last = self.thumbs.lock().unwrap().get(&e.window).cloned();
+        if let Some((k, src)) = last.filter(|(k, _)| *k == key) {
+            let _ = k;
+            if src == id && e.thumb {
+                return;
+            }
+            if std::fs::copy(thumb_file(src), thumb_path(id)).is_ok() {
+                self.set_thumb(&e, key, id, id);
+                return;
+            }
+        }
+        let shot = capture::thumbnail(&e.window, THUMB.0, THUMB.1)
+            .map_err(|err| eprintln!("iskra-history: thumbnail of {}: {err}", e.app_id))
+            .ok()
+            .is_some_and(|jpg| std::fs::write(thumb_path(id), jpg).is_ok());
+        if shot {
+            self.set_thumb(&e, key, id, id);
+        }
+    }
+
+    fn set_thumb(&self, e: &Entry, key: (String, bool, bool), id: u64, src: u64) {
+        self.thumbs.lock().unwrap().insert(e.window.clone(), (key, src));
+        if let Some(e) = self.h.lock().unwrap().get_mut(id) {
+            e.thumb = true;
+        }
     }
 
     /// The window list changed (on the Wayland thread).
@@ -182,6 +242,7 @@ impl Daemon {
         for w in new.iter().filter(|w| !old.iter().any(|o| o.identifier == w.identifier)) {
             self.adopt(w);
         }
+        self.thumbs.lock().unwrap().retain(|win, _| new.iter().any(|w| &w.identifier == win));
         let mut h = self.h.lock().unwrap();
         for w in new {
             if old.iter().any(|o| o.identifier == w.identifier && o != w) {
@@ -274,7 +335,7 @@ impl Daemon {
                                            "workspace": e.workspace, "maximized": e.maximized, "open": open, "saved": e.saved,
                                            "category": history::category(&e.app_id), "moment": moment_of(e.id)});
                         if e.thumb {
-                            v["thumb"] = json!(thumb_path(e.id));
+                            v["thumb"] = json!(thumb_file(e.id));
                         }
                         v
                     })
@@ -312,7 +373,7 @@ impl Daemon {
                 let mut h = self.h.lock().unwrap();
                 let ids = h.delete_range(int("from").unwrap_or(0), int("to").unwrap_or(u64::MAX));
                 for id in &ids {
-                    let _ = std::fs::remove_file(thumb_path(*id));
+                    remove_thumb(*id);
                 }
                 drop(h);
                 self.flush();
@@ -324,7 +385,7 @@ impl Daemon {
                 if !h.delete(id) {
                     return Err(format!("no entry {id}"));
                 }
-                let _ = std::fs::remove_file(thumb_path(id));
+                remove_thumb(id);
                 drop(h);
                 self.flush();
                 Ok(json!({"deleted": id}))
@@ -374,7 +435,7 @@ fn serve() {
     let mut h = History::new(entries, MAX_ENTRIES);
     h.deny = load_deny();
     h.paused = dir.join("paused").exists();
-    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]), store: Mutex::new(store), dirty_at: AtomicU64::new(0), wake: (Mutex::new(false), Condvar::new()) });
+    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]), store: Mutex::new(store), thumbs: Mutex::new(HashMap::new()), due: Mutex::new(vec![]), dirty_at: AtomicU64::new(0), wake: (Mutex::new(false), Condvar::new()) });
     {
         let d2 = d.clone();
         let wl = d.wl.clone();
@@ -407,6 +468,9 @@ fn serve() {
                 let due = {
                     let h = d.h.lock().unwrap();
                     let mut due = h.next_commit();
+                    if let Some(shot) = d.due.lock().unwrap().iter().map(|s| s.0).min() {
+                        due = Some(due.map_or(shot, |c| c.min(shot)));
+                    }
                     if h.dirty() {
                         let first = match d.dirty_at.load(Ordering::Relaxed) {
                             0 => {
@@ -430,6 +494,27 @@ fn serve() {
                 }
                 let done = d.h.lock().unwrap().tick(now());
                 d.committed(done);
+                // Shots whose window kept focus until now.
+                let t = now();
+                let ready: Vec<u64> = {
+                    let mut due = d.due.lock().unwrap();
+                    let ready = due.iter().filter(|s| s.0 <= t).map(|s| s.1).collect();
+                    due.retain(|s| s.0 > t);
+                    ready
+                };
+                for id in ready {
+                    let focused = {
+                        let h = d.h.lock().unwrap();
+                        h.get(id).is_some_and(|e| h.is_focused(&e.window))
+                    };
+                    if focused {
+                        let d = d.clone();
+                        std::thread::spawn(move || {
+                            d.thumbnail(id, 0);
+                            d.kick();
+                        });
+                    }
+                }
                 let first = d.dirty_at.load(Ordering::Relaxed);
                 if first != 0 && now().saturating_sub(first) >= SAVE_EVERY_MS {
                     d.flush();
