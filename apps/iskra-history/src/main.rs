@@ -14,6 +14,7 @@ mod gen;
 mod history;
 mod overlay;
 mod probe;
+mod store;
 mod wl;
 
 use std::io::{BufRead, BufReader, Write};
@@ -22,14 +23,18 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history::{Entry, Focus, History, Plan};
+use store::Store;
 use serde_json::{json, Map, Value};
 
 const MAX_ENTRIES: usize = 2000;
 const THUMB: (u32, u32) = (480, 300);
+/// Changes reach the disk at most this often (and at once on delete, pause and exit).
+const SAVE_EVERY_MS: u64 = 10_000;
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -95,15 +100,22 @@ struct Daemon {
     wl: Arc<wl::Shared>,
     h: Mutex<History>,
     launches: Mutex<Vec<Launch>>,
+    store: Mutex<Store>,
+    /// When the oldest unsaved change was made (0: nothing waiting).
+    dirty_at: AtomicU64,
 }
 
 impl Daemon {
-    fn save(&self, h: &History) {
-        let dir = state_dir();
-        let tmp = dir.join("history.json.new");
-        if std::fs::write(&tmp, serde_json::to_vec(&h.entries).unwrap()).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join("history.json"));
+    /// Appends what changed to the log (and compacts it when it is mostly stale lines).
+    fn flush(&self) {
+        let mut h = self.h.lock().unwrap();
+        let (changed, gone) = h.take_changes();
+        let mut st = self.store.lock().unwrap();
+        st.append(&changed.iter().collect::<Vec<_>>(), &gone);
+        if st.wants_compact(h.entries.len()) {
+            st.compact(&h.entries);
         }
+        self.dirty_at.store(0, Ordering::Relaxed);
     }
 
     /// After a commit: the new entry and the one before it (just left, maybe changed) get
@@ -123,8 +135,6 @@ impl Daemon {
             for id in ids {
                 d.refresh(id);
             }
-            let h = d.h.lock().unwrap();
-            d.save(&h);
         });
     }
 
@@ -187,7 +197,6 @@ impl Daemon {
         let l = launches.remove(i);
         let mut h = self.h.lock().unwrap();
         h.relaunched(l.entry, &w.identifier);
-        self.save(&h);
         let Some(e) = h.get(l.entry).cloned() else { return };
         drop(h);
         let wl = self.wl.clone();
@@ -295,7 +304,8 @@ impl Daemon {
                 for id in &ids {
                     let _ = std::fs::remove_file(thumb_path(*id));
                 }
-                self.save(&h);
+                drop(h);
+                self.flush();
                 Ok(json!({"deleted": ids}))
             }
             "history_delete" => {
@@ -305,7 +315,8 @@ impl Daemon {
                     return Err(format!("no entry {id}"));
                 }
                 let _ = std::fs::remove_file(thumb_path(id));
-                self.save(&h);
+                drop(h);
+                self.flush();
                 Ok(json!({"deleted": id}))
             }
             "history_pause" => {
@@ -315,6 +326,9 @@ impl Daemon {
                     h.focus(now(), None);
                     let flag = state_dir().join("paused");
                     let _ = if on { std::fs::write(flag, "") } else { std::fs::remove_file(flag) };
+                    drop(h);
+                    self.flush();
+                    return Ok(json!({"paused": on}));
                 }
                 Ok(json!({"paused": h.paused}))
             }
@@ -336,12 +350,21 @@ fn serve() {
     let dir = state_dir();
     std::fs::create_dir_all(dir.join("thumbs")).expect("state dir");
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    let entries: Vec<Entry> =
-        std::fs::read(dir.join("history.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // Block the stop signals in every thread (they inherit this); one thread waits for them below.
+    let stop = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, sig);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    };
+    let (entries, store) = Store::load(&dir);
     let mut h = History::new(entries, MAX_ENTRIES);
     h.deny = load_deny();
     h.paused = dir.join("paused").exists();
-    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]) });
+    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]), store: Mutex::new(store), dirty_at: AtomicU64::new(0) });
     {
         let d2 = d.clone();
         let wl = d.wl.clone();
@@ -350,6 +373,15 @@ fn serve() {
                 eprintln!("iskra-history: wayland: {e}");
                 std::process::exit(1);
             }
+        });
+    }
+    {
+        let d = d.clone();
+        std::thread::spawn(move || {
+            let mut sig = 0;
+            unsafe { libc::sigwait(&stop, &mut sig) };
+            d.flush();
+            std::process::exit(0);
         });
     }
     // The ticker: commits a focus once it has lasted a second; reloads the deny list when edited.
@@ -366,6 +398,13 @@ fn serve() {
                 }
                 let done = d.h.lock().unwrap().tick(now());
                 d.committed(done);
+                if d.h.lock().unwrap().dirty() {
+                    let t = now();
+                    match d.dirty_at.compare_exchange(0, t, Ordering::Relaxed, Ordering::Relaxed) {
+                        Err(first) if t.saturating_sub(first) >= SAVE_EVERY_MS => d.flush(),
+                        _ => {}
+                    }
+                }
             }
         });
     }

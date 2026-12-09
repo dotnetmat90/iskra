@@ -2,6 +2,8 @@
 //! (flickers under FLICKER_MS don't), a Back/Forward cursor walks them, and `plan` decides how an
 //! entry comes back (activate the open window, or relaunch with its saved state).
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 /// Focus shorter than this is not an entry (alt-tab passing through, a dialog blinking).
@@ -87,6 +89,9 @@ pub struct History {
     expect: Option<String>,
     /// The window that has focus now, recorded or not.
     focused: String,
+    /// Entries changed, and ids removed, since the last `take_changes` (what the store must write).
+    touched: BTreeSet<u64>,
+    gone: Vec<u64>,
 }
 
 pub const DEFAULT_DENY: &str = "# Windows Iskra History never records: one pattern per line, matched (ignoring case)\n\
@@ -95,7 +100,7 @@ pub const DEFAULT_DENY: &str = "# Windows Iskra History never records: one patte
 impl History {
     pub fn new(entries: Vec<Entry>, max: usize) -> Self {
         let next = entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-        History { entries, paused: false, deny: parse_deny(DEFAULT_DENY), max, next, pending: None, cursor: None, expect: None, focused: String::new() }
+        History { entries, paused: false, deny: parse_deny(DEFAULT_DENY), max, next, pending: None, cursor: None, expect: None, focused: String::new(), touched: BTreeSet::new(), gone: vec![] }
     }
 
     pub fn denied(&self, app_id: &str, title: &str) -> bool {
@@ -111,6 +116,8 @@ impl History {
         let focused = std::mem::take(&mut self.focused);
         if let Some(e) = self.entries.last_mut().filter(|e| e.window == focused) {
             e.until = now;
+            let id = e.id;
+            self.touched.insert(id);
         }
         let Some(f) = f else { return done };
         self.focused = f.window.clone();
@@ -121,6 +128,8 @@ impl History {
             self.expect = None;
             if let Some(e) = self.cursor.and_then(|c| self.entries.get_mut(c)) {
                 e.title = f.title;
+                let id = e.id;
+                self.touched.insert(id);
             }
             return done;
         }
@@ -131,6 +140,7 @@ impl History {
             Some(e) if e.window == f.window => {
                 e.until = now;
                 e.title = f.title;
+                self.touched.insert(e.id);
                 return (done.0.or(Some(e.id)), done.1);
             }
             _ => self.pending = Some((f, now)),
@@ -146,6 +156,7 @@ impl History {
         if let Some(e) = self.entries.last_mut().filter(|e| e.window == f.window) {
             e.until = now;
             e.title = f.title;
+            self.touched.insert(e.id);
             return (Some(e.id), vec![]);
         }
         let id = self.next;
@@ -162,8 +173,13 @@ impl History {
             window: f.window,
             ..Default::default()
         });
+        self.touched.insert(id);
         let excess = self.entries.len().saturating_sub(self.max);
-        let evicted = self.entries.drain(..excess).map(|e| e.id).collect();
+        let evicted: Vec<u64> = self.entries.drain(..excess).map(|e| e.id).collect();
+        for id in &evicted {
+            self.touched.remove(id);
+        }
+        self.gone.extend(&evicted);
         (Some(id), evicted)
     }
 
@@ -180,15 +196,31 @@ impl History {
             e.workspace = f.workspace.clone();
             e.maximized = f.maximized;
             e.fullscreen = f.fullscreen;
+            self.touched.insert(e.id);
         }
     }
 
+    /// Entries are in id order, so this is a binary search.
     pub fn get(&self, id: u64) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.id == id)
+        self.entries.binary_search_by_key(&id, |e| e.id).ok().map(|i| &self.entries[i])
     }
 
+    /// For a change: the entry counts as changed (the store writes it).
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Entry> {
-        self.entries.iter_mut().find(|e| e.id == id)
+        let i = self.entries.binary_search_by_key(&id, |e| e.id).ok()?;
+        self.touched.insert(id);
+        Some(&mut self.entries[i])
+    }
+
+    pub fn dirty(&self) -> bool {
+        !self.touched.is_empty() || !self.gone.is_empty()
+    }
+
+    /// The entries changed and the ids removed since the last call.
+    pub fn take_changes(&mut self) -> (Vec<Entry>, Vec<u64>) {
+        let touched = std::mem::take(&mut self.touched);
+        let changed = touched.iter().filter_map(|id| self.get(*id).cloned()).collect();
+        (changed, std::mem::take(&mut self.gone))
     }
 
     /// Removes the entries seen between `from` and `to` (ms); returns their ids.
@@ -203,6 +235,8 @@ impl History {
     pub fn delete(&mut self, id: u64) -> bool {
         let Some(i) = self.entries.iter().position(|e| e.id == id) else { return false };
         self.entries.remove(i);
+        self.touched.remove(&id);
+        self.gone.push(id);
         self.cursor = match self.cursor {
             Some(c) if c > i => Some(c - 1),
             Some(c) if c == i => None,
@@ -494,6 +528,33 @@ mod tests {
         assert_eq!(evicted, [1]);
         assert!(h.delete(2));
         assert_eq!(windows(&h), ["c"]);
+    }
+
+    #[test]
+    fn changes_are_tracked_for_the_store() {
+        let mut h = History::new(vec![], 2);
+        assert!(!h.dirty());
+        h.focus(0, f("a"));
+        h.focus(2_000, f("b"));
+        h.tick(4_000);
+        let (changed, gone) = h.take_changes();
+        assert_eq!(changed.iter().map(|e| e.window.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(gone.is_empty() && !h.dirty());
+        // Nothing happens: nothing to write.
+        h.tick(9_000);
+        assert!(!h.dirty());
+        // A title change touches one entry; a third entry evicts the first and deletes show up.
+        let mut x = Focus { window: "b".into(), app_id: "app.b".into(), title: "new".into(), ..Default::default() };
+        h.update(&x);
+        assert_eq!(h.take_changes().0.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["new"]);
+        x.window = "c".into();
+        h.focus(10_000, Some(x));
+        h.tick(12_000);
+        let (changed, gone) = h.take_changes();
+        assert_eq!(gone, [1]);
+        assert!(changed.iter().all(|e| e.id != 1));
+        assert!(h.delete(2));
+        assert_eq!(h.take_changes(), (vec![], vec![2]));
     }
 
     fn at(id: u64, app: &str, title: &str, time: u64, until: u64) -> Entry {

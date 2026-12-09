@@ -16,6 +16,7 @@ rustix = { version = "1", features = ["fs", "event"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 ab_glyph = "0.2"
 xkeysym = "0.2"
+libc = "0.2" # sigwait for the stop signals; bindings to the libc Rust already links, no C is built
 
 [profile.release]
 opt-level = 3

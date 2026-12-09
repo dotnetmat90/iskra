@@ -140,6 +140,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "cosmic-protocols",
+ "libc",
  "rustix",
  "serde",
  "serde_json",
