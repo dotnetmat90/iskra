@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Iskra Linux</title>
+<meta name="description" content="Pay what you want for Iskra Linux, or download it free. Images, checksums and how to write the USB stick.">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html">Iskra Linux</a>
+<nav aria-label="Main">
+<a href="index.html">Home</a>
+<a href="download.html" class="here">Download</a>
+<a href="support.html">Support</a>
+</nav></div></header><main><div class="wrap">
+<h1>Download Iskra Linux</h1>
+<p>Pay what you want. Every amount gets the same download, and $0 is always fine.</p>
+
+<section class="tiers" aria-labelledby="pay">
+<h2 id="pay">Choose an amount</h2>
+<div class="grid">
+<div class="card"><span class="price">$10</span><p>A coffee for the project.</p><a class="btn primary" href="https://CHECKOUT-LINK-TBD">Pay $10</a></div>
+<div class="card"><span class="price">$20</span><p>Helps fund hardware to test on.</p><a class="btn" href="https://CHECKOUT-LINK-TBD">Pay $20</a></div>
+<div class="card"><span class="price">$30</span><p>Keeps the work going for a month.</p><a class="btn" href="https://CHECKOUT-LINK-TBD">Pay $30</a></div>
+</div>
+<p class="free"><a href="#get"><strong>$0, just download</strong></a>: no payment, no email, no account.</p>
+<p class="note">Payment is handled by a hosted checkout (a merchant of record, so VAT is taken care of). After paying you come back to the downloads below.</p>
+</section>
+
+<section id="get" aria-labelledby="get-h">
+<h2 id="get-h">Downloads</h2>
+<p>Each file is a live medium: boot it, try Iskra, and install from the window that opens. Check the checksum before you write it.</p>
+<div class="table-scroll">
+<table>
+<thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">SHA256</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>iskra-live-arm64.img.zst</code><br><span class="note">arm64: Apple silicon in UTM, and arm64 PCs</span></th><td>TBD</td><td><code>TBD</code></td></tr>
+<tr><th scope="row"><code>iskra-live-x86_64.img.zst</code><br><span class="note">x86_64 PCs. Not released yet</span></th><td>TBD</td><td><code>TBD</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="btns"><a class="btn" href="https://github.com/GITHUB-NAME-TBD/iskra/releases">All files on GitHub Releases</a></div>
+<p class="note">The sizes and checksums are filled in from <code>SHA256SUMS</code> when a release is published. Check yours with <code>sha256sum -c SHA256SUMS</code>.</p>
+</section>
+
+<section id="before" aria-labelledby="before-h">
+<h2 id="before-h">Before you start</h2>
+<div class="panel warn">
+<h3>Turn off Secure Boot first</h3>
+<p>Iskra's boot loader and kernel are not signed yet, so with Secure Boot on the firmware will not start the stick. On ASUS laptops: press F2 at power-on, then Security, Secure Boot Control, Disabled.</p>
+</div>
+<p class="note">Only the arm64 image is tested. The x86_64 install path is being finished, so treat x86_64 as not ready.</p>
+</section>
+
+<section aria-labelledby="usb-h">
+<h2 id="usb-h">How to write the USB stick</h2>
+<ol>
+<li>Unpack the download: <code>zstd -d iskra-live-x86_64.img.zst</code>.</li>
+<li>Plug in a USB stick of 16 GB or more. Everything on it will be erased.</li>
+<li>Find its name with <code>lsblk</code>, and write the image. Replace <code>/dev/sdX</code> with the stick itself, not a partition and not your own disk:
+<pre><code>sudo dd if=iskra-live-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync</code></pre></li>
+<li>Restart, open the boot menu (often F2, F12 or Esc), and choose the stick. Iskra opens on the desktop with the installer, <strong>Iskra Install</strong>.</li>
+<li>Choose <strong>Quick install</strong> to erase one disk, or <strong>Advanced setup</strong> to keep another system next to Iskra.</li>
+</ol>
+<p class="note">On Windows or macOS, a tool such as balenaEtcher or Rufus can write the same file. In UTM, use the image as a removable USB drive next to an empty disk.</p>
+</section>
+</div></main>
+<footer><div class="wrap">
+<span>Iskra Linux. Code under the MIT licence.</span>
+<a href="https://github.com/GITHUB-NAME-TBD/iskra">GitHub</a>
+<a href="index.html">English</a>
+<a href="pl/index.html">Polski</a>
+</div></footer>
+</body>
+</html>

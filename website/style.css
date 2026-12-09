@@ -1,0 +1,62 @@
+/* Iskra website: DESIGN.md "ember on graphite". Plain CSS, no JavaScript. */
+@font-face{font-family:Inter;src:url(fonts/InterVariable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Space Grotesk";src:url(fonts/SpaceGrotesk.woff2) format("woff2");font-weight:300 700;font-display:swap}
+:root{
+  --bg:#101216;--desktop:#14161B;--surface-1:#1A1D23;--surface-3:#22252D;
+  --line:#2C3039;--line-strong:#3A3E48;
+  --text-1:#ECEDEF;--text-2:#C9CCD3;--text-3:#A3A7B0;
+  --ember:#FF7A2F;--ember-soft:#3A2A20;--ember-text:#FFB27F;--on-ember:#1A0F08;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--text-1);font:400 16px/1.6 Inter,system-ui,sans-serif}
+a{color:var(--ember-text)}
+a:focus-visible,.btn:focus-visible{outline:2px solid var(--ember);outline-offset:2px}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;line-height:1.2;margin:0 0 12px}
+h1{font-size:clamp(28px,5vw,44px)}
+h2{font-size:24px;color:var(--text-1)}
+h3{font-size:16px;color:var(--text-2)}
+p{margin:0 0 16px;color:var(--text-2)}
+.wrap{max-width:960px;margin:0 auto;padding:0 16px}
+header.top{background:var(--desktop);border-bottom:1px solid var(--line)}
+header.top .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:8px 24px;min-height:56px}
+.brand{font:600 20px "Space Grotesk",sans-serif;color:var(--text-1);text-decoration:none;display:flex;align-items:center;gap:8px}
+.brand::before{content:"";width:12px;height:12px;border-radius:50%;background:var(--ember)}
+nav{display:flex;flex-wrap:wrap;gap:4px 8px;margin-left:auto}
+nav a{color:var(--text-2);text-decoration:none;padding:10px 12px;border-radius:10px;font-size:14px}
+nav a:hover{background:var(--surface-3)}
+nav a.here{color:var(--text-1);box-shadow:inset 0 -2px var(--ember)}
+main{padding:56px 0 40px}
+.hero p.lead{font-size:18px;max-width:640px}
+.hero img,.shot{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:14px;margin:32px 0 0}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 20px;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface-3);color:var(--text-1);font:500 14px Inter,sans-serif;text-decoration:none}
+.btn:hover{border-color:var(--text-3)}
+.btn.primary{background:var(--ember);border-color:var(--ember);color:var(--on-ember);font-weight:600}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.quiet{background:transparent;border-color:var(--line)}
+section{margin:56px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.card{background:var(--surface-3);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card p{margin:0;font-size:14px;color:var(--text-3)}
+.panel{background:var(--surface-1);border:1px solid var(--line);border-radius:18px;padding:24px}
+.price{font:600 28px "Space Grotesk",sans-serif;color:var(--text-1)}
+.tiers .card{display:flex;flex-direction:column;gap:12px}
+.tiers .btn{margin-top:auto}
+.free{font-size:16px;margin-top:16px}
+.note{font-size:14px;color:var(--text-3)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:12px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--text-2);font-weight:600}
+.table-scroll{overflow-x:auto}
+code,kbd,.mono{font:400 13px "JetBrains Mono",ui-monospace,Menlo,monospace}
+code{background:var(--surface-3);border-radius:6px;padding:2px 6px;color:var(--text-1);overflow-wrap:anywhere}
+pre{background:var(--surface-1);border:1px solid var(--line);border-radius:14px;padding:16px;overflow-x:auto;margin:0 0 16px}
+pre code{background:none;padding:0}
+.panel+.note{margin-top:12px}
+.warn{border-left:2px solid var(--ember);padding-left:16px}
+footer{border-top:1px solid var(--line);background:var(--desktop);padding:24px 0;font-size:13px;color:var(--text-3)}
+footer a{color:var(--text-2)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px}
+@media (max-width:600px){main{padding-top:32px}section{margin:40px 0}}
