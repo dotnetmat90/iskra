@@ -1,6 +1,7 @@
 //! An in-app file chooser (no portal or GTK dialog: works the same everywhere).
 
 use cosmic::Element;
+use super::tr;
 use cosmic::iced::Length;
 use cosmic::widget::{self, button, text, text_input};
 use std::path::PathBuf;
@@ -34,14 +35,14 @@ impl Purpose {
     }
     fn title(self) -> &'static str {
         match self {
-            Purpose::Open => "Open",
-            Purpose::SaveAs => "Save as",
-            Purpose::ExportPdf => "Export as PDF",
-            Purpose::ExportMd => "Export as Markdown",
-            Purpose::ExportTxt => "Export as plain text",
-            Purpose::Image => "Insert image",
-            Purpose::OpenPdf => "Open PDF",
-            Purpose::SavePdf => "Save PDF as",
+            Purpose::Open => tr("Open"),
+            Purpose::SaveAs => tr("Save as"),
+            Purpose::ExportPdf => tr("Export as PDF"),
+            Purpose::ExportMd => tr("Export as Markdown"),
+            Purpose::ExportTxt => tr("Export as plain text"),
+            Purpose::Image => tr("Insert image"),
+            Purpose::OpenPdf => tr("Open PDF"),
+            Purpose::SavePdf => tr("Save PDF as"),
         }
     }
 }
@@ -174,16 +175,16 @@ impl Browser {
         let top = widget::Row::new()
             .spacing(8)
             .align_y(cosmic::iced::Alignment::Center)
-            .push(button::standard("Up").on_press(f(Msg::Up)))
-            .push(button::standard("Home").on_press(f(Msg::Home)))
+            .push(button::standard(tr("Up")).on_press(f(Msg::Up)))
+            .push(button::standard(tr("Home folder")).on_press(f(Msg::Home)))
             .push(text::body(self.dir.to_string_lossy().into_owned()).width(Length::Fill));
-        let input = text_input("File name", &self.name).on_input(move |s| f(Msg::Name(s))).on_submit(move |_| f(Msg::Ok));
-        let ok = if self.purpose.saving() { "Save" } else if self.purpose == Purpose::Image { "Insert" } else { "Open" };
+        let input = text_input(tr("File name"), &self.name).on_input(move |s| f(Msg::Name(s))).on_submit(move |_| f(Msg::Ok));
+        let ok = if self.purpose.saving() { tr("Save") } else if self.purpose == Purpose::Image { tr("Insert") } else { tr("Open") };
         widget::dialog()
             .title(self.purpose.title())
             .control(widget::Column::new().spacing(8).push(top).push(widget::scrollable(list).height(Length::Fixed(320.0))).push(input))
             .primary_action(button::suggested(ok).on_press(f(Msg::Ok)))
-            .secondary_action(button::standard("Cancel").on_press(f(Msg::Cancel)))
+            .secondary_action(button::standard(tr("Cancel")).on_press(f(Msg::Cancel)))
             .width(Length::Fixed(620.0))
             .into()
     }

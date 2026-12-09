@@ -123,7 +123,7 @@ fn spark<'a>() -> Element<'a, Message> {
 }
 
 fn tool_tip<'a>(content: impl Into<Element<'a, Message>>, a: Action, keys: &str) -> Element<'a, Message> {
-    let t = if keys.is_empty() { label(a).to_string() } else { format!("{}   {keys}", label(a)) };
+    let t = if keys.is_empty() { tr(label(a)).to_string() } else { format!("{}   {keys}", tr(label(a))) };
     tooltip(content, text::body(t), tooltip::Position::Bottom).into()
 }
 
@@ -140,13 +140,13 @@ fn letter_tool<'a>(l: &'static str, a: Action, on: bool, keys: &str, font: cosmi
 
 /// A 44 px labelled tool; sized by its label, so longer Polish labels fit.
 fn text_tool<'a>(a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
-    let t = container(text(label(a)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center);
+    let t = container(text(tr(label(a))).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center);
     button::custom(t).height(Length::Fixed(style::TARGET)).padding([0, 14]).class(style::class(if on { style::Kind::Selected } else { style::Kind::Quiet }, style::R_BUTTON)).on_press_maybe(enabled.then_some(Message::Act(a))).into()
 }
 
 /// A large ribbon button: the icon over the label (Word's "Paste", "Table"…), two rows tall.
 fn big<'a>(svg: &'static str, a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
-    let col = widget::Column::new().spacing(6).align_x(Alignment::Center).push(style::icon(svg).size(24)).push(text(label(a)).size(style::FS_CONTROL).align_x(Alignment::Center));
+    let col = widget::Column::new().spacing(6).align_x(Alignment::Center).push(style::icon(svg).size(24)).push(text(tr(label(a))).size(style::FS_CONTROL).align_x(Alignment::Center));
     button::custom(container(col).center_y(Length::Fill))
         .height(Length::Fixed(2.0 * style::TARGET + 4.0))
         .padding([0, 10])
@@ -157,7 +157,7 @@ fn big<'a>(svg: &'static str, a: Action, on: bool, enabled: bool) -> Element<'a,
 
 /// A small ribbon button: icon and label in one 44 px row.
 fn small<'a>(svg: &'static str, a: Action, on: bool, enabled: bool) -> Element<'a, Message> {
-    let row = widget::Row::new().spacing(8).align_y(Alignment::Center).push(style::icon(svg).size(18)).push(text(label(a)).size(style::FS_CONTROL));
+    let row = widget::Row::new().spacing(8).align_y(Alignment::Center).push(style::icon(svg).size(18)).push(text(tr(label(a))).size(style::FS_CONTROL));
     button::custom(container(row).height(Length::Fill).align_y(Alignment::Center))
         .height(Length::Fixed(style::TARGET))
         .padding([0, 12])
@@ -188,7 +188,7 @@ fn group<'a>(name: &'static str, content: impl Into<Element<'a, Message>>) -> El
 
 fn lang_name(tag: &str) -> String {
     let names = [("pl", "Polish"), ("en-GB", "English (UK)"), ("en", "English (US)"), ("de", "German"), ("fr", "French"), ("es", "Spanish"), ("cs", "Czech"), ("sk", "Slovak"), ("uk", "Ukrainian"), ("ru", "Russian"), ("it", "Italian")];
-    names.iter().find(|(p, _)| tag.starts_with(p)).map_or_else(|| tag.to_string(), |(_, n)| n.to_string())
+    names.iter().find(|(p, _)| tag.starts_with(p)).map_or_else(|| tag.to_string(), |(_, n)| tr(n).to_string())
 }
 
 impl App {
@@ -209,7 +209,7 @@ impl App {
             .spacing(8)
             .align_y(Alignment::Center)
             .push(text(self.doc_name()).size(style::FS_CONTROL).font(cosmic::iced::Font { weight: cosmic::iced::font::Weight::Medium, ..cosmic::iced::Font::DEFAULT }))
-            .push(text(self.save_state()).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3)))
+            .push(text(tr(self.save_state())).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3)))
             .into()
     }
 
@@ -227,12 +227,12 @@ impl App {
             let _ = t;
             tabs = tabs.push(text_tool(Action::Tab(i as u8), self.tab == i as u8, true));
         }
-        let ask = button::custom(container(widget::Row::new().spacing(8).align_y(Alignment::Center).push(spark()).push(text(label(Action::AskIskra)).size(style::FS_CONTROL))).height(Length::Fill).align_y(Alignment::Center))
+        let ask = button::custom(container(widget::Row::new().spacing(8).align_y(Alignment::Center).push(spark()).push(text(tr(label(Action::AskIskra))).size(style::FS_CONTROL))).height(Length::Fill).align_y(Alignment::Center))
             .height(Length::Fixed(style::TARGET))
             .padding([0, 16])
             .class(style::class(style::Kind::Ai, style::R_BUTTON))
             .on_press(Message::Act(Action::AskIskra));
-        let share = widget::popover(button::custom(container(text(label(Action::Share)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::class(style::Kind::Secondary, style::R_BUTTON)).on_press(Message::Act(Action::Share)));
+        let share = widget::popover(button::custom(container(text(tr(label(Action::Share))).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::class(style::Kind::Secondary, style::R_BUTTON)).on_press(Message::Act(Action::Share)));
         let share = if self.pop == Some(Pop::Share) { share.popup(self.share_menu()).on_close(Message::Pop(None)) } else { share };
         let top = widget::Row::new()
             .spacing(8)
@@ -249,7 +249,7 @@ impl App {
     }
 
     fn share_menu(&self) -> Element<'_, Message> {
-        let item = |a: Action| -> Element<'_, Message> { button::custom(container(text(label(a)).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).width(Length::Fixed(220.0)).height(Length::Fixed(style::TARGET)).padding([0, 12]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Act(a)).into() };
+        let item = |a: Action| -> Element<'_, Message> { button::custom(container(text(tr(label(a))).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).width(Length::Fixed(220.0)).height(Length::Fixed(style::TARGET)).padding([0, 12]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Act(a)).into() };
         let col = widget::Column::new().spacing(2).padding(8).push(item(Action::ExportPdf)).push(item(Action::ExportMd)).push(item(Action::ExportTxt)).push(item(Action::SaveAs));
         container(col).class(style::surface(style::SURFACE_2, style::R_CARD, Some(style::LINE))).into()
     }
@@ -295,18 +295,18 @@ impl App {
                     .push(container(widget::space::horizontal().width(Length::Fixed(18.0)).height(Length::Fixed(3.0))).class(style::surface(bar, 1.0, None)))
                     .width(Length::Fixed(20.0))
                     .height(Length::Fixed(20.0));
-                let color_pop = widget::popover(tooltip(button::custom(a).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Color))), text::body("Text colour"), tooltip::Position::Bottom));
+                let color_pop = widget::popover(tooltip(button::custom(a).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Color))), text::body(tr("Text colour")), tooltip::Position::Bottom));
                 let color_pop = if self.pop == Some(Pop::Color) { color_pop.popup(self.palette(false)).on_close(Message::Pop(None)) } else { color_pop };
-                let hl = widget::popover(tooltip(button::custom(style::icon(style::HIGHLIGHT).size(20)).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Highlight))), text::body("Highlight"), tooltip::Position::Bottom));
+                let hl = widget::popover(tooltip(button::custom(style::icon(style::HIGHLIGHT).size(20)).padding(12).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Pop(Some(Pop::Highlight))), text::body(tr("Highlight")), tooltip::Position::Bottom));
                 let hl = if self.pop == Some(Pop::Highlight) { hl.popup(self.palette(true)).on_close(Message::Pop(None)) } else { hl };
                 let spacing = widget::popover(icon_tool(style::LINE_SPACING, LineSpace, false, ""));
                 let spacing = if self.pop == Some(Pop::Spacing) { spacing.popup(self.spacing_menu(pp.line)).on_close(Message::Pop(None)) } else { spacing };
 
-                v.push(group("Clipboard", row(vec![
+                v.push(group(tr("Clipboard"), row(vec![
                     big(style::PASTE, Paste, false, true),
                     rows(vec![icon_tool(style::SCISSORS, Cut, false, "Ctrl+X"), icon_tool(style::COPY, Copy, false, "Ctrl+C")], vec![icon_tool(style::PAINTBRUSH, FormatPainter, self.painter.is_some(), ""), icon_tool(style::UNDO, Undo, false, "Ctrl+Z")]),
                 ])));
-                v.push(group("Font", rows(
+                v.push(group(tr("Font"), rows(
                     vec![
                         widget::dropdown(fonts, font_sel, Message::Font).width(Length::Fixed(150.0)).into(),
                         widget::dropdown(sizes, size_sel, Message::Size).width(Length::Fixed(68.0)).into(),
@@ -324,7 +324,7 @@ impl App {
                         hl.into(),
                     ],
                 )));
-                v.push(group("Paragraph", rows(
+                v.push(group(tr("Paragraph"), rows(
                     vec![
                         icon_tool(style::LIST, Bullets, listed == Some(true), "Ctrl+Shift+L"),
                         icon_tool(style::LIST_ORDERED, Numbers, listed == Some(false), ""),
@@ -341,37 +341,37 @@ impl App {
                 )));
                 // The style gallery: the first quick styles drawn in their own look, then all styles.
                 let tiles: Vec<Element<'_, Message>> = self.styles.iter().enumerate().take(3).map(|(i, (id, name))| self.style_tile(i, id, name, style_sel == Some(i))).collect();
-                v.push(group("Styles", rows(tiles, vec![widget::dropdown(style_names, style_sel, Message::Style).width(Length::Fixed(280.0)).into()])));
-                v.push(group("Editing", rows(vec![small(style::SEARCH, Find, false, true)], vec![small(style::REPLACE, Replace, false, true)])));
+                v.push(group(tr("Styles"), rows(tiles, vec![widget::dropdown(style_names, style_sel, Message::Style).width(Length::Fixed(280.0)).into()])));
+                v.push(group(tr("Editing"), rows(vec![small(style::SEARCH, Find, false, true)], vec![small(style::REPLACE, Replace, false, true)])));
             }
             1 => {
-                v.push(group("Pages", row(vec![big(style::PAGE_BREAK, PageBreak, false, true), big(style::TEMPLATE, Templates, false, true)])));
-                v.push(group("Tables", big(style::TABLE, InsertTable, false, true)));
-                v.push(group("Illustrations", big(style::IMAGE, InsertImage, false, true)));
-                v.push(group("Links", row(vec![big(style::LINK, Link, false, true), big(style::BOOKMARK, CrossRef, false, true)])));
-                v.push(group("Comments", big(style::COMMENT, Comment, false, true)));
-                v.push(group("Header & footer", row(vec![
+                v.push(group(tr("Pages"), row(vec![big(style::PAGE_BREAK, PageBreak, false, true), big(style::TEMPLATE, Templates, false, true)])));
+                v.push(group(tr("Tables"), big(style::TABLE, InsertTable, false, true)));
+                v.push(group(tr("Illustrations"), big(style::IMAGE, InsertImage, false, true)));
+                v.push(group(tr("Links"), row(vec![big(style::LINK, Link, false, true), big(style::BOOKMARK, CrossRef, false, true)])));
+                v.push(group(tr("Comments"), big(style::COMMENT, Comment, false, true)));
+                v.push(group(tr("Header & footer"), row(vec![
                     rows(vec![small(style::PANEL_TOP, Header, false, true)], vec![small(style::PANEL_BOTTOM, Footer, false, true)]),
                     rows(vec![small(style::HASH, PageNum, false, true)], vec![small(style::SIGMA, PageCount, false, true)]),
                 ])));
-                v.push(group("References", row(vec![
+                v.push(group(tr("References"), row(vec![
                     big(style::OUTLINE, Toc, false, true),
                     rows(vec![small(style::FOOTNOTE, Footnote, false, true)], vec![small(style::FILE_TEXT, Endnote, false, true)]),
                 ])));
                 let sym = widget::popover(big(style::OMEGA, Symbol, false, true));
                 let sym = if self.pop == Some(Pop::Symbol) { sym.popup(self.symbols()).on_close(Message::Pop(None)) } else { sym };
-                v.push(group("Symbols", sym));
+                v.push(group(tr("Symbols"), sym));
             }
             2 => {
-                v.push(group("Page", big(style::RULER, PageSetup, panel_on(Panel::Page), true)));
-                v.push(group("Breaks", rows(vec![small(style::PAGE_BREAK, PageBreak, false, true)], vec![small(style::SECTION, SectionBreak(false), false, true)])));
+                v.push(group(tr("Page"), big(style::RULER, PageSetup, panel_on(Panel::Page), true)));
+                v.push(group(tr("Breaks"), rows(vec![small(style::PAGE_BREAK, PageBreak, false, true)], vec![small(style::SECTION, SectionBreak(false), false, true)])));
                 let spacing = widget::popover(small(style::LINE_SPACING, LineSpace, false, true));
                 let spacing = if self.pop == Some(Pop::Spacing) { spacing.popup(self.spacing_menu(self.ed.doc.resolve_para(self.ed.para(&self.ed.sel.focus)).0.line)).on_close(Message::Pop(None)) } else { spacing };
-                v.push(group("Paragraph", row(vec![
+                v.push(group(tr("Paragraph"), row(vec![
                     rows(vec![small(style::OUTDENT, Outdent, false, true)], vec![small(style::INDENT, Indent, false, true)]),
                     rows(vec![spacing.into()], vec![small(style::SECTION, SectionBreak(true), false, true)]),
                 ])));
-                v.push(group("Table", row(vec![
+                v.push(group(tr("Table"), row(vec![
                     rows(vec![small(style::ROW_ABOVE, RowAbove, false, in_table)], vec![small(style::ROW_BELOW, RowBelow, false, in_table)]),
                     rows(vec![small(style::COL_LEFT, ColLeft, false, in_table)], vec![small(style::COL_RIGHT, ColRight, false, in_table)]),
                     rows(vec![small(style::MERGE, Merge, false, in_table)], vec![small(style::SPLIT, Split, false, in_table)]),
@@ -380,17 +380,17 @@ impl App {
                 ])));
             }
             3 => {
-                v.push(group("Proofing", big(style::SPELL, Spelling, self.spell_on, true)));
-                v.push(group("Comments", row(vec![big(style::COMMENT, Comment, false, true), big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true)])));
-                v.push(group("Tracking", row(vec![big(style::TRACK, Track, self.ed.doc.set.track_changes, true), big(style::EYE, Markup, self.eng.markup(), true)])));
-                v.push(group("Changes", row(vec![
+                v.push(group(tr("Proofing"), big(style::SPELL, Spelling, self.spell_on, true)));
+                v.push(group(tr("Comments"), row(vec![big(style::COMMENT, Comment, false, true), big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true)])));
+                v.push(group(tr("Tracking"), row(vec![big(style::TRACK, Track, self.ed.doc.set.track_changes, true), big(style::EYE, Markup, self.eng.markup(), true)])));
+                v.push(group(tr("Changes"), row(vec![
                     rows(vec![small(style::CHECK, Accept, false, true)], vec![small(style::CLOSE, Reject, false, true)]),
                     rows(vec![small(style::CHECK_ALL, AcceptAll, false, true)], vec![small(style::CIRCLE_X, RejectAll, false, true)]),
                 ])));
             }
             _ => {
-                v.push(group("Zoom", row(vec![big(style::ZOOM_OUT, ZoomOut, false, true), big(style::FIT, ZoomReset, self.zoom == 1.0, true), big(style::ZOOM_IN, ZoomIn, false, true)])));
-                v.push(group("Show", row(vec![big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true), big(style::INFO, Info, panel_on(Panel::Info), true)])));
+                v.push(group(tr("Zoom"), row(vec![big(style::ZOOM_OUT, ZoomOut, false, true), big(style::FIT, ZoomReset, self.zoom == 1.0, true), big(style::ZOOM_IN, ZoomIn, false, true)])));
+                v.push(group(tr("Show"), row(vec![big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true), big(style::INFO, Info, panel_on(Panel::Info), true)])));
             }
         }
         v
@@ -443,8 +443,8 @@ impl App {
         use crate::templates;
         let cats = templates::CATEGORIES;
         let mut nav = widget::Column::new().spacing(2).width(Length::Fixed(180.0));
-        for (i, c) in cats.iter().chain(std::iter::once(&"My templates")).enumerate() {
-            nav = nav.push(style::row(text(c.to_string()).size(style::FS_CONTROL), i == cat, Some(Message::TemplateCat(i))));
+        for (i, c) in cats.iter().chain(std::iter::once(&tr("My templates"))).enumerate() {
+            nav = nav.push(style::row(text(if i < cats.len() { c.to_string() } else { tr("My templates").to_string() }).size(style::FS_CONTROL), i == cat, Some(Message::TemplateCat(i))));
         }
         let card = |thumb: Option<&cosmic::widget::image::Handle>, name: String, msg: Message| -> Element<'_, Message> {
             let img: Element<'_, Message> = match thumb {
@@ -467,17 +467,17 @@ impl App {
         let body: Element<'_, Message> = if cards.is_empty() {
             widget::Column::new()
                 .spacing(8)
-                .push(style::title("No templates of your own yet"))
-                .push(style::meta(format!("Save a document with File › Save as template; it appears here (from {}). Word .dotx files there show up too.", templates::user_dir().display())))
+                .push(style::title(tr("No templates of your own yet")))
+                .push(style::meta(trf("Save a document with File › Save as template; it appears here (from {}). Word .dotx files there show up too.", &[&templates::user_dir().display().to_string()])))
                 .into()
         } else {
             widget::scrollable(widget::flex_row(cards).spacing(12).row_spacing(12)).height(Length::Fill).into()
         };
         let head = widget::Row::new()
             .align_y(Alignment::Center)
-            .push(text("New document").size(style::FS_PANEL_TITLE).font(style::HEADING))
+            .push(text(tr("New document")).size(style::FS_PANEL_TITLE).font(style::HEADING))
             .push(widget::space::horizontal())
-            .push(tooltip(button::custom(style::icon(style::CLOSE)).padding(13).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::DialogCancel), text::body("Close   Esc"), tooltip::Position::Bottom));
+            .push(tooltip(button::custom(style::icon(style::CLOSE)).padding(13).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::DialogCancel), text::body(tr("Close   Esc")), tooltip::Position::Bottom));
         let main = widget::Row::new().spacing(20).push(nav).push(style::hairline(true)).push(body);
         container(widget::Column::new().spacing(16).push(head).push(main))
             .padding(24)
@@ -492,11 +492,11 @@ impl App {
         let (words, _) = self.ed.doc.word_count();
         let page = self.layout.caret(&self.ed.sel.focus).map(|c| c.0).unwrap_or_else(|| self.current_page());
         let where_ = match self.ed.doc.stories.get(self.story).map(|s| s.kind) {
-            Some(StoryKind::Header) => "Editing header (Esc to leave)",
-            Some(StoryKind::Footer) => "Editing footer (Esc to leave)",
+            Some(StoryKind::Header) => tr("Editing header (Esc to leave)"),
+            Some(StoryKind::Footer) => tr("Editing footer (Esc to leave)"),
             _ => "",
         };
-        let sel_words = if self.ed.sel.is_empty() { String::new() } else { format!(" ({} selected)", self.ed.selected_text().split_whitespace().count()) };
+        let sel_words = if self.ed.sel.is_empty() { 0 } else { self.ed.selected_text().split_whitespace().count() };
         let meta = |s: String| text(s).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3));
         // 44 px targets (DESIGN §4): the status bar is as tall as one.
         let small = |s: String, m: Message| button::custom(container(meta(s)).center(Length::Fill)).height(Length::Fill).width(Length::Shrink).padding([0, 14]).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(m);
@@ -505,10 +505,10 @@ impl App {
             .padding([0, 12])
             .height(Length::Fixed(style::TARGET))
             .align_y(Alignment::Center)
-            .push(meta(format!("Page {} of {}", page + 1, self.layout.pages.len().max(1))))
-            .push(meta(format!("{words} words{sel_words}")))
+            .push(meta(trf("Page {} of {}", &[&(page + 1).to_string(), &self.layout.pages.len().max(1).to_string()])))
+            .push(meta(if sel_words == 0 { trf("{} words", &[&words.to_string()]) } else { trf("{} words ({} selected)", &[&words.to_string(), &sel_words.to_string()]) }))
             .push(meta(self.caret_lang()))
-            .push(small(format!("Track changes: {}", if self.ed.doc.set.track_changes { "on" } else { "off" }), Message::Act(Action::Track)))
+            .push(small(tr(if self.ed.doc.set.track_changes { "Track changes: on" } else { "Track changes: off" }).to_string(), Message::Act(Action::Track)))
             .push(meta(where_.into()))
             .push(meta(self.status.clone()).width(Length::Fill))
             .push(small("−".into(), Message::Act(Action::ZoomOut)))
@@ -532,7 +532,7 @@ impl App {
         let head = widget::Row::new()
             .align_y(Alignment::Center)
             .push(text(title).size(style::FS_PANEL_TITLE).width(Length::Fill))
-            .push(tooltip(button::custom(style::icon(style::CLOSE)).padding(13).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Panel(None)), text::body("Close panel   Esc"), tooltip::Position::Bottom));
+            .push(tooltip(button::custom(style::icon(style::CLOSE)).padding(13).class(style::class(style::Kind::Quiet, style::R_BUTTON)).on_press(Message::Panel(None)), text::body(tr("Close panel   Esc")), tooltip::Position::Bottom));
         let col = widget::Column::new().spacing(16).padding([16, 20]).push(head).push(widget::scrollable(content).height(Length::Fill));
         let panel = container(col).width(Length::Fixed(style::SIDE_PANEL)).height(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None));
         let line = container(widget::space::vertical().width(Length::Fixed(1.0))).height(Length::Fill).class(style::surface(style::LINE, 0.0, None));
@@ -541,30 +541,30 @@ impl App {
 
     /// Iskra's AI: chips for the selection (or the paragraph at the caret), and the ask field.
     fn iskra_panel(&self) -> Element<'_, Message> {
-        let target = if self.ed.sel.is_empty() { "the paragraph at the caret" } else { "the selected text" };
+        let target = if self.ed.sel.is_empty() { tr("the paragraph at the caret") } else { tr("the selected text") };
         let chips: Vec<Element<'_, Message>> = (0..AI_CHIPS.len() as u8)
-            .map(|i| button::custom(text(AI_CHIPS[i as usize]).size(style::FS_CONTROL)).padding([13, 16]).class(style::class(style::Kind::Ai, style::R_CHIP)).on_press(Message::Act(Action::Ai(i))).into())
+            .map(|i| button::custom(text(tr(AI_CHIPS[i as usize])).size(style::FS_CONTROL)).padding([13, 16]).class(style::class(style::Kind::Ai, style::R_CHIP)).on_press(Message::Act(Action::Ai(i))).into())
             .collect();
         let mut col = widget::Column::new()
             .spacing(16)
-            .push(text(format!("Works on {target}.")).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3)))
+            .push(text(trf("Works on {}.", &[target])).size(style::FS_META).class(cosmic::theme::Text::Color(style::TEXT_3)))
             .push(widget::flex_row(chips).spacing(8));
         let card = |t: String| container(text(t).size(style::FS_BODY)).padding(12).width(Length::Fill).class(style::surface(style::TINT, style::R_CARD, Some(style::TINT_LINE)));
         if self.ai_busy {
-            col = col.push(card("Thinking…".into()));
+            col = col.push(card(tr("Thinking…").into()));
         }
         match &self.ai_reply {
             Some(Ok(t)) => {
                 col = col.push(card(t.clone()));
                 if self.ai_sel.as_ref().is_some_and(|(g, _)| *g == self.ed.generation) {
-                    col = col.push(button::custom(container(text("Replace").size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::class(style::Kind::Ai, style::R_BUTTON)).on_press(Message::AiReplace));
+                    col = col.push(button::custom(container(text(tr("Replace")).size(style::FS_CONTROL)).height(Length::Fill).align_y(Alignment::Center)).height(Length::Fixed(style::TARGET)).padding([0, 16]).class(style::class(style::Kind::Ai, style::R_BUTTON)).on_press(Message::AiReplace));
                 }
             }
             Some(Err(e)) => col = col.push(text(e.clone()).size(style::FS_BODY).class(cosmic::theme::Text::Color(style::DANGER))),
             None => {}
         }
         col.push(
-            text_input("Ask Iskra about this document", &self.ai_text)
+            text_input(tr("Ask Iskra about this document"), &self.ai_text)
                 .id(widget::Id::new("ask"))
                 .leading_icon(container(spark()).padding([0, 0, 0, 12]).into())
                 .padding([13, 12])

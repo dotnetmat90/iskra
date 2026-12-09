@@ -1,6 +1,8 @@
 //! Iskra Writer's window: menus, toolbar, the page view, side panels and dialogs.
 
 mod chrome;
+mod i18n;
+use i18n::{tr, trf};
 mod files;
 #[path = "../../../iskra-photos/src/ai.rs"]
 mod ai;
@@ -410,7 +412,7 @@ fn swatch<'a>(c: Option<u32>, msg: Message) -> Element<'a, Message> {
 
 impl App {
     fn doc_name(&self) -> String {
-        self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
+        self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Untitled").into())
     }
 
     fn load(&mut self, doc: Document, path: Option<PathBuf>) {
@@ -768,13 +770,13 @@ impl App {
                 let mut fsl = cosmic::iced::advanced::graphics::text::font_system().write().unwrap();
                 let bytes = crate::render::pdf::export(fsl.raw(), &self.ed.doc, &self.layout)?;
                 io::write_atomic(&path, &bytes)?;
-                self.status = format!("Exported {}", path.display());
+                self.status = trf("Exported {}", &[&path.display().to_string()]);
                 return Ok(());
             }
             Some("md" | "txt") if self.path.is_some() => {
                 // Exporting keeps the document's own file.
                 io::save(&self.ed.doc, &path)?;
-                self.status = format!("Exported {}", path.display());
+                self.status = trf("Exported {}", &[&path.display().to_string()]);
                 return Ok(());
             }
             _ => io::save(&self.ed.doc, &path)?,
@@ -784,7 +786,7 @@ impl App {
         if let Some(r) = self.recovery.take() {
             io::drop_recovery(&r);
         }
-        self.status = format!("Saved {}", self.doc_name());
+        self.status = trf("Saved {}", &[&self.doc_name()]);
         Ok(())
     }
 
@@ -818,18 +820,18 @@ impl App {
             Then::Template(i) => {
                 let t = &crate::templates::all()[i];
                 self.load((t.build)(), None);
-                self.status = format!("New document from “{}”", t.name);
+                self.status = trf("New document from “{}”", &[&t.name]);
                 self.after_edit()
             }
             // A template becomes a new untitled document, so saving never overwrites it.
             Then::UserTemplate(p) => match io::open(&p) {
                 Ok(d) => {
                     self.load(d, None);
-                    self.status = format!("New document from {}", p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default());
+                    self.status = trf("New document from {}", &[&p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()]);
                     self.after_edit()
                 }
                 Err(e) => {
-                    self.dialog = Some(Dialog::Error(format!("Could not open {}: {e}", p.display())));
+                    self.dialog = Some(Dialog::Error(trf("Could not open {}: {}", &[&p.display().to_string(), &e.to_string()])));
                     Task::none()
                 }
             },
@@ -866,7 +868,7 @@ impl App {
             Ok(d) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dotx")) => {
                 // A Word template opens as a new, untitled document based on it (as in Word).
                 self.load(d, None);
-                self.status = format!("New document from {}", p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default());
+                self.status = trf("New document from {}", &[&p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default()]);
                 self.after_edit()
             }
             Ok(d) => {
@@ -877,11 +879,11 @@ impl App {
                     self.path = self.path.take().map(|p| p.with_extension("docx"));
                     self.ed.saved_generation = u64::MAX;
                 }
-                self.status = format!("Opened {}", self.doc_name());
+                self.status = trf("Opened {}", &[&self.doc_name()]);
                 self.after_edit()
             }
             Err(e) => {
-                self.dialog = Some(Dialog::Error(format!("Could not open {}: {e}", p.display())));
+                self.dialog = Some(Dialog::Error(trf("Could not open {}: {}", &[&p.display().to_string(), &e.to_string()])));
                 Task::none()
             }
         }
@@ -993,7 +995,7 @@ impl App {
             Track => {
                 let on = !ed.doc.set.track_changes;
                 ed.edit_settings(|s| s.track_changes = on);
-                self.status = if on { "Tracking changes".into() } else { "Not tracking changes".into() };
+                self.status = if on { tr("Tracking changes").into() } else { tr("Not tracking changes").into() };
             }
             Spelling => self.spell_on = !self.spell_on,
             Markup => {
@@ -1018,14 +1020,14 @@ impl App {
                 let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Template".into());
                 let file = dir.join(format!("{stem}.dotx"));
                 self.status = match std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| io::save(&self.ed.doc, &file)) {
-                    Ok(()) => format!("Saved as template {}", file.display()),
-                    Err(e) => format!("Could not save the template: {e}"),
+                    Ok(()) => trf("Saved as template {}", &[&file.display().to_string()]),
+                    Err(e) => trf("Could not save the template: {}", &[&e.to_string()]),
                 };
                 self.thumbs.remove(&file.display().to_string());
             }
             FormatPainter => {
                 self.painter = if self.painter.is_some() { None } else { Some(self.ed.caret_props()) };
-                self.status = if self.painter.is_some() { "Select text to paint the formatting on".into() } else { String::new() };
+                self.status = if self.painter.is_some() { tr("Select text to paint the formatting on").into() } else { String::new() };
             }
             ChangeCase => {
                 let t = ed.selected_text();
@@ -1069,7 +1071,7 @@ impl App {
     fn find_step(&mut self, forward: bool) -> Task<Message> {
         self.hits = self.ed.find(&self.find, self.case);
         if self.hits.is_empty() {
-            self.status = "Not found".into();
+            self.status = tr("Not found").into();
             return Task::none();
         }
         let cur = self.ed.sel.ordered();
@@ -1156,7 +1158,7 @@ impl App {
             }
             g = g.push(r);
         }
-        g = g.push(button::text(if highlight { "No highlight" } else { "Automatic" }).on_press(if highlight { Message::Highlight(None) } else { Message::Color(None) }));
+        g = g.push(button::text(tr(if highlight { "No highlight" } else { "Automatic" })).on_press(if highlight { Message::Highlight(None) } else { Message::Color(None) }));
         container(g).class(cosmic::theme::Container::Card).into()
     }
 
@@ -1164,12 +1166,12 @@ impl App {
         let n = self.hits.len();
         widget::Column::new()
             .spacing(12)
-            .push(text_input("Find", &self.find).id(widget::Id::new("find")).on_input(Message::FindText).on_submit(|_| Message::FindNext(true)))
-            .push(text_input("Replace with", &self.replace).on_input(Message::ReplaceText).on_submit(|_| Message::ReplaceOne))
-            .push(widget::checkbox(self.case).label("Match case").on_toggle(Message::FindCase))
-            .push(text::caption(if self.find.is_empty() { String::new() } else if n == 1 { "1 match".into() } else { format!("{n} matches") }))
-            .push(widget::Row::new().spacing(8).push(button::standard("Previous").on_press(Message::FindNext(false))).push(button::suggested("Next").on_press(Message::FindNext(true))))
-            .push(widget::Row::new().spacing(8).push(button::standard("Replace").on_press(Message::ReplaceOne)).push(button::standard("Replace all").on_press(Message::ReplaceAll)))
+            .push(text_input(tr("Find"), &self.find).id(widget::Id::new("find")).on_input(Message::FindText).on_submit(|_| Message::FindNext(true)))
+            .push(text_input(tr("Replace with"), &self.replace).on_input(Message::ReplaceText).on_submit(|_| Message::ReplaceOne))
+            .push(widget::checkbox(self.case).label(tr("Match case")).on_toggle(Message::FindCase))
+            .push(text::caption(if self.find.is_empty() { String::new() } else if n == 1 { tr("1 match").into() } else { trf("{} matches", &[&n.to_string()]) }))
+            .push(widget::Row::new().spacing(8).push(button::standard(tr("Previous")).on_press(Message::FindNext(false))).push(button::suggested(tr("Next")).on_press(Message::FindNext(true))))
+            .push(widget::Row::new().spacing(8).push(button::standard(tr("Replace")).on_press(Message::ReplaceOne)).push(button::standard(tr("Replace all")).on_press(Message::ReplaceAll)))
             .into()
     }
 
@@ -1180,15 +1182,15 @@ impl App {
     fn review_panel(&self) -> Element<'_, Message> {
         let d = &self.ed.doc;
         let mut col = widget::Column::new().spacing(12);
-        col = col.push(widget::settings::item("Track changes", widget::toggler(d.set.track_changes).on_toggle(|_| Message::Act(Action::Track))));
+        col = col.push(widget::settings::item(tr("Track changes"), widget::toggler(d.set.track_changes).on_toggle(|_| Message::Act(Action::Track))));
         col = col.push(
             widget::Row::new()
                 .spacing(8)
-                .push(button::standard("Accept").on_press(Message::Act(Action::Accept)))
-                .push(button::standard("Reject").on_press(Message::Act(Action::Reject))),
+                .push(button::standard(tr("Accept")).on_press(Message::Act(Action::Accept)))
+                .push(button::standard(tr("Reject")).on_press(Message::Act(Action::Reject))),
         );
-        col = col.push(widget::Row::new().spacing(8).push(button::standard("Accept all").on_press(Message::Act(Action::AcceptAll))).push(button::standard("Reject all").on_press(Message::Act(Action::RejectAll))));
-        col = col.push(widget::settings::item("Show markup", widget::toggler(self.eng.markup()).on_toggle(|_| Message::Act(Action::Markup))));
+        col = col.push(widget::Row::new().spacing(8).push(button::standard(tr("Accept all")).on_press(Message::Act(Action::AcceptAll))).push(button::standard(tr("Reject all")).on_press(Message::Act(Action::RejectAll))));
+        col = col.push(widget::settings::item(tr("Show markup"), widget::toggler(self.eng.markup()).on_toggle(|_| Message::Act(Action::Markup))));
         col = col.push(divider::horizontal::default());
         // Comments still anchored somewhere in the text.
         let mut used = std::collections::BTreeSet::new();
@@ -1202,11 +1204,11 @@ impl App {
             }
         }
         if used.is_empty() {
-            col = col.push(text::body("No comments. Select text and press Ctrl+Alt+M to add one."));
+            col = col.push(text::body(tr("No comments. Select text and press Ctrl+Alt+M to add one.")));
         }
         for id in used {
             let Some(c) = d.set.comments.get(id as usize - 1) else { continue };
-            let head = format!("{}  ·  {}{}", c.author, c.date.get(..10).unwrap_or(&c.date), if c.resolved { "  ·  resolved" } else { "" });
+            let head = format!("{}  ·  {}{}", c.author, c.date.get(..10).unwrap_or(&c.date), if c.resolved { tr("  ·  resolved") } else { "" });
             let mut card = widget::Column::new().spacing(4).push(text::heading(head)).push(text::body(self.story_text(c.story)));
             // Replies, oldest first.
             for r in d.set.comments.iter().filter(|r| r.parent == id) {
@@ -1218,10 +1220,10 @@ impl App {
             let card = card.push(
                 widget::Row::new()
                     .spacing(8)
-                    .push(button::text("Show").on_press(Message::GoComment(id as usize)))
-                    .push(button::text("Reply").on_press(Message::Reply(id)))
-                    .push(button::text(if c.resolved { "Reopen" } else { "Resolve" }).on_press(Message::Resolve(id, !c.resolved)))
-                    .push(button::text("Delete").on_press(Message::DelComment(id))),
+                    .push(button::text(tr("Show")).on_press(Message::GoComment(id as usize)))
+                    .push(button::text(tr("Reply")).on_press(Message::Reply(id)))
+                    .push(button::text(tr(if c.resolved { "Reopen" } else { "Resolve" })).on_press(Message::Resolve(id, !c.resolved)))
+                    .push(button::text(tr("Delete")).on_press(Message::DelComment(id))),
             );
             col = col.push(container(card).padding(10).width(Length::Fill).class(cosmic::theme::Container::Card));
         }
@@ -1237,14 +1239,14 @@ impl App {
         let cm = |v: f32| format!("{:.2}", v / 72.0 * 2.54);
         let mut col = widget::Column::new()
             .spacing(12)
-            .push(widget::settings::item("Paper", widget::dropdown(names, paper, Message::Paper)))
-            .push(widget::settings::item("Landscape", widget::toggler(pg.landscape()).on_toggle(Message::Landscape)));
+            .push(widget::settings::item(tr("Paper"), widget::dropdown(names, paper, Message::Paper)))
+            .push(widget::settings::item(tr("Landscape"), widget::toggler(pg.landscape()).on_toggle(Message::Landscape)));
         for (i, l) in ["Top margin (cm)", "Right margin (cm)", "Bottom margin (cm)", "Left margin (cm)"].iter().enumerate() {
-            col = col.push(widget::settings::item(*l, text_input("", cm(pg.margin[i])).width(Length::Fixed(90.0)).on_input(move |s| Message::Margin(i, s))));
+            col = col.push(widget::settings::item(*l, text_input(tr(""), cm(pg.margin[i])).width(Length::Fixed(90.0)).on_input(move |s| Message::Margin(i, s))));
         }
         col = col
-            .push(widget::settings::item("Hyphenation", widget::toggler(self.ed.doc.set.hyphenate).on_toggle(Message::Hyphenate)))
-            .push(widget::Row::new().spacing(8).push(button::standard("Edit header").on_press(Message::Act(Action::Header))).push(button::standard("Edit footer").on_press(Message::Act(Action::Footer))));
+            .push(widget::settings::item(tr("Hyphenation"), widget::toggler(self.ed.doc.set.hyphenate).on_toggle(Message::Hyphenate)))
+            .push(widget::Row::new().spacing(8).push(button::standard(tr("Edit header")).on_press(Message::Act(Action::Header))).push(button::standard(tr("Edit footer")).on_press(Message::Act(Action::Footer))));
         col.into()
     }
 
@@ -1254,16 +1256,16 @@ impl App {
         let paras = self.ed.doc.paras(0).len();
         widget::Column::new()
             .spacing(12)
-            .push(text::caption("Title"))
-            .push(text_input("", m.title.clone()).on_input(|s| Message::Meta(0, s)))
-            .push(text::caption("Author"))
-            .push(text_input("", m.author.clone()).on_input(|s| Message::Meta(1, s)))
-            .push(text::caption("Subject"))
-            .push(text_input("", m.subject.clone()).on_input(|s| Message::Meta(2, s)))
-            .push(text::caption("Keywords"))
-            .push(text_input("", m.keywords.clone()).on_input(|s| Message::Meta(3, s)))
+            .push(text::caption(tr("Title")))
+            .push(text_input(tr(""), m.title.clone()).on_input(|s| Message::Meta(0, s)))
+            .push(text::caption(tr("Author")))
+            .push(text_input(tr(""), m.author.clone()).on_input(|s| Message::Meta(1, s)))
+            .push(text::caption(tr("Subject")))
+            .push(text_input(tr(""), m.subject.clone()).on_input(|s| Message::Meta(2, s)))
+            .push(text::caption(tr("Keywords")))
+            .push(text_input(tr(""), m.keywords.clone()).on_input(|s| Message::Meta(3, s)))
             .push(divider::horizontal::default())
-            .push(text::body(format!("Pages: {}\nWords: {words}\nCharacters: {chars}\nParagraphs: {paras}", self.layout.pages.len())))
+            .push(text::body(trf("Pages: {}\nWords: {}\nCharacters: {}\nParagraphs: {}", &[&self.layout.pages.len().to_string(), &words.to_string(), &chars.to_string(), &paras.to_string()])))
             .into()
     }
 
@@ -1361,36 +1363,36 @@ impl cosmic::Application for App {
                     Message::Surface,
                     vec![
                         (
-                            "File",
+                            tr("File"),
                             vec![
-                                bi("New", style::FILE_PLUS, Action::New),
-                                bi("New from template…", style::TEMPLATE, Action::Templates),
-                                bi("Open…", style::FOLDER, Action::Open),
+                                bi(tr("New"), style::FILE_PLUS, Action::New),
+                                bi(tr("New from template…"), style::TEMPLATE, Action::Templates),
+                                bi(tr("Open…"), style::FOLDER, Action::Open),
                                 I::Divider,
-                                bi("Save", style::SAVE, Action::Save),
-                                bi("Save as…", style::SAVE, Action::SaveAs),
-                                bi("Save as template", style::TEMPLATE, Action::SaveTemplate),
-                                I::Folder("Export", vec![b("PDF…", Action::ExportPdf), b("Markdown…", Action::ExportMd), b("Plain text…", Action::ExportTxt)]),
+                                bi(tr("Save"), style::SAVE, Action::Save),
+                                bi(tr("Save as…"), style::SAVE, Action::SaveAs),
+                                bi(tr("Save as template"), style::TEMPLATE, Action::SaveTemplate),
+                                I::Folder(tr("Export"), vec![b(tr("PDF…"), Action::ExportPdf), b(tr("Markdown…"), Action::ExportMd), b(tr("Plain text…"), Action::ExportTxt)]),
                                 I::Divider,
-                                bi("Properties", style::INFO, Action::Info),
+                                bi(tr("Properties"), style::INFO, Action::Info),
                                 I::Divider,
-                                bi("Quit", style::LOG_OUT, Action::Quit),
+                                bi(tr("Quit"), style::LOG_OUT, Action::Quit),
                             ],
                         ),
                         (
-                            "Edit",
+                            tr("Edit"),
                             vec![
-                                bi("Undo", style::UNDO, Action::Undo),
-                                bi("Redo", style::REDO, Action::Redo),
+                                bi(tr("Undo"), style::UNDO, Action::Undo),
+                                bi(tr("Redo"), style::REDO, Action::Redo),
                                 I::Divider,
-                                bi("Cut", style::SCISSORS, Action::Cut),
-                                bi("Copy", style::COPY, Action::Copy),
-                                bi("Paste", style::PASTE, Action::Paste),
-                                bi("Paste as plain text", style::PASTE, Action::PastePlain),
-                                bi("Select all", style::SELECT_ALL, Action::SelectAll),
+                                bi(tr("Cut"), style::SCISSORS, Action::Cut),
+                                bi(tr("Copy"), style::COPY, Action::Copy),
+                                bi(tr("Paste"), style::PASTE, Action::Paste),
+                                bi(tr("Paste as plain text"), style::PASTE, Action::PastePlain),
+                                bi(tr("Select all"), style::SELECT_ALL, Action::SelectAll),
                                 I::Divider,
-                                bi("Find…", style::SEARCH, Action::Find),
-                                bi("Replace…", style::REPLACE, Action::Replace),
+                                bi(tr("Find…"), style::SEARCH, Action::Find),
+                                bi(tr("Replace…"), style::REPLACE, Action::Replace),
                             ],
                         ),
                     ],
@@ -1405,53 +1407,53 @@ impl cosmic::Application for App {
     fn dialog(&self) -> Option<Element<'_, Message>> {
         let d = self.dialog.as_ref()?;
         let ok = |l: &'static str| button::suggested(l).on_press(Message::DialogOk);
-        let cancel = button::standard("Cancel").on_press(Message::DialogCancel);
+        let cancel = button::standard(tr("Cancel")).on_press(Message::DialogCancel);
         let field = |i: usize, label: &'static str, v: &str| text_input(label, v.to_string()).on_input(move |s| Message::Field(i, s)).on_submit(|_| Message::DialogOk);
         Some(match d {
             Dialog::Files(b) => b.view(Message::Files),
             Dialog::Templates(cat) => self.template_gallery(*cat),
             Dialog::Table { rows, cols } => widget::dialog()
-                .title("Insert table")
-                .control(widget::Row::new().spacing(12).push(widget::Column::new().push(text::caption("Rows")).push(field(0, "Rows", rows))).push(widget::Column::new().push(text::caption("Columns")).push(field(1, "Columns", cols))))
-                .primary_action(ok("Insert"))
+                .title(tr("Insert table"))
+                .control(widget::Row::new().spacing(12).push(widget::Column::new().push(text::caption(tr("Rows"))).push(field(0, tr("Rows"), rows))).push(widget::Column::new().push(text::caption(tr("Columns"))).push(field(1, "Columns", cols))))
+                .primary_action(ok(tr("Insert")))
                 .secondary_action(cancel)
                 .into(),
-            Dialog::Comment(t) => widget::dialog().title("New comment").control(field(0, "Comment", t)).primary_action(ok("Add")).secondary_action(cancel).into(),
-            Dialog::Footnote(t) => widget::dialog().title("Footnote").control(field(0, "Footnote text", t)).primary_action(ok("Insert")).secondary_action(cancel).into(),
-            Dialog::Reply(_, t) => widget::dialog().title("Reply").control(field(0, "Reply", t)).primary_action(ok("Reply")).secondary_action(cancel).into(),
-            Dialog::Endnote(t) => widget::dialog().title("Endnote").control(field(0, "Endnote text", t)).primary_action(ok("Insert")).secondary_action(cancel).into(),
+            Dialog::Comment(t) => widget::dialog().title(tr("New comment")).control(field(0, tr("Comment"), t)).primary_action(ok(tr("Add"))).secondary_action(cancel).into(),
+            Dialog::Footnote(t) => widget::dialog().title(tr("Footnote")).control(field(0, tr("Footnote text"), t)).primary_action(ok(tr("Insert"))).secondary_action(cancel).into(),
+            Dialog::Reply(_, t) => widget::dialog().title(tr("Reply")).control(field(0, tr("Reply"), t)).primary_action(ok(tr("Reply"))).secondary_action(cancel).into(),
+            Dialog::Endnote(t) => widget::dialog().title(tr("Endnote")).control(field(0, tr("Endnote text"), t)).primary_action(ok(tr("Insert"))).secondary_action(cancel).into(),
             Dialog::Link(t) => widget::dialog()
-                .title("Link")
-                .body("Address for the selected text (empty removes the link).")
+                .title(tr("Link"))
+                .body(tr("Address for the selected text (empty removes the link)."))
                 .control(field(0, "https://", t))
-                .primary_action(ok("Apply"))
+                .primary_action(ok(tr("Apply")))
                 .secondary_action(cancel)
                 .into(),
             Dialog::Unsaved(_) => widget::dialog()
-                .title(format!("Save changes to “{}”?", self.doc_name()))
-                .body("Your changes will be lost if you don't save them.")
-                .primary_action(button::suggested("Save").on_press(Message::SaveThen))
+                .title(trf("Save changes to “{}”?", &[&self.doc_name()]))
+                .body(tr("Your changes will be lost if you don't save them."))
+                .primary_action(button::suggested(tr("Save")).on_press(Message::SaveThen))
                 .secondary_action(cancel)
-                .tertiary_action(button::destructive("Don't save").on_press(Message::Discard))
+                .tertiary_action(button::destructive(tr("Don't save")).on_press(Message::Discard))
                 .into(),
             Dialog::Recover(files) => {
                 let mut col = widget::Column::new().spacing(8);
                 for (i, (f, orig)) in files.iter().enumerate() {
                     let name = orig.as_ref().unwrap_or(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    col = col.push(button::text(format!("Recover “{name}”")).on_press(Message::Recover(i)));
+                    col = col.push(button::text(trf("Recover “{}”", &[&name.to_string()])).on_press(Message::Recover(i)));
                 }
                 widget::dialog()
-                    .title("Recover documents")
-                    .body("Iskra Writer closed before these documents were saved.")
+                    .title(tr("Recover documents"))
+                    .body(tr("Iskra Writer closed before these documents were saved."))
                     .control(col)
-                    .primary_action(button::standard("Discard all").on_press(Message::Discard))
-                    .secondary_action(button::standard("Later").on_press(Message::DialogCancel))
+                    .primary_action(button::standard(tr("Discard all")).on_press(Message::Discard))
+                    .secondary_action(button::standard(tr("Later")).on_press(Message::DialogCancel))
                     .into()
             }
             Dialog::Spell { word, suggestions, .. } => {
                 let mut col = widget::Column::new().spacing(4);
                 if suggestions.is_empty() {
-                    col = col.push(text::body("No suggestions"));
+                    col = col.push(text::body(tr("No suggestions")));
                 }
                 for s in suggestions {
                     col = col.push(button::text(s.clone()).on_press(Message::SpellFix(s.clone())));
@@ -1459,7 +1461,7 @@ impl cosmic::Application for App {
                 widget::dialog()
                     .title(format!("“{word}”"))
                     .control(col)
-                    .primary_action(button::standard("Add to dictionary").on_press(Message::SpellAdd))
+                    .primary_action(button::standard(tr("Add to dictionary")).on_press(Message::SpellAdd))
                     .secondary_action(cancel)
                     .into()
             }
@@ -1485,21 +1487,21 @@ impl cosmic::Application for App {
                             .spacing(8)
                             .align_y(cosmic::iced::Alignment::Center)
                             .push(widget::text(format!("{indent}{t}")).width(cosmic::iced::Length::Fill))
-                            .push(button::text("Text").on_press(Message::CrossRef(i, false)))
-                            .push(button::text("Page").on_press(Message::CrossRef(i, true))),
+                            .push(button::text(tr("Text")).on_press(Message::CrossRef(i, false)))
+                            .push(button::text(tr("Page")).on_press(Message::CrossRef(i, true))),
                     );
                 }
                 if !any {
-                    col = col.push(text::body("No headings to refer to."));
+                    col = col.push(text::body(tr("No headings to refer to.")));
                 }
                 widget::dialog()
-                    .title("Cross-reference")
-                    .body("Insert a heading's text or its page number. It stays current as the document changes.")
+                    .title(tr("Cross-reference"))
+                    .body(tr("Insert a heading's text or its page number. It stays current as the document changes."))
                     .control(widget::scrollable(col).height(cosmic::iced::Length::Fixed(320.0)))
                     .secondary_action(cancel)
                     .into()
             }
-            Dialog::Error(e) => widget::dialog().title("Something went wrong").body(e.clone()).primary_action(button::suggested("OK").on_press(Message::DialogCancel)).into(),
+            Dialog::Error(e) => widget::dialog().title(tr("Something went wrong")).body(e.clone()).primary_action(button::suggested(tr("OK")).on_press(Message::DialogCancel)).into(),
         })
     }
 
@@ -1570,7 +1572,7 @@ impl cosmic::Application for App {
                             self.recovery = Some(p);
                             self.autosaved = self.ed.generation;
                         }
-                        Err(e) => self.status = format!("Autosave failed: {e}"),
+                        Err(e) => self.status = trf("Autosave failed: {}", &[&e.to_string()]),
                     }
                 }
             }
@@ -1658,7 +1660,7 @@ impl cosmic::Application for App {
             }
             Message::ReplaceAll => {
                 let n = self.ed.replace_all(&self.find.clone(), &self.replace.clone(), self.case);
-                self.status = format!("Replaced {n}");
+                self.status = trf("Replaced {}", &[&n.to_string()]);
                 return self.after_edit();
             }
             Message::Files(m) => {
@@ -1756,7 +1758,7 @@ impl cosmic::Application for App {
                             self.ed.saved_generation = u64::MAX;
                             // Keep the recovery file until the document is saved.
                             self.recovery = Some(f);
-                            self.status = "Recovered: save to keep it".into();
+                            self.status = tr("Recovered: save to keep it").into();
                         }
                         Err(e) => self.dialog = Some(Dialog::Error(e)),
                     }
