@@ -138,12 +138,11 @@ cat > /boot/loader/loader.conf <<L
 default iskra.conf
 timeout 0
 L
-# x86_64: vmlinuz-linux; the microcode images first.
+# x86_64: vmlinuz-linux. One initrd line: the microcode is in the initramfs (mkinitcpio's microcode
+# hook), and iskra-snap needs exactly one.
 cat > /boot/loader/entries/iskra.conf <<L
 title Iskra Linux (x86_64)
 linux /vmlinuz-linux
-initrd /intel-ucode.img
-initrd /amd-ucode.img
 initrd /initramfs-linux.img
 options root=UUID=$ROOT_UUID rootflags=subvol=@ rw quiet loglevel=3
 L

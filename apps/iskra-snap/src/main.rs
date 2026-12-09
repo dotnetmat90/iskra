@@ -403,8 +403,20 @@ fn field(text: &str, key: &str) -> Option<String> {
 
 /// The kernel and initramfs the system boots, as paths on the ESP (e.g. /Image).
 fn main_kernel() -> R<(String, String)> {
-    let text = fs::read_to_string(main_entry()?).map_err(err)?;
-    Ok((field(&text, "linux").ok_or("no linux line")?, field(&text, "initrd").ok_or("no initrd line")?))
+    let entry = main_entry()?;
+    let text = fs::read_to_string(&entry).map_err(err)?;
+    kernel_of(&entry.to_string_lossy(), &text)
+}
+
+/// The kernel and initramfs of one boot entry's text. Exactly one `initrd` line: with more (e.g.
+/// microcode images first) the first would be taken as the initramfs and every snapshot entry
+/// would not boot.
+fn kernel_of(name: &str, text: &str) -> R<(String, String)> {
+    let n = text.lines().filter(|l| l.split_whitespace().next() == Some("initrd")).count();
+    if n > 1 {
+        return Err(format!("boot entry {name} has {n} initrd lines; iskra-snap needs exactly one"));
+    }
+    Ok((field(text, "linux").ok_or("no linux line")?, field(text, "initrd").ok_or("no initrd line")?))
 }
 
 /// One entry per system snapshot whose kernel copy is on the ESP, listed after the system's own,
@@ -545,4 +557,22 @@ fn boot_id() -> String {
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kernel_of;
+
+    #[test]
+    fn one_initrd_is_fine() {
+        let t = "title x\nlinux /Image\ninitrd /initramfs-linux.img\n";
+        assert_eq!(kernel_of("iskra.conf", t).unwrap(), ("/Image".into(), "/initramfs-linux.img".into()));
+    }
+
+    #[test]
+    fn several_initrd_lines_are_refused_by_name() {
+        let t = "linux /vmlinuz-linux\ninitrd /intel-ucode.img\ninitrd /amd-ucode.img\ninitrd /initramfs-linux.img\n";
+        let e = kernel_of("iskra.conf", t).unwrap_err();
+        assert_eq!(e, "boot entry iskra.conf has 3 initrd lines; iskra-snap needs exactly one");
+    }
 }
