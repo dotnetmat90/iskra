@@ -43,7 +43,8 @@ tar -C "$HERE/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite-
 # the agent API and dictation as they are.
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
-for app in iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+for app in iskra-ai iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+ln -s ../iskra-ai "$B/iskra-desktop/iskra-ai"  # iskra-desktop's Cargo.toml depends on ../iskra-ai (a library, not built alone)
 # Windows apps (docs/ISKRA-RUN.md): Iskra Run opens .exe/.msi files; Hangover (Wine) is built below.
 install -Dm644 "$REPO/apps/iskra-run/data/org.iskra.Run.desktop" "$MNT/usr/share/applications/org.iskra.Run.desktop"
 install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT/usr/share/applications/org.iskra.Settings.desktop"

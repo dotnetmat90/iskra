@@ -12,11 +12,13 @@ DIR=/src/iskra/apps/$APP
 if [ "$APP" = iskra-desktop ]; then
     # Its Cargo.toml patches softbuffer from ../source (cloned once, as the image build does).
     D=$R/var/tmp/panel/iskra-desktop
-    rsync -a --delete --exclude target $REPO/apps/iskra-desktop/ $D/crate/
+    rm -rf $D/crate $D/iskra-ai; mkdir -p $D/crate $D/iskra-ai  # tar, not rsync: the VM has none
+    tar -C $REPO/apps/iskra-desktop --exclude=target -cf - . | tar -C $D/crate -xf -
+    tar -C $REPO/apps/iskra-ai --exclude=target -cf - . | tar -C $D/iskra-ai -xf -  # ../iskra-ai of its Cargo.toml
     DIR=/var/tmp/panel/iskra-desktop/crate
 fi
 case $STEP in build) C="cargo build --release" ;; test) C="cargo test --release" ;; check) C="cargo check --release" ;; *) echo "build|test|check"; exit 2 ;; esac
-arch-chroot $R bash -c "cd $DIR && CARGO_HOME=/var/cache/cargo $C --target-dir /var/tmp/review-target 2>&1" > /tmp/app-$APP.$STEP.log 2>&1
+flock /var/lock/iskra-buildroot arch-chroot $R bash -c "cd $DIR && CARGO_HOME=/var/cache/cargo $C --target-dir /var/tmp/review-target 2>&1" > /tmp/app-$APP.$STEP.log 2>&1
 rc=$?
 grep -E '^(error|warning)(\[|:)|-->|^test result:|FAILED|panicked' /tmp/app-$APP.$STEP.log | head -60
 echo "$APP $STEP rc=$rc (full log: /tmp/app-$APP.$STEP.log in the VM)"

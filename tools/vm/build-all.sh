@@ -5,7 +5,7 @@
 # A clean tree prints rc=0 on every line; the last line is ALLDONE.
 OUT=${1:-/home/mattryznar/scratch/review}; mkdir -p $OUT; : > $OUT/summary.txt
 HERE=$(cd "$(dirname "$0")" && pwd)
-for app in iskra-desktop iskra-agent iskra-settings iskra-history iskra-writer iskra-photos iskra-player iskra-pdf iskra-hw iskra-install iskra-run iskra-voice iskra-snap iskra-splash iskra-theme iskra-desktop-test; do
+for app in iskra-ai iskra-desktop iskra-agent iskra-settings iskra-history iskra-writer iskra-photos iskra-player iskra-pdf iskra-hw iskra-install iskra-run iskra-voice iskra-snap iskra-splash iskra-theme iskra-desktop-test; do
   for step in build test; do
     s=$(date +%s)
     $HERE/app.sh $step $app > $OUT/$app.$step.log 2>&1; rc=$?
