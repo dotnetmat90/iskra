@@ -58,6 +58,10 @@ const LABELS: &[(Action, &str)] = {
         (PageSetup, "Page setup"),
         (InsertTable, "Table"),
         (InsertImage, "Image"),
+        (WrapText(0), "Wrap: in line with text"),
+        (WrapText(1), "Wrap: square"),
+        (WrapText(2), "Wrap: tight"),
+        (WrapText(3), "Wrap: top and bottom"),
         (PageBreak, "Page break"),
         (SectionBreak(false), "Section break (next page)"),
         (SectionBreak(true), "Section break (continuous)"),
@@ -127,6 +131,10 @@ macro_rules! outline {
 }
 outline!(SQUARE, r#"<rect width="18" height="18" x="3" y="3" rx="2"/>"#);
 outline!(CIRCLE, r#"<circle cx="12" cy="12" r="10"/>"#);
+outline!(WRAP_INLINE, r#"<path d="M3 6h18"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M3 18h18"/>"#);
+outline!(WRAP_SQUARE, r#"<rect width="8" height="8" x="13" y="8" rx="1"/><path d="M3 6h18"/><path d="M3 10h8"/><path d="M3 14h8"/><path d="M3 18h18"/>"#);
+outline!(WRAP_TIGHT, r#"<circle cx="16" cy="12" r="4"/><path d="M3 6h18"/><path d="M3 10h9"/><path d="M3 14h9"/><path d="M3 18h18"/>"#);
+outline!(WRAP_TOP_BOTTOM, r#"<path d="M3 5h18"/><path d="M3 8h18"/><rect width="6" height="4" x="9" y="10" rx="1"/><path d="M3 16h18"/><path d="M3 19h18"/>"#);
 outline!(BOX_TEXT, r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 8h8"/><path d="M12 8v8"/>"#);
 
 /// Lucide "sparkle" (ISC), in the ember tint: the spark that marks Iskra's AI.
@@ -362,6 +370,18 @@ impl App {
                 v.push(group(tr("Pages"), row(vec![big(style::PAGE_BREAK, PageBreak, false, true), big(style::TEMPLATE, Templates, false, true)])));
                 v.push(group(tr("Tables"), big(style::TABLE, InsertTable, false, true)));
                 v.push(group(tr("Illustrations"), row(vec![big(style::IMAGE, InsertImage, false, true), big(BOX_TEXT, TextBox, false, true), big(SQUARE, Rectangle, false, true), big(CIRCLE, Ellipse, false, true)])));
+                // Wrapping applies to the picture at the caret (or selected); inactive without one.
+                let wrap = self.ed.image_at().map(|(_, i)| i.float.map(|f| f.wrap));
+                let wrap_on = |n: u8| match (wrap, n) {
+                    (Some(None), 0) | (Some(Some(Wrap::Square)), 1) | (Some(Some(Wrap::Tight)), 2) | (Some(Some(Wrap::TopBottom)), 3) => true,
+                    _ => false,
+                };
+                v.push(group(tr("Wrap text"), row(vec![
+                    icon_tool(WRAP_INLINE, WrapText(0), wrap_on(0), ""),
+                    icon_tool(WRAP_SQUARE, WrapText(1), wrap_on(1), ""),
+                    icon_tool(WRAP_TIGHT, WrapText(2), wrap_on(2), ""),
+                    icon_tool(WRAP_TOP_BOTTOM, WrapText(3), wrap_on(3), ""),
+                ])));
                 v.push(group(tr("Links"), row(vec![big(style::LINK, Link, false, true), big(style::BOOKMARK, CrossRef, false, true)])));
                 v.push(group(tr("Comments"), big(style::COMMENT, Comment, false, true)));
                 v.push(group(tr("Header & footer"), row(vec![

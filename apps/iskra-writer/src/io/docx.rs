@@ -366,7 +366,9 @@ impl<'a> Rd<'a> {
         if holder.tag() == "anchor" {
             let wrap = if holder.child("wrapTopAndBottom").is_some() {
                 Wrap::TopBottom
-            } else if holder.child("wrapSquare").or(holder.child("wrapTight")).or(holder.child("wrapThrough")).is_some() {
+            } else if holder.child("wrapTight").or(holder.child("wrapThrough")).is_some() {
+                Wrap::Tight
+            } else if holder.child("wrapSquare").is_some() {
                 Wrap::Square
             } else {
                 Wrap::None
@@ -1232,6 +1234,7 @@ fn drawing_xml(float: Option<Float>, cx: i64, cy: i64, id: u32, graphic: &str) -
         Some(f) => {
             let wrap = match f.wrap {
                 Wrap::Square => r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+                Wrap::Tight => r#"<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>"#,
                 Wrap::TopBottom => "<wp:wrapTopAndBottom/>",
                 Wrap::None => "<wp:wrapNone/>",
             };

@@ -92,6 +92,8 @@ pub enum Action {
     PageSetup,
     InsertTable,
     InsertImage,
+    /// 0 in line with the text, 1 square, 2 tight, 3 top and bottom.
+    WrapText(u8),
     PageBreak,
     SectionBreak(bool),
     Footnote,
@@ -969,6 +971,7 @@ impl App {
             PageSetup => return self.show_panel(Panel::Page),
             InsertTable => self.dialog = Some(Dialog::Table { rows: "3".into(), cols: "3".into() }),
             InsertImage => self.open_files(Purpose::Image),
+            WrapText(n) => ed.set_image_wrap([None, Some(Wrap::Square), Some(Wrap::Tight), Some(Wrap::TopBottom)][n as usize % 4]),
             PageBreak => ed.insert_page_break(),
             SectionBreak(c) => ed.insert_section_break(c),
             Footnote => self.dialog = Some(Dialog::Footnote(String::new())),

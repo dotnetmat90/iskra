@@ -1368,6 +1368,45 @@ impl Editor {
         idx
     }
 
+    /// The picture the selection covers, or the one the caret touches: where it is, and what it is.
+    pub fn image_at(&self) -> Option<(Pos, ImageRef)> {
+        let (a, b) = self.sel.ordered();
+        let p = self.para(&self.sel.focus);
+        let range = a.path == b.path && a != b;
+        let mut start = 0;
+        for r in &p.runs {
+            let end = start + r.len;
+            if let Some(Inline::Image(img)) = &r.obj {
+                let hit = if range { start < b.off && end > a.off } else { start == self.sel.focus.off || end == self.sel.focus.off };
+                if hit {
+                    return Some((Pos::new(self.sel.focus.path.clone(), start), img.clone()));
+                }
+            }
+            start = end;
+        }
+        None
+    }
+
+    /// Wraps the picture at the caret: None in line with the text, else floating. A picture that
+    /// starts to float goes to the right (square, tight) or the middle (top and bottom); one that
+    /// floats already keeps its place.
+    pub fn set_image_wrap(&mut self, wrap: Option<Wrap>) {
+        let Some((at, img)) = self.image_at() else { return };
+        let cw = self.doc.set.sections.last().map(|s| s.page.content_width()).unwrap_or(450.0);
+        let float = wrap.map(|w| match img.float {
+            Some(f) => Float { wrap: w, ..f },
+            None => {
+                let x = if w == Wrap::TopBottom { (cw - img.w) / 2.0 } else { cw - img.w };
+                Float { x: (x.max(0.0) * 10.0).round() / 10.0, y: 0.0, wrap: w }
+            }
+        });
+        self.edit_obj(&at, |o| {
+            if let Inline::Image(i) = o {
+                i.float = float;
+            }
+        });
+    }
+
     pub fn edit_obj(&mut self, at: &Pos, f: impl FnOnce(&mut Inline)) {
         let mut p = self.para(at).clone();
         let Some((i, _)) = p.run_at(at.off) else { return };

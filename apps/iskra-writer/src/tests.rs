@@ -798,3 +798,35 @@ fn first(m: &crate::doc::Math) -> &crate::doc::Math {
         _ => m,
     }
 }
+
+#[test]
+fn image_wrapping_from_the_editor_round_trips_in_docx() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(120, 80).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut e = Editor::new(Document::new());
+    e.insert_text("Tekst przed obrazem. ");
+    e.insert_image("a.png", png.into_inner()).unwrap();
+    let img = |d: &Document| -> ImageRef { d.paras(0).iter().flat_map(|(_, p)| p.runs.iter().filter_map(|r| if let Some(Inline::Image(i)) = &r.obj { Some(i.clone()) } else { None })).next().unwrap() };
+    // The caret is right after the picture: that is the picture it acts on.
+    assert!(img(&e.doc).float.is_none());
+    for (wrap, tag) in [(Wrap::Square, "wp:wrapSquare"), (Wrap::Tight, "wp:wrapTight"), (Wrap::TopBottom, "wp:wrapTopAndBottom")] {
+        e.set_image_wrap(Some(wrap));
+        assert_eq!(img(&e.doc).float.map(|f| f.wrap), Some(wrap));
+        let bytes = docx::write(&e.doc).unwrap();
+        let xml = String::from_utf8(docx::unzip(&bytes).unwrap()["word/document.xml"].clone()).unwrap();
+        assert!(xml.contains(tag), "{tag} in {xml}");
+        assert_eq!(img(&docx::read(&bytes).unwrap()).float, img(&e.doc).float, "{tag} survives a round trip");
+    }
+    // Position is kept when only the wrapping changes; the layout shows the picture once.
+    let f = img(&e.doc).float.unwrap();
+    e.set_image_wrap(Some(Wrap::Square));
+    assert_eq!((img(&e.doc).float.unwrap().x, img(&e.doc).float.unwrap().y), (f.x, f.y));
+    let mut fs = cosmic_text::FontSystem::new();
+    let l = Engine::new().document(&mut fs, &e.doc);
+    assert_eq!(l.pages[0].items.iter().filter(|i| matches!(i, crate::layout::Item::Image { .. })).count(), 1);
+    // Back in line, and undo restores the previous wrapping.
+    e.set_image_wrap(None);
+    assert!(img(&e.doc).float.is_none());
+    e.undo();
+    assert_eq!(img(&e.doc).float.map(|f| f.wrap), Some(Wrap::Square));
+}

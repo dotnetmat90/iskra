@@ -52,6 +52,17 @@ pub struct Obj {
     pub media: Arc<str>,
 }
 
+/// The room a floating object takes from text: (top, bottom, left, right), y and x in the
+/// column from the paragraph's top / left edge. None: the text runs over or behind it.
+fn exclusion(wrap: Wrap, x: f32, y: f32, w: f32, h: f32) -> Option<(f32, f32, f32, f32)> {
+    match wrap {
+        Wrap::Square => Some((y - 4.0, y + h + 6.0, x - 8.0, x + w + 8.0)),
+        Wrap::Tight => Some((y - 1.0, y + h + 1.0, x - 3.0, x + w + 3.0)),
+        Wrap::TopBottom => Some((y - 4.0, y + h + 6.0, -1e6, 1e6)),
+        Wrap::None => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Brk {
     None,
@@ -522,6 +533,10 @@ impl Engine {
         let mut y = 0.0f32;
         let mut first = true;
         let hyphenate = doc.set.hyphenate;
+        // Floats anchored in this paragraph also push its own text aside.
+        let own = floats.iter().filter_map(|(_, i)| i.float.and_then(|f| exclusion(f.wrap, f.x, f.y, i.w, i.h))).chain(shapes.iter().filter_map(|sh| exclusion(sh.float.wrap, sh.float.x, sh.float.y, sh.w, sh.h)));
+        let excl: Vec<(f32, f32, f32, f32)> = excl.iter().copied().chain(own).collect();
+        let excl = &excl[..];
         loop {
             // The free span at this y (floats cut it).
             let est_h = styles[0].size * 1.2;
@@ -964,19 +979,11 @@ impl Engine {
                     for (fx, fyy, img) in &pl.floats {
                         let f = img.float.unwrap();
                         let y0 = fy + before + fyy;
-                        match f.wrap {
-                            Wrap::Square => excl.push((y0 - 4.0, y0 + img.h + 6.0, fx - 8.0, fx + img.w + 8.0)),
-                            Wrap::TopBottom => excl.push((y0 - 4.0, y0 + img.h + 6.0, -1e6, 1e6)),
-                            Wrap::None => {}
-                        }
+                        excl.extend(exclusion(f.wrap, *fx, y0, img.w, img.h));
                     }
                     for (fx, fyy, sh) in &pl.shapes {
                         let y0 = fy + before + fyy;
-                        match sh.float.wrap {
-                            Wrap::Square => excl.push((y0 - 4.0, y0 + sh.h + 6.0, fx - 8.0, fx + sh.w + 8.0)),
-                            Wrap::TopBottom => excl.push((y0 - 4.0, y0 + sh.h + 6.0, -1e6, 1e6)),
-                            Wrap::None => {}
-                        }
+                        excl.extend(exclusion(sh.float.wrap, *fx, y0, sh.w, sh.h));
                     }
                     for (li, line) in pl.lines.iter().enumerate() {
                         let mut items = Vec::new();

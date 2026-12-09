@@ -311,6 +311,8 @@ pub struct Float {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Wrap {
     Square,
+    /// Text hugs the picture: laid out like Square (a rectangle), kept as tight in the file.
+    Tight,
     TopBottom,
     /// Behind or in front of the text, no wrapping.
     None,

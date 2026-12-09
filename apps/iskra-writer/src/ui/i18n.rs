@@ -123,6 +123,7 @@ pub const PL: &[(&str, &str)] = &[
     ("Rectangle", "Prostokąt"),
     ("Ellipse", "Elipsa"),
     ("Equation", "Równanie"),
+    ("Wrap text", "Zawijanie tekstu"),
     ("Wrap: in line with text", "Zawijanie: w tekście"),
     ("Wrap: square", "Zawijanie: kwadrat"),
     ("Wrap: tight", "Zawijanie: dopasowane"),
