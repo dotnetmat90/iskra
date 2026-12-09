@@ -357,7 +357,13 @@ impl<'a> Rd<'a> {
         let w = ext.attr("cx")?.parse::<f32>().ok()? / EMU;
         let h = ext.attr("cy")?.parse::<f32>().ok()? / EMU;
         let descr = holder.child("docPr").and_then(|p| p.attr("descr").or(p.attr("title"))).filter(|s| !s.is_empty()).map(String::from);
-        let float = if holder.tag() == "anchor" {
+        let float = self.float_of(holder, w);
+        Some(ImageRef { media, w, h, float, descr })
+    }
+
+    /// Where an anchored drawing floats, and how the text wraps around it. None: inline.
+    fn float_of(&self, holder: &El, w: f32) -> Option<Float> {
+        if holder.tag() == "anchor" {
             let wrap = if holder.child("wrapTopAndBottom").is_some() {
                 Wrap::TopBottom
             } else if holder.child("wrapSquare").or(holder.child("wrapTight")).or(holder.child("wrapThrough")).is_some() {
@@ -392,8 +398,32 @@ impl<'a> Rd<'a> {
             Some(Float { x, y, wrap })
         } else {
             None
-        };
-        Some(ImageRef { media, w, h, float, descr })
+        }
+    }
+
+    /// A rectangle, ellipse or text box (`wps:wsp`); its text becomes a story.
+    fn shape(&mut self, d: &El, part: &str, rl: &HashMap<String, (String, String, bool)>) -> Option<ShapeRef> {
+        let holder = d.child("inline").or(d.child("anchor"))?;
+        let wsp = holder.find("wsp")?;
+        let ext = holder.child("extent")?;
+        let w = ext.attr("cx")?.parse::<f32>().ok()? / EMU;
+        let h = ext.attr("cy")?.parse::<f32>().ok()? / EMU;
+        let float = self.float_of(holder, w).unwrap_or(Float { x: 0.0, y: 0.0, wrap: Wrap::TopBottom });
+        let sp = wsp.child("spPr");
+        let prst: Arc<str> = sp.and_then(|s| s.child("prstGeom")).and_then(|g| g.attr("prst")).unwrap_or("rect").into();
+        let rgb = |e: Option<&El>| e.and_then(|f| f.child("solidFill")).and_then(|f| f.child("srgbClr")).and_then(|c| hex(c.attr("val")));
+        let fill = rgb(sp);
+        let line = sp.and_then(|s| s.child("ln")).filter(|l| l.child("noFill").is_none()).map(|l| Border { width: l.attr("w").and_then(|v| v.parse::<f32>().ok()).unwrap_or(9525.0) / EMU, color: rgb(Some(l)).unwrap_or(0) });
+        let story = wsp.child("txbx").and_then(|t| t.child("txbxContent")).map(|c| {
+            let mut blocks = Vec::new();
+            self.block_list(c, part, rl, &mut blocks, false);
+            if blocks.is_empty() {
+                blocks.push(Block::Para(Para::default()));
+            }
+            self.doc.add_story(StoryKind::TextBox, blocks)
+        });
+        let ins = |k: &str, d: f32| wsp.child("bodyPr").and_then(|b| b.attr(k)).and_then(|v| v.parse::<f32>().ok()).map(|v| v / EMU).unwrap_or(d);
+        Some(ShapeRef { prst, w, h, float, fill, line, story, inset: [ins("lIns", 7.2), ins("tIns", 3.6)] })
     }
 
     /// One w:p (may become several paragraphs: never, but tables in text boxes add blocks).
@@ -547,6 +577,8 @@ impl<'a> Rd<'a> {
                 "drawing" => {
                     if let Some(img) = self.drawing(e, part, rl) {
                         push_obj(p, Inline::Image(img), props.clone());
+                    } else if let Some(shape) = self.shape(e, part, rl) {
+                        push_obj(p, Inline::Shape(shape), props.clone());
                     } else {
                         // Text boxes: keep their text as paragraphs after this one.
                         let mut boxes = Vec::new();
@@ -1192,6 +1224,25 @@ fn ppr_inner(p: &ParaProps) -> String {
     s
 }
 
+/// `w:drawing` around a DrawingML graphic: inline, or anchored with the float's offset and wrapping.
+fn drawing_xml(float: Option<Float>, cx: i64, cy: i64, id: u32, graphic: &str) -> String {
+    match float {
+        None => format!(r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{graphic}</wp:inline></w:drawing>"#),
+        Some(f) => {
+            let wrap = match f.wrap {
+                Wrap::Square => r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+                Wrap::TopBottom => "<wp:wrapTopAndBottom/>",
+                Wrap::None => "<wp:wrapNone/>",
+            };
+            format!(
+                r#"<w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="{id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}{graphic}</wp:anchor></w:drawing>"#,
+                (f.x * EMU).round() as i64,
+                (f.y * EMU).round() as i64
+            )
+        }
+    }
+}
+
 impl<'a> Wr<'a> {
     fn image(&mut self, img: &ImageRef, rels: &mut PartRels) -> String {
         let target = self.media_out.entry(img.media.clone()).or_insert_with(|| {
@@ -1206,21 +1257,29 @@ impl<'a> Wr<'a> {
         let graphic = format!(
             r#"<wp:docPr id="{id}" name="Picture {id}" descr="{descr}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>"#
         );
-        match img.float {
-            None => format!(r#"<w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{graphic}</wp:inline></w:drawing>"#),
-            Some(f) => {
-                let wrap = match f.wrap {
-                    Wrap::Square => r#"<wp:wrapSquare wrapText="bothSides"/>"#,
-                    Wrap::TopBottom => "<wp:wrapTopAndBottom/>",
-                    Wrap::None => "<wp:wrapNone/>",
-                };
-                format!(
-                    r#"<w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="{id}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}{graphic}</wp:anchor></w:drawing>"#,
-                    (f.x * EMU).round() as i64,
-                    (f.y * EMU).round() as i64
-                )
-            }
-        }
+        drawing_xml(img.float, cx, cy, id, &graphic)
+    }
+
+    /// A rectangle, ellipse or text box: `wps:wsp` in a drawing, its text in `wps:txbx`.
+    fn shape(&mut self, sh: &ShapeRef, rels: &mut PartRels) -> String {
+        self.draw_id += 1;
+        let id = self.draw_id;
+        let (cx, cy) = ((sh.w * EMU).round() as i64, (sh.h * EMU).round() as i64);
+        let doc = self.doc;
+        let text = sh.story.and_then(|s| doc.stories.get(s)).filter(|s| s.kind == StoryKind::TextBox).map(|st| self.blocks(&st.blocks, rels, &[], false));
+        let fill = sh.fill.map(|c| format!(r#"<a:solidFill><a:srgbClr val="{c:06X}"/></a:solidFill>"#)).unwrap_or_else(|| "<a:noFill/>".into());
+        let ln = match sh.line {
+            Some(b) => format!(r#"<a:ln w="{}"><a:solidFill><a:srgbClr val="{:06X}"/></a:solidFill></a:ln>"#, (b.width * EMU).round() as i64, b.color),
+            None => "<a:ln><a:noFill/></a:ln>".into(),
+        };
+        let (li, ti) = ((sh.inset[0] * EMU).round() as i64, (sh.inset[1] * EMU).round() as i64);
+        let txbx = text.as_ref().map(|t| format!("<wps:txbx><w:txbxContent>{t}</w:txbxContent></wps:txbx>")).unwrap_or_default();
+        let graphic = format!(
+            r#"<wp:docPr id="{id}" name="Shape {id}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr{}/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="{}"><a:avLst/></a:prstGeom>{fill}{ln}</wps:spPr>{txbx}<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="{li}" tIns="{ti}" rIns="{li}" bIns="{ti}" anchor="t"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic>"#,
+            if text.is_some() { r#" txBox="1""# } else { "" },
+            esc(&sh.prst)
+        );
+        drawing_xml(Some(sh.float), cx, cy, id, &graphic)
     }
 
     /// The end of comment `c`'s range and its reference, then its replies' (Word threads them
@@ -1303,6 +1362,7 @@ impl<'a> Wr<'a> {
             let deleted = cur_rev != 0 && self.doc.set.revisions[cur_rev as usize - 1].kind == RevKind::Delete;
             match &r.obj {
                 Some(Inline::Image(img)) => s += &format!("<w:r>{rp}{}</w:r>", self.image(img, rels)),
+                Some(Inline::Shape(sh)) => s += &format!("<w:r>{rp}{}</w:r>", self.shape(sh, rels)),
                 Some(Inline::PageNum) => s += &format!(r#"<w:fldSimple w:instr=" PAGE "><w:r>{rp}<w:t>1</w:t></w:r></w:fldSimple>"#),
                 Some(Inline::PageCount) => s += &format!(r#"<w:fldSimple w:instr=" NUMPAGES "><w:r>{rp}<w:t>1</w:t></w:r></w:fldSimple>"#),
                 Some(Inline::Bookmark(n)) => {

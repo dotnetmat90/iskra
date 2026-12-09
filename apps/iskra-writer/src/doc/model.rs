@@ -174,6 +174,8 @@ pub struct Border {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Inline {
     Image(ImageRef),
+    /// A text box, rectangle or ellipse floating on the page.
+    Shape(ShapeRef),
     /// A footnote reference: the note's story.
     Note(usize),
     /// Page number / page count fields.
@@ -195,6 +197,47 @@ pub struct ImageRef {
     /// None: inline in the line. Some: floats with text wrapping around it.
     pub float: Option<Float>,
     pub descr: Option<String>,
+}
+
+/// A DrawingML shape (`wps:wsp`): a rectangle, an ellipse or a text box. Always floats.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShapeRef {
+    /// The preset geometry's name ("rect", "ellipse", ...). Unknown ones are drawn as rectangles.
+    pub prst: Arc<str>,
+    /// Points.
+    pub w: f32,
+    pub h: f32,
+    pub float: Float,
+    pub fill: Option<Color>,
+    pub line: Option<Border>,
+    /// The text: a story of kind TextBox. Story numbers change when a file is saved and read
+    /// again, so equality ignores it.
+    pub story: Option<usize>,
+    /// Left and top inset of the text, points.
+    pub inset: [f32; 2],
+}
+
+impl PartialEq for ShapeRef {
+    fn eq(&self, o: &Self) -> bool {
+        // Positions are saved in whole EMU (1/12700 pt): equal within a hundredth of a point.
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        self.prst == o.prst
+            && near(self.w, o.w)
+            && near(self.h, o.h)
+            && near(self.float.x, o.float.x)
+            && near(self.float.y, o.float.y)
+            && self.float.wrap == o.float.wrap
+            && self.fill == o.fill
+            && self.line.map(|b| (b.color, (b.width * 100.0).round())) == o.line.map(|b| (b.color, (b.width * 100.0).round()))
+            && near(self.inset[0], o.inset[0])
+            && near(self.inset[1], o.inset[1])
+    }
+}
+
+impl ShapeRef {
+    pub fn ellipse(&self) -> bool {
+        &*self.prst == "ellipse"
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -517,6 +560,8 @@ pub enum StoryKind {
     Footnote,
     Comment,
     Endnote,
+    /// The text of a text box (`Inline::Shape`).
+    TextBox,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -938,6 +983,11 @@ impl Document {
 
     pub fn section_of(&self, block: usize) -> &Section {
         self.set.sections.iter().find(|s| block <= s.end).unwrap_or_else(|| self.set.sections.last().unwrap())
+    }
+
+    /// The plain text of a text box, paragraphs joined by spaces (formats without text boxes).
+    pub fn shape_text(&self, sh: &ShapeRef) -> String {
+        sh.story.map(|s| self.paras(s).iter().map(|(_, p)| p.plain()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
     }
 
     pub fn add_story(&mut self, kind: StoryKind, blocks: Vec<Block>) -> usize {

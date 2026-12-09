@@ -84,6 +84,9 @@ const LABELS: &[(Action, &str)] = {
         (Spelling, "Check spelling"),
         (Markup, "Show markup"),
         (Ruler, "Ruler"),
+        (TextBox, "Text box"),
+        (Rectangle, "Rectangle"),
+        (Ellipse, "Ellipse"),
         (Accept, "Accept"),
         (Reject, "Reject"),
         (AcceptAll, "Accept all"),
@@ -115,6 +118,16 @@ pub fn by_label(name: &str) -> Option<Action> {
     let n = norm(name);
     actions().find(|(_, l)| norm(l) == n).map(|(a, _)| a)
 }
+
+// Lucide "square", "circle" and a text box (ISC), in the kit's outline style.
+macro_rules! outline {
+    ($name:ident, $body:literal) => {
+        const $name: &str = concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##, $body, "</svg>");
+    };
+}
+outline!(SQUARE, r#"<rect width="18" height="18" x="3" y="3" rx="2"/>"#);
+outline!(CIRCLE, r#"<circle cx="12" cy="12" r="10"/>"#);
+outline!(BOX_TEXT, r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 8h8"/><path d="M12 8v8"/>"#);
 
 /// Lucide "sparkle" (ISC), in the ember tint: the spark that marks Iskra's AI.
 const SPARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#FFD2B3" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>"##;
@@ -348,7 +361,7 @@ impl App {
             1 => {
                 v.push(group(tr("Pages"), row(vec![big(style::PAGE_BREAK, PageBreak, false, true), big(style::TEMPLATE, Templates, false, true)])));
                 v.push(group(tr("Tables"), big(style::TABLE, InsertTable, false, true)));
-                v.push(group(tr("Illustrations"), big(style::IMAGE, InsertImage, false, true)));
+                v.push(group(tr("Illustrations"), row(vec![big(style::IMAGE, InsertImage, false, true), big(BOX_TEXT, TextBox, false, true), big(SQUARE, Rectangle, false, true), big(CIRCLE, Ellipse, false, true)])));
                 v.push(group(tr("Links"), row(vec![big(style::LINK, Link, false, true), big(style::BOOKMARK, CrossRef, false, true)])));
                 v.push(group(tr("Comments"), big(style::COMMENT, Comment, false, true)));
                 v.push(group(tr("Header & footer"), row(vec![
@@ -495,6 +508,7 @@ impl App {
         let where_ = match self.ed.doc.stories.get(self.story).map(|s| s.kind) {
             Some(StoryKind::Header) => tr("Editing header (Esc to leave)"),
             Some(StoryKind::Footer) => tr("Editing footer (Esc to leave)"),
+            Some(StoryKind::TextBox) => tr("Editing text box (Esc to leave)"),
             _ => "",
         };
         let sel_words = if self.ed.sel.is_empty() { 0 } else { self.ed.selected_text().split_whitespace().count() };

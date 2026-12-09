@@ -845,6 +845,12 @@ impl Writer<'_> {
                     }
                     piece += "}}";
                 }
+                // ponytail: .rtf has no text boxes here yet: their text stays, in the line.
+                Some(Inline::Shape(sh)) => {
+                    piece.push(' ');
+                    let t = self.doc.shape_text(sh);
+                    esc(&mut piece, &t);
+                }
                 Some(Inline::Note(s)) => {
                     let end = self.doc.stories.get(*s).is_some_and(|x| x.kind == StoryKind::Endnote);
                     piece += if end { "\\super\\chftn}{\\footnote\\ftnalt\\pard\\plain{\\super\\chftn} " } else { "\\super\\chftn}{\\footnote\\pard\\plain{\\super\\chftn} " };

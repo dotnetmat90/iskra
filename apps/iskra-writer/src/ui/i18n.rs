@@ -198,6 +198,7 @@ pub const PL: &[(&str, &str)] = &[
     ("Track changes: off", "Śledzenie zmian: wyłączone"),
     ("Editing header (Esc to leave)", "Edycja nagłówka (Esc kończy)"),
     ("Editing footer (Esc to leave)", "Edycja stopki (Esc kończy)"),
+    ("Editing text box (Esc to leave)", "Edycja pola tekstowego (Esc kończy)"),
     ("Close   Esc", "Zamknij   Esc"),
     ("Close panel   Esc", "Zamknij panel   Esc"),
     // Statuses

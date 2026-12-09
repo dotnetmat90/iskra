@@ -1165,6 +1165,24 @@ impl Editor {
         self.insert_obj(Inline::Note(idx));
     }
 
+    /// A text box (`text`: its first paragraph), rectangle or ellipse at the caret, floating in the
+    /// middle of the column with the text above and below it.
+    pub fn insert_shape(&mut self, prst: &str, text: Option<&str>, w: f32, h: f32) {
+        self.begin(Kind::Other);
+        let story = text.map(|t| {
+            self.op(Op::PushStory(Story { kind: StoryKind::TextBox, blocks: vec![Block::Para(Para::new(t))] }));
+            self.doc.stories.len() - 1
+        });
+        self.end();
+        let cw = self.doc.set.sections.last().map(|s| s.page.content_width()).unwrap_or(450.0);
+        let (fill, line) = match (prst, text) {
+            (_, Some(_)) => (None, Some(Border { width: 0.75, color: 0x2A2622 })),
+            _ => (Some(0xD9E2F3), Some(Border { width: 1.0, color: 0x2F528F })),
+        };
+        let float = Float { x: (((cw - w) / 2.0).max(0.0) * 10.0).round() / 10.0, y: 0.0, wrap: Wrap::TopBottom };
+        self.insert_obj(Inline::Shape(ShapeRef { prst: prst.into(), w, h, float, fill, line, story, inset: [7.2, 3.6] }));
+    }
+
     /// Answers comment `parent` (1-based id).
     pub fn reply_comment(&mut self, parent: u32, text: &str) {
         let author = self.author.clone();

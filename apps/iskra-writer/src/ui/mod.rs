@@ -117,6 +117,9 @@ pub enum Action {
     Spelling,
     Markup,
     Ruler,
+    TextBox,
+    Rectangle,
+    Ellipse,
     Accept,
     Reject,
     AcceptAll,
@@ -658,7 +661,7 @@ impl App {
                     if let Some(p) = self.layout.hit(page, x, y, None) {
                         let s = p.path[0];
                         let kind = self.ed.doc.stories[s].kind;
-                        if s != self.story && matches!(kind, StoryKind::Header | StoryKind::Footer | StoryKind::Body) {
+                        if s != self.story && matches!(kind, StoryKind::Header | StoryKind::Footer | StoryKind::Body | StoryKind::TextBox) {
                             self.story = s;
                             self.ed.sel = Sel::caret(p);
                             return Task::none();
@@ -1005,6 +1008,9 @@ impl App {
             }
             Spelling => self.spell_on = !self.spell_on,
             Ruler => self.ruler = !self.ruler,
+            TextBox => ed.insert_shape("rect", Some(&tr("Text")), 200.0, 80.0),
+            Rectangle => ed.insert_shape("rect", None, 120.0, 80.0),
+            Ellipse => ed.insert_shape("ellipse", None, 120.0, 80.0),
             Markup => {
                 let on = !self.eng.markup();
                 self.eng.set_markup(on);

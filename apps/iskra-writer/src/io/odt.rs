@@ -775,6 +775,8 @@ impl Writer<'_> {
                         img.descr.as_deref().map(|d| format!("<svg:desc>{}</svg:desc>", esc(d))).unwrap_or_default()
                     );
                 }
+                // ponytail: .odt has no text boxes here yet: their text stays, in the line.
+                Some(Inline::Shape(sh)) => Self::text(&mut piece, &self.doc.shape_text(sh)),
                 Some(Inline::Note(s)) => {
                     let mut body = String::new();
                     let mut class = "footnote";

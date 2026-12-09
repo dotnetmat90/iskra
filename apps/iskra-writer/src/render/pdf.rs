@@ -125,6 +125,30 @@ fn rect(surface: &mut krilla::surface::Surface, x: f32, y: f32, w: f32, h: f32, 
     }
 }
 
+/// A rectangle or ellipse with a fill and an outline.
+fn shape(surface: &mut krilla::surface::Surface, (x, y, w, h): (f32, f32, f32, f32), ellipse: bool, fill: Option<u32>, line: Option<crate::doc::Border>) {
+    let mut pb = PathBuilder::new();
+    let Some(r) = krilla::geom::Rect::from_xywh(x, y, w.max(0.01), h.max(0.01)) else { return };
+    if ellipse {
+        // Four Bézier arcs (kappa 0.5523).
+        let (cx, cy, rx, ry, k) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0, 0.552_284_75);
+        pb.move_to(cx + rx, cy);
+        pb.cubic_to(cx + rx, cy + ry * k, cx + rx * k, cy + ry, cx, cy + ry);
+        pb.cubic_to(cx - rx * k, cy + ry, cx - rx, cy + ry * k, cx - rx, cy);
+        pb.cubic_to(cx - rx, cy - ry * k, cx - rx * k, cy - ry, cx, cy - ry);
+        pb.cubic_to(cx + rx * k, cy - ry, cx + rx, cy - ry * k, cx + rx, cy);
+        pb.close();
+    } else {
+        pb.push_rect(r);
+    }
+    let Some(path) = pb.finish() else { return };
+    surface.set_fill(fill.map(|c| Fill { paint: color(c).into(), ..Default::default() }));
+    surface.set_stroke(line.filter(|b| b.width > 0.0).map(|b| Stroke { paint: color(b.color).into(), width: b.width, ..Default::default() }));
+    surface.draw_path(&path);
+    surface.set_fill(None);
+    surface.set_stroke(None);
+}
+
 pub fn export(fs: &mut FontSystem, doc: &Document, layout: &DocLayout) -> Result<Vec<u8>, String> {
     let mut pdf = krilla::Document::new();
     let mut fonts = Fonts { cache: HashMap::new() };
@@ -135,6 +159,7 @@ pub fn export(fs: &mut FontSystem, doc: &Document, layout: &DocLayout) -> Result
         for it in &page.items {
             match it {
                 Item::Rect { x, y, w, h, color } => rect(&mut surface, *x, *y, *w, *h, *color),
+                Item::Shape { x, y, w, h, ellipse, fill, line } => shape(&mut surface, (*x, *y, *w, *h), *ellipse, *fill, *line),
                 Item::Line { para, line, x, y, .. } => {
                     let l = &para.lines[*line];
                     for d in l.decos.iter().filter(|d| d.under) {
@@ -195,7 +220,7 @@ pub fn export(fs: &mut FontSystem, doc: &Document, layout: &DocLayout) -> Result
                         surface.set_stroke(None);
                     }
                 }
-                Item::Rect { .. } => {}
+                Item::Rect { .. } | Item::Shape { .. } => {}
             }
         }
         surface.finish();

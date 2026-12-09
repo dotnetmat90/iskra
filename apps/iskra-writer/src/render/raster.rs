@@ -93,6 +93,28 @@ impl Raster {
                     pm.fill_rect(r, &p, t, None);
                 }
             }
+            if let Item::Shape { x, y, w, h, ellipse, fill, line } = it {
+                let mut pb = PathBuilder::new();
+                match Rect::from_xywh(*x, *y, *w, *h) {
+                    Some(r) if *ellipse => pb.push_oval(r),
+                    Some(r) => pb.push_rect(r),
+                    None => {}
+                }
+                if let Some(path) = pb.finish() {
+                    if let Some(c) = fill {
+                        let mut p = Paint::default();
+                        p.set_color(rgb(*c));
+                        p.anti_alias = true;
+                        pm.fill_path(&path, &p, tiny_skia::FillRule::Winding, t, None);
+                    }
+                    if let Some(b) = line {
+                        let mut p = Paint::default();
+                        p.set_color(rgb(b.color));
+                        p.anti_alias = true;
+                        pm.stroke_path(&path, &p, &Stroke { width: b.width.max(0.75 / scale), ..Default::default() }, t, None);
+                    }
+                }
+            }
             if let Item::Line { para, line, x, y, .. } = it {
                 let l = &para.lines[*line];
                 for d in l.decos.iter().filter(|d| d.under) {
@@ -134,7 +156,7 @@ impl Raster {
                         pm.stroke_path(&path, &p, &s, t, None);
                     }
                 }
-                Item::Rect { .. } => {}
+                Item::Rect { .. } | Item::Shape { .. } => {}
             }
         }
         Some(pm)

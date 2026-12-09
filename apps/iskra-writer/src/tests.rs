@@ -681,3 +681,42 @@ fn ruler_first_line_drag_of_one_cm_is_567_twips_in_the_docx() {
     e.undo();
     assert!(e.doc.paras(0)[0].1.props.indent_first.is_none());
 }
+
+#[test]
+fn text_boxes_and_shapes_round_trip_in_docx() {
+    let mut e = Editor::new(Document::new());
+    e.insert_text("Przed polem. ");
+    e.insert_shape("rect", Some("Tekst w ramce"), 200.0, 80.0);
+    e.insert_shape("ellipse", None, 120.0, 60.0);
+    let shapes = |d: &Document| -> Vec<ShapeRef> {
+        d.paras(0).iter().flat_map(|(_, p)| p.runs.iter().filter_map(|r| if let Some(Inline::Shape(s)) = &r.obj { Some(s.clone()) } else { None })).collect()
+    };
+    let a = shapes(&e.doc);
+    assert_eq!(a.len(), 2);
+    let bytes = docx::write(&e.doc).unwrap();
+    let xml = String::from_utf8(docx::unzip(&bytes).unwrap()["word/document.xml"].clone()).unwrap();
+    assert!(xml.contains("wps:txbx") && xml.contains(r#"prst="ellipse""#) && xml.contains("Tekst w ramce"), "{xml}");
+    let d = docx::read(&bytes).unwrap();
+    let b = shapes(&d);
+    assert_eq!(a, b, "geometry, fill, outline and position survive");
+    // The text of the box is a story of its own, not part of the body.
+    let story = b[0].story.expect("text box story");
+    assert_eq!(d.stories[story].kind, StoryKind::TextBox);
+    assert_eq!(d.stories[story].blocks[0].para().unwrap().plain(), "Tekst w ramce");
+    assert!(b[1].story.is_none());
+    assert!(!d.paras(0).iter().any(|(_, p)| p.plain().contains("Tekst w ramce")));
+    // A second round trip changes nothing, and the layout shows both shapes with the box's text inside.
+    let d2 = docx::read(&docx::write(&d).unwrap()).unwrap();
+    assert_eq!(b, shapes(&d2));
+    let mut fs = cosmic_text::FontSystem::new();
+    let l = Engine::new().document(&mut fs, &d2);
+    let items = &l.pages[0].items;
+    assert_eq!(items.iter().filter(|i| matches!(i, crate::layout::Item::Shape { .. })).count(), 2);
+    let inside = items.iter().filter(|i| matches!(i, crate::layout::Item::Line { path, .. } if path[0] == d2.stories.iter().position(|s| s.kind == StoryKind::TextBox).unwrap())).count();
+    assert_eq!(inside, 1, "the text box's line is on the page");
+    // PDF export draws them without failing.
+    assert!(crate::render::pdf::export(&mut fs, &d2, &l).is_ok());
+    // Undo takes the shape out again.
+    e.undo();
+    assert_eq!(shapes(&e.doc).len(), 1);
+}

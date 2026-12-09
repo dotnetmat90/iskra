@@ -90,6 +90,8 @@ pub struct ParaLayout {
     pub border: Option<Border>,
     /// Floating images: (x from column left, y from the paragraph top, image).
     pub floats: Vec<(f32, f32, ImageRef)>,
+    /// Floating shapes and text boxes: (x from column left, y from the paragraph top, shape).
+    pub shapes: Vec<(f32, f32, ShapeRef)>,
     pub notes: Vec<usize>,
     pub empty: bool,
     /// The paragraph's text and label (what the glyphs show, for PDF text and search).
@@ -137,6 +139,8 @@ pub enum Item {
     /// A straight line (borders).
     Rule { x1: f32, y1: f32, x2: f32, y2: f32, w: f32, color: u32 },
     Image { media: Arc<str>, x: f32, y: f32, w: f32, h: f32, path: Arc<[usize]>, off: usize },
+    /// A rectangle or ellipse, with its fill and outline (a text box's text follows as lines).
+    Shape { x: f32, y: f32, w: f32, h: f32, ellipse: bool, fill: Option<u32>, line: Option<Border> },
     /// List labels and other glyphs that belong to no text.
     Glyphs { glyphs: Arc<Vec<G>>, x: f32, y: f32 },
 }
@@ -144,7 +148,7 @@ pub enum Item {
 impl Item {
     fn shift(&mut self, dx: f32, dy: f32) {
         match self {
-            Item::Line { x, y, .. } | Item::Rect { x, y, .. } | Item::Image { x, y, .. } | Item::Glyphs { x, y, .. } => {
+            Item::Line { x, y, .. } | Item::Rect { x, y, .. } | Item::Image { x, y, .. } | Item::Shape { x, y, .. } | Item::Glyphs { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
@@ -340,6 +344,7 @@ impl Engine {
         let mut styles: Vec<RunStyle> = Vec::new();
         let mut spans: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
         let mut floats = Vec::new();
+        let mut shapes = Vec::new();
         let mut note_ids = Vec::new();
         for (start, r) in p.spans() {
             let c = doc.resolve_char(&base, &r.props);
@@ -360,6 +365,10 @@ impl Engine {
                 }
                 Some(Inline::Image(img)) if img.float.is_some() => {
                     floats.push((start, img.clone()));
+                    text.push('\u{200B}');
+                }
+                Some(Inline::Shape(sh)) => {
+                    shapes.push(sh.clone());
                     text.push('\u{200B}');
                 }
                 // Final view: deleted text takes no room.
@@ -799,6 +808,7 @@ impl Engine {
             shading: pp.shading,
             border: pp.border,
             floats,
+            shapes: shapes.into_iter().map(|sh| (sh.float.x, sh.float.y, sh)).collect(),
             notes: note_ids,
             empty,
             text: p.text.as_str().into(),
@@ -942,6 +952,14 @@ impl Engine {
                             Wrap::None => {}
                         }
                     }
+                    for (fx, fyy, sh) in &pl.shapes {
+                        let y0 = fy + before + fyy;
+                        match sh.float.wrap {
+                            Wrap::Square => excl.push((y0 - 4.0, y0 + sh.h + 6.0, fx - 8.0, fx + sh.w + 8.0)),
+                            Wrap::TopBottom => excl.push((y0 - 4.0, y0 + sh.h + 6.0, -1e6, 1e6)),
+                            Wrap::None => {}
+                        }
+                    }
                     for (li, line) in pl.lines.iter().enumerate() {
                         let mut items = Vec::new();
                         if let Some(c) = pl.shading {
@@ -950,6 +968,25 @@ impl Engine {
                         if li == 0 {
                             for (fx, fyy, img) in &pl.floats {
                                 items.push(Item::Image { media: img.media.clone(), x: *fx, y: *fyy, w: img.w, h: img.h, path: path.clone(), off: 0 });
+                            }
+                        }
+                        if li == 0 {
+                            for (fx, fyy, sh) in &pl.shapes {
+                                items.push(Item::Shape { x: *fx, y: *fyy, w: sh.w, h: sh.h, ellipse: sh.ellipse(), fill: sh.fill, line: sh.line });
+                                // A text box: its story, laid out inside the shape.
+                                let story = sh.story.filter(|&s| s != path[0] && doc.stories.get(s).is_some_and(|x| x.kind == StoryKind::TextBox));
+                                if let Some(s) = story {
+                                    let inner = self.flow(fs, doc, &doc.stories[s].blocks, &[s], (sh.w - 2.0 * sh.inset[0]).max(10.0), ctx, labels, notes);
+                                    let mut cy = fyy + sh.inset[1];
+                                    for b in inner {
+                                        cy += b.before;
+                                        for mut it in b.items {
+                                            it.shift(fx + sh.inset[0], cy);
+                                            items.push(it);
+                                        }
+                                        cy += b.h;
+                                    }
+                                }
                             }
                         }
                         items.push(Item::Line { path: path.clone(), para: pl.clone(), line: li, x: 0.0, y: 0.0 });

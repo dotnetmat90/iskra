@@ -70,6 +70,7 @@ fn signature(layout: &DocLayout, page: usize, scale: f32) -> u64 {
             Item::Rect { x, y, w, h: hh, color } => (1u8, x.to_bits(), y.to_bits(), w.to_bits(), hh.to_bits(), *color).hash(&mut h),
             Item::Rule { x1, y1, x2, y2, w, color } => (2u8, x1.to_bits(), y1.to_bits(), x2.to_bits(), y2.to_bits(), w.to_bits(), *color).hash(&mut h),
             Item::Image { media, x, y, w, h: hh, .. } => (3u8, media.as_ref(), x.to_bits(), y.to_bits(), w.to_bits(), hh.to_bits()).hash(&mut h),
+            Item::Shape { x, y, w, h: hh, ellipse, fill, line } => (5u8, x.to_bits(), y.to_bits(), w.to_bits(), hh.to_bits(), *ellipse, *fill, line.map(|b| (b.width.to_bits(), b.color))).hash(&mut h),
             Item::Glyphs { glyphs, x, y } => (4u8, Arc::as_ptr(glyphs) as usize, x.to_bits(), y.to_bits()).hash(&mut h),
         }
     }
