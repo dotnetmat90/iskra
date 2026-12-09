@@ -1,10 +1,59 @@
 //! Iskra's one AI client: the config (~/.config/iskra/ai.toml, no secrets), the keys, the
 //! providers and the two wire formats. No UI and no async runtime. See docs/AI.md.
+mod anthropic;
+mod http;
 pub mod keys;
+mod openai;
 pub mod providers;
+pub mod tools;
 
 use providers::{is_loopback, preset};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+/// What a stream tells its caller. `Failed` is for callers that forward an `Err` as an event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Text(String),
+    ToolCall { id: String, name: String, input: Value },
+    Done(Stop),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    End,
+    ToolUse,
+    MaxTokens,
+    Refused,
+}
+
+/// The reply of `ask`: the text, and the parsed JSON when JSON was asked for (else null).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    pub json: Value,
+}
+
+const QUICK_SYSTEM: &str = "You work inside the apps of Iskra, an operating system. Answer with the result \
+only: no greeting, no preamble, no notes about what you changed. Keep the language of the text \
+you are given unless asked to translate.";
+
+/// The conversation so far (Anthropic's message shape: thinking blocks and tool calls included, only
+/// ever appended to), one request, streamed. Returns the answer's content blocks: append them as
+/// `{"role": "assistant", "content": blocks}`, then the tool results as a user message, and call
+/// again. `on` returns false to stop reading. A block with `bad_input` is a tool call whose JSON
+/// was cut off: answer it with an error result, and remove the flag before it is sent back.
+pub fn stream(job: Job, system: &str, history: &[Value], tools: &[Value], on: &mut dyn FnMut(Event) -> bool) -> Result<Vec<Value>, String> {
+    Config::load()?.stream(job, system, history, tools, on)
+}
+
+/// One question, one answer, for the chips in the apps. `text` is the selection or document,
+/// `images` are PNG/JPEG/WebP/GIF files. Err("no_key") when AI is not set up.
+pub fn ask(job: Job, prompt: &str, text: Option<&str>, images: &[PathBuf], json: bool) -> Result<Answer, String> {
+    Config::load()?.ask(job, prompt, text, images, json)
+}
 
 /// What a request is for: the Hub's assistant, or a one-shot answer for an app's chip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +132,9 @@ impl Provider {
         is_loopback(&self.url)
     }
 
+    /// Local ones need none; so does a custom one, optionally (its key is sent if there is one).
     pub fn needs_key(&self) -> bool {
-        !self.local
+        !self.local && preset(&self.id).map_or(self.id == "plus", |p| p.key_needed)
     }
 }
 
@@ -132,6 +182,60 @@ impl Config {
         keys::write_private(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    pub fn stream(&self, job: Job, system: &str, history: &[Value], tools: &[Value], on: &mut dyn FnMut(Event) -> bool) -> Result<Vec<Value>, String> {
+        let (p, model) = self.pick(job)?;
+        let tools = if p.tools { tools } else { &[] };
+        match p.kind.as_str() {
+            "anthropic" => anthropic::run(self, &p, &model, job, system, history, tools, on),
+            _ => openai::run(self, &p, &model, system, history, tools, on),
+        }
+    }
+
+    pub fn ask(&self, job: Job, prompt: &str, text: Option<&str>, images: &[PathBuf], want_json: bool) -> Result<Answer, String> {
+        use base64::Engine;
+        if prompt.trim().is_empty() {
+            return Err("missing prompt".into());
+        }
+        let mut content = Vec::new();
+        for path in images {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            let media = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                _ => return Err(format!("{}: only PNG, JPEG, WebP and GIF images", path.display())),
+            };
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            content.push(json!({"type": "image", "source": {"type": "base64", "media_type": media, "data": data}}));
+        }
+        if let Some(text) = text.filter(|t| !t.is_empty()) {
+            content.push(json!({"type": "text", "text": format!("<text>\n{text}\n</text>")}));
+        }
+        let mut question = prompt.to_string();
+        if want_json {
+            question.push_str("\n\nReply with JSON only: no prose, no code fences.");
+        }
+        content.push(json!({"type": "text", "text": question}));
+        let (mut out, mut stop) = (String::new(), Stop::End);
+        self.stream(job, QUICK_SYSTEM, &[json!({"role": "user", "content": content})], &[], &mut |e| {
+            match e {
+                Event::Text(t) => out += &t,
+                Event::Done(s) => stop = s,
+                _ => {}
+            }
+            true
+        })?;
+        match stop {
+            Stop::Refused => return Err("The model declined this request.".into()),
+            Stop::MaxTokens => return Err("The answer reached its length limit.".into()),
+            _ => {}
+        }
+        let parsed = if want_json { parse_json(&out) } else { Value::Null };
+        Ok(Answer { text: out, json: parsed })
+    }
+
     pub fn provider(&self, id: &str) -> Option<&Provider> {
         self.providers.iter().find(|p| p.id == id)
     }
@@ -150,6 +254,14 @@ impl Config {
         }
         Ok((p.clone(), model.to_string()))
     }
+}
+
+/// The JSON in an answer, with or without code fences around it.
+pub fn parse_json(text: &str) -> Value {
+    let t = text.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
+    let t = t.strip_suffix("```").unwrap_or(t);
+    serde_json::from_str(t.trim()).unwrap_or(Value::Null)
 }
 
 /// Once: `ai-key` (Settings' old Anthropic key) and `ai.env` (the shell command's old file) move
@@ -340,6 +452,13 @@ mod tests {
         let mut cfg = Config::default();
         assert!(import_env(&std::fs::read_to_string(&env).unwrap(), &mut cfg));
         assert!(!cfg.providers[0].local);
+    }
+
+    #[test]
+    fn json_with_and_without_fences() {
+        assert_eq!(parse_json("```json\n{\"a\": 1}\n```")["a"], 1);
+        assert_eq!(parse_json(" [1, 2] ")[1], 2);
+        assert!(parse_json("not json").is_null());
     }
 
     #[test]

@@ -1,0 +1,86 @@
+//! The ONE function every provider request goes through: `request()`. The key leaves this crate
+//! only here, in one header, to the URL of the provider it belongs to. The client follows no
+//! redirects (a redirect could carry the key to another host), and no error string holds the key.
+use crate::{keys, providers, Config, Provider};
+use serde_json::Value;
+use std::time::Duration;
+
+pub(crate) struct Resp(ureq::http::Response<ureq::Body>);
+
+impl Resp {
+    pub fn reader(&mut self) -> impl std::io::Read + '_ {
+        self.0.body_mut().as_reader()
+    }
+    pub fn text(&mut self) -> String {
+        self.0.body_mut().read_to_string().unwrap_or_default()
+    }
+}
+
+/// The name shown for a provider in messages.
+pub(crate) fn name(p: &Provider) -> String {
+    providers::preset(&p.id).map_or_else(|| p.id.clone(), |i| i.name.to_string())
+}
+
+/// Checks what may be asked of this provider, before any network call.
+fn allowed(cfg: &Config, p: &Provider) -> Result<(), String> {
+    if !cfg.use_.cloud && !p.is_local() {
+        return Err(format!("Cloud AI is off: {} sends data away. Turn it on in Settings › AI, or choose a model on this computer.", name(p)));
+    }
+    Ok(())
+}
+
+/// `path` is added to the provider's URL. A body makes it a POST. Returns the response only for
+/// status 200; other statuses become a sentence for the user.
+pub(crate) fn request(cfg: &Config, p: &Provider, path: &str, body: Option<&Value>, extra: &[(&str, &str)]) -> Result<Resp, String> {
+    allowed(cfg, p)?;
+    let key = keys::get(&p.id); // a local provider has none
+    if p.needs_key() && key.is_none() {
+        return Err("no_key".into());
+    }
+    let key_text = key.clone().unwrap_or_default();
+    let clean = |s: String| keys::scrub(&s, &key_text);
+    let url = format!("{}{path}", p.url.trim_end_matches('/'));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .build()
+        .into();
+    let mut req = ureq::http::Request::builder().method(if body.is_some() { "POST" } else { "GET" }).uri(&url);
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    if let Some(key) = &key {
+        req = match p.kind.as_str() {
+            "anthropic" => req.header("x-api-key", key.as_str()),
+            _ => req.header("authorization", format!("Bearer {key}")),
+        };
+    }
+    if body.is_some() {
+        req = req.header("content-type", "application/json");
+    }
+    let req = req.body(body.map(Value::to_string).unwrap_or_default()).map_err(|e| clean(e.to_string()))?;
+    let sent = agent.run(req);
+    let mut resp = Resp(sent.map_err(|e| clean(format!("Could not reach {}: {e}", name(p))))?);
+    let status = resp.0.status().as_u16();
+    match status {
+        200 => Ok(resp),
+        300..=399 => Err(format!("{} answered with a redirect. It was not followed: a redirect could send your key to another server.", name(p))),
+        _ => Err(clean(explain(&name(p), status, &resp.text()))),
+    }
+}
+
+fn explain(who: &str, status: u16, body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let v = if v.is_array() { v[0].clone() } else { v };
+    let detail = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).unwrap_or("no details");
+    match status {
+        401 => format!("{who} did not accept the API key. Check it in Settings › AI."),
+        402 => format!("There is a billing problem with your {who} account: {detail}"),
+        403 => format!("This {who} API key may not do this: {detail}"),
+        429 => format!("Too many requests to {who}, or your spending limit is reached: {detail}"),
+        500..=599 => format!("{who} is busy or has a problem. Try again in a moment."),
+        _ => format!("{who} answered with error {status}: {detail}"),
+    }
+}

@@ -1,0 +1,12 @@
+data: {"id":"c2","choices":[{"index":0,"delta":{"role":"assistant","content":"Opening it."},"finish_reason":null}]}
+
+data: {"id":"c2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_test1","type":"function","function":{"name":"open","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"c2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"target\": \"https://exa"}}]},"finish_reason":null}]}
+
+data: {"id":"c2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"mple.org\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"c2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+

@@ -1,0 +1,6 @@
+data: {"id":"c3","choices":[{"index":0,"delta":{"content":"Cut of"},"finish_reason":null}]}
+
+data: {"id":"c3","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+
+data: [DONE]
+

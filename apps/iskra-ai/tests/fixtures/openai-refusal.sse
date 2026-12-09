@@ -1,0 +1,4 @@
+data: {"id":"c4","choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}
+
+data: [DONE]
+

@@ -1,0 +1,9 @@
+event: message_start
+data: {"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","content":[]}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
