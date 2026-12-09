@@ -51,7 +51,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("gpu_info", "The GPUs (vendor, model, PCI ID, kernel driver in use), whether apps can run on a discrete GPU (hybrid), and for NVIDIA the driver chosen, the recommended one and whether NVIDIA's own can be used.", json!({}), vec![]),
         ("gpu_driver", "Switch the NVIDIA driver: proprietary (NVIDIA's, Turing/GTX 16xx and newer) or open (nouveau + NVK). Installs and removes packages; asks the user for their password. Ask the user first; then offer to reboot when it says reboot.",
             json!({"nvidia": {"type": "string", "enum": ["proprietary", "open"]}}), vec!["nvidia"]),
-        ("ai_ask", "Ask Claude one question with the user's key (Settings › AI), for apps: a prompt, optional text and image files; json asks for a JSON-only answer. Returns {text, json}. Error no_key: the user has not added a key.",
+        ("ai_ask", "Ask the user's chosen AI (Settings › AI: any provider, or a model on this computer) one question, for apps: a prompt, optional text and image files; json asks for a JSON-only answer. Returns {text, json}. Error no_key: AI is not set up (no provider, or no key).",
             json!({"prompt": s("What to do"), "text": s("The text to work on (a selection or document)"), "images": {"type": "array", "items": {"type": "string"}, "description": "Image file paths (PNG, JPEG, WebP, GIF)"}, "json": {"type": "boolean"}}), vec!["prompt"]),
         ("open", "Open a URL in the browser or a file/folder in its app (xdg-open).", json!({"target": s("URL or absolute path")}), vec!["target"]),
         ("screenshot", "Take a screenshot of the whole screen, or of one window by id. Returns the image.",
