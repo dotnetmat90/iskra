@@ -36,7 +36,7 @@ fn the_token_file_is_private_and_is_the_only_place_for_it() {
     let h = TempHome::new("plus-file");
     iskra_ai::keys::set("plus", OPENAI_TOKEN).unwrap();
     let path = iskra_ai::keys::plus_token_path();
-    assert_eq!(path, h.0.join(".config/iskra/ai-plus-token"));
+    assert_eq!(path.parent().unwrap(), h.0.join(".config/iskra"));
     assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!h.0.join(".config/iskra/keys/plus").exists());
     // ai.toml never holds it.

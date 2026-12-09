@@ -8,7 +8,7 @@ use cosmic::widget::{self, button, settings, text};
 use cosmic::Element;
 use iskra_ai::providers::{host, preset, ProviderInfo, PROVIDERS};
 use iskra_ai::agents::{self, AgentInfo, AGENTS};
-use iskra_ai::{keys, probe, Config, Job, Provider};
+use iskra_ai::{keys, plus, probe, Config, Job, Provider};
 use std::collections::HashMap;
 use style::Kind;
 
@@ -40,6 +40,18 @@ pub enum AiMsg {
     /// Which agents are installed and which are connected.
     Agents(Vec<(&'static str, bool, bool)>),
     Connected(&'static str, bool, Result<(), String>),
+    // Iskra AI Plus (docs/AI.md). These act at once: the token is saved by the sign-in itself.
+    PlusUrl(String),
+    PlusSignIn,
+    PlusCancel,
+    PlusStarted(Result<plus::Device, String>),
+    /// One poll: Ok(None) = keep waiting, Ok(Some) = signed in, with the service's /v1/info.
+    PlusPolled(Result<Option<plus::Info>, String>),
+    PlusInfo(Result<plus::Info, String>),
+    PlusUsage(Result<plus::Usage, String>),
+    PlusOpen(String),
+    PlusSignOut,
+    PlusSignedOut,
 }
 
 #[derive(Default)]
@@ -64,6 +76,11 @@ pub struct State {
     labels: Vec<String>,
     dirty: bool,
     pub note: String,
+    /// Iskra AI Plus: the service address typed, what its /v1/info said, a sign-in in progress, the meter.
+    plus_url: String,
+    plus_info: Option<plus::Info>,
+    plus_device: Option<plus::Device>,
+    plus_usage: Option<Result<plus::Usage, String>>,
 }
 
 type Task = cosmic::app::Task<Msg>;
@@ -90,12 +107,38 @@ impl State {
             Ok(cfg) => st.cfg = cfg,
             Err(e) => st.note = e,
         }
+        st.plus_url = st.cfg.provider(plus::ID).map(|p| p.url.clone()).or_else(|| option_env!("ISKRA_PLUS_URL").map(String::from)).unwrap_or_default();
         let mut tasks = vec![background(probe::local_servers, AiMsg::Locals), background(agent_states, AiMsg::Agents)];
+        if plus::signed_in() && st.cfg.provider(plus::ID).is_some() {
+            tasks.extend(st.plus_refresh());
+        }
         for p in st.cfg.providers.clone().into_iter().filter(|p| p.is_local()) {
             tasks.push(st.fetch_models(&p));
         }
         st.rebuild();
         (st, Task::batch(tasks))
+    }
+
+    /// The service's /v1/info (is it still European?) and the usage meter.
+    fn plus_refresh(&self) -> Vec<Task> {
+        let url = self.plus_url.trim().to_string();
+        let u = url.clone();
+        vec![background(move || plus::info(&u), AiMsg::PlusInfo), background(move || plus::usage(&url), AiMsg::PlusUsage)]
+    }
+
+    /// Waits one interval, then asks whether the user has confirmed the link.
+    fn plus_wait(&self, d: &plus::Device) -> Task {
+        let (url, d) = (self.plus_url.trim().to_string(), d.clone());
+        background(
+            move || {
+                std::thread::sleep(std::time::Duration::from_secs(d.interval));
+                match plus::poll(&url, &d)? {
+                    true => plus::info(&url).map(Some),
+                    false => Ok(None),
+                }
+            },
+            AiMsg::PlusPolled,
+        )
     }
 
     fn fetch_models(&self, p: &Provider) -> Task {
@@ -139,7 +182,7 @@ impl State {
 
     fn label(&self, value: &str) -> String {
         let (id, model) = value.split_once(':').unwrap_or(("", value));
-        let name = preset(id).map_or(id, |i| i.name);
+        let name = if id == plus::ID { "Iskra AI Plus" } else { preset(id).map_or(id, |i| i.name) };
         match self.cfg.provider(id) {
             Some(p) if p.is_local() => format!("{name} · {model} · {}", t("this computer")),
             _ => format!("{name} · {model}"),
@@ -270,6 +313,72 @@ impl State {
             }
             AiMsg::Locals(l) => self.locals = l,
             AiMsg::Agents(a) => self.agents = a,
+            AiMsg::PlusUrl(u) => self.plus_url = u,
+            AiMsg::PlusSignIn => {
+                let url = self.plus_url.trim().to_string();
+                return background(move || plus::start(&url), AiMsg::PlusStarted);
+            }
+            AiMsg::PlusCancel => self.plus_device = None,
+            AiMsg::PlusStarted(Ok(d)) => {
+                self.plus_device = Some(d.clone());
+                let _ = self.plus_open(&d.url);
+                return self.plus_wait(&d);
+            }
+            AiMsg::PlusStarted(Err(e)) => self.note = e,
+            AiMsg::PlusPolled(Ok(None)) => {
+                // Still waiting, unless the user cancelled.
+                if let Some(d) = self.plus_device.clone() {
+                    return self.plus_wait(&d);
+                }
+            }
+            AiMsg::PlusPolled(Ok(Some(info))) => {
+                self.plus_device = None;
+                let url = self.plus_url.trim().to_string();
+                plus::connect(&mut self.cfg, &url, &info);
+                self.plus_info = Some(info);
+                self.rebuild();
+                self.note = match self.save() {
+                    Ok(()) => t("Signed in to Iskra AI Plus.").to_string(),
+                    Err(e) => e,
+                };
+                return Task::batch(self.plus_refresh());
+            }
+            AiMsg::PlusPolled(Err(e)) => {
+                self.plus_device = None;
+                self.note = e;
+            }
+            AiMsg::PlusInfo(Ok(info)) => {
+                // What the service says now (a stale "European" would be wrong): the provider follows it.
+                if let Some(p) = self.cfg.providers.iter_mut().find(|p| p.id == plus::ID) {
+                    p.eu = Some(info.eu);
+                }
+                self.plus_info = Some(info);
+                self.rebuild();
+            }
+            AiMsg::PlusInfo(Err(e)) => self.note = e,
+            AiMsg::PlusUsage(r) => self.plus_usage = Some(r),
+            AiMsg::PlusOpen(url) => {
+                if let Err(e) = self.plus_open(&url) {
+                    self.note = e;
+                }
+            }
+            AiMsg::PlusSignOut => {
+                // The token is revoked on the service and deleted here (the thread); the provider goes now.
+                let url = self.plus_url.trim().to_string();
+                self.cfg.providers.retain(|p| p.id != plus::ID);
+                for choice in [&mut self.cfg.use_.chat, &mut self.cfg.use_.quick] {
+                    if choice.as_deref().is_some_and(|c| c.starts_with("plus:")) {
+                        *choice = None;
+                    }
+                }
+                (self.plus_info, self.plus_usage, self.plus_device) = (None, None, None);
+                self.rebuild();
+                if let Err(e) = self.save() {
+                    self.note = e;
+                }
+                return background(move || plus::sign_out(&url), |_| AiMsg::PlusSignedOut);
+            }
+            AiMsg::PlusSignedOut => self.note = t("Signed out of Iskra AI Plus.").to_string(),
             AiMsg::Connected(id, connect, r) => {
                 match r {
                     Ok(()) => {
@@ -288,6 +397,14 @@ impl State {
             }
         }
         Task::none()
+    }
+
+    /// Opens a page from the service in the browser: a link from the service, so http(s) only.
+    fn plus_open(&self, url: &str) -> Result<(), String> {
+        if !(url.starts_with("https://") || iskra_ai::providers::is_loopback(url)) {
+            return Err(format!("Not opening {url}: it is not an https address."));
+        }
+        std::process::Command::new("xdg-open").arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ()).map_err(|e| format!("xdg-open: {e}"))
     }
 
     /// The model Test uses: what is chosen for this provider, else one it listed.
@@ -355,10 +472,16 @@ impl State {
         if self.cfg.providers.is_empty() {
             list = list.add(settings::item::builder(t("No provider yet")).description(t("AI is off until you add one below. Nothing is sent anywhere.")).control(widget::Space::new().width(1)));
         }
-        for p in &self.cfg.providers {
+        // AI Plus has its own section: its "key" is a sign-in token, never typed.
+        let mine: Vec<_> = self.cfg.providers.iter().filter(|p| p.id != plus::ID).collect();
+        if mine.is_empty() && self.cfg.provider(plus::ID).is_some() {
+            list = list.add(settings::item::builder(t("Only Iskra AI Plus so far")).description(t("Add your own key below, or a model on this computer, any time.")).control(widget::Space::new().width(1)));
+        }
+        for p in mine {
             list = list.add(self.provider_row(p));
         }
         page = page.push(list);
+        page = page.push(self.plus_section());
 
         let mut add = Vec::new();
         for info in PROVIDERS.iter().filter(|i| self.cfg.provider(i.id).is_none()) {
@@ -421,6 +544,52 @@ impl State {
         // The one primary button.
         let save = btn(t("Save"), Kind::Primary, self.dirty.then_some(Msg::Ai(AiMsg::Save)));
         page.push(widget::container(save).width(Length::Fill).align_x(Alignment::End))
+    }
+
+    /// Iskra AI Plus: sign in with a code, the usage meter, manage, sign out. Optional, never required.
+    fn plus_section(&self) -> Element<'_, Msg> {
+        let none = || widget::Space::new().width(1);
+        let mut s = settings::section().title(t("Iskra AI Plus")).add(
+            settings::item::builder(t("An optional subscription: AI in every Iskra app without your own key."))
+                .description(t("Never required: your own key and local models stay free. No ads and no tracking. Your text goes through the Iskra AI Plus service to its AI provider."))
+                .control(none()),
+        );
+        if plus::signed_in() && self.cfg.provider(plus::ID).is_some() {
+            let eu = self.plus_info.as_ref().map_or(String::new(), |i| format!(" · {}", if i.eu { t("European") } else { t("Not European") }));
+            let mut buttons = widget::row::with_capacity(2).spacing(8);
+            if let Some(url) = self.plus_info.as_ref().and_then(|i| i.portal_url.clone()) {
+                buttons = buttons.push(btn(t("Manage subscription"), Kind::Ai, Some(Msg::Ai(AiMsg::PlusOpen(url)))));
+            }
+            buttons = buttons.push(btn(t("Sign out"), Kind::Outline, Some(Msg::Ai(AiMsg::PlusSignOut))));
+            s = s.add(settings::item::builder(t("Signed in")).description(format!("{}{eu}", host(&self.plus_url))).control(buttons));
+            s = match &self.plus_usage {
+                Some(Ok(u)) => {
+                    let frac = if u.tokens_limit == 0 { 0.0 } else { (u.tokens_used as f32 / u.tokens_limit as f32).clamp(0.0, 1.0) };
+                    s.add(
+                        settings::item::builder(format!("{}: {} / {}", t("Used this month"), u.tokens_used, u.tokens_limit))
+                            .description(format!("{} {}", t("Resets on"), u.resets))
+                            .control(widget::container(widget::progress_bar::determinate_linear(frac)).width(200)),
+                    )
+                }
+                Some(Err(e)) => s.add(settings::item::builder(e.as_str()).control(none())),
+                None => s,
+            };
+        } else if let Some(d) = &self.plus_device {
+            s = s.add(
+                settings::item::builder(format!("{} {}", t("Your code:"), d.code))
+                    .description(t("A page opened in your browser. Check the code matches, enter your email, and open the link we send you."))
+                    .control(widget::row::with_capacity(2).spacing(8).push(btn(t("Open the page again"), Kind::Ai, Some(Msg::Ai(AiMsg::PlusOpen(d.url.clone()))))).push(btn(t("Cancel"), Kind::Outline, Some(Msg::Ai(AiMsg::PlusCancel))))),
+            );
+        } else {
+            let ready = !self.plus_url.trim().is_empty();
+            s = s.add(
+                settings::item::builder(t("Service address")).description(t("Where Iskra AI Plus runs (https://…/v1).")).control(
+                    widget::text_input("https://…/v1", &self.plus_url).style(style::input(false)).on_input(|u| Msg::Ai(AiMsg::PlusUrl(u))).width(300),
+                ),
+            );
+            s = s.add(settings::item::builder(t("Sign in")).description(t("You get a code. Nothing is sent until you press the button.")).control(btn(t("Sign in"), Kind::Ai, ready.then_some(Msg::Ai(AiMsg::PlusSignIn)))));
+        }
+        s.into()
     }
 
     fn agent_row(&self, a: &'static AgentInfo) -> Element<'_, Msg> {
@@ -592,6 +761,28 @@ const PL: &[(&str, &str)] = &[
     ("Disconnect", "Rozłącz"),
     ("Run", "Uruchom"),
     ("Use my Iskra key", "Użyj mojego klucza Iskry"),
+    ("Iskra AI Plus", "Iskra AI Plus"),
+    ("An optional subscription: AI in every Iskra app without your own key.", "Opcjonalna subskrypcja: AI we wszystkich aplikacjach Iskry bez własnego klucza."),
+    ("Never required: your own key and local models stay free. No ads and no tracking. Your text goes through the Iskra AI Plus service to its AI provider.", "Nigdy nie jest wymagana: własny klucz i modele lokalne pozostają darmowe. Bez reklam i śledzenia. Twój tekst trafia przez usługę Iskra AI Plus do jej dostawcy AI."),
+    ("Only Iskra AI Plus so far", "Na razie tylko Iskra AI Plus"),
+    ("Add your own key below, or a model on this computer, any time.", "Własny klucz lub model na tym komputerze możesz dodać poniżej w każdej chwili."),
+    ("European", "Europejska"),
+    ("Not European", "Nieeuropejska"),
+    ("Manage subscription", "Zarządzaj subskrypcją"),
+    ("Sign out", "Wyloguj"),
+    ("Signed in", "Zalogowano"),
+    ("Used this month", "Zużyto w tym miesiącu"),
+    ("Resets on", "Odnawia się"),
+    ("Your code:", "Twój kod:"),
+    ("A page opened in your browser. Check the code matches, enter your email, and open the link we send you.", "W przeglądarce otworzyła się strona. Sprawdź, czy kod się zgadza, wpisz swój e-mail i otwórz link, który wyślemy."),
+    ("Open the page again", "Otwórz stronę ponownie"),
+    ("Cancel", "Anuluj"),
+    ("Service address", "Adres usługi"),
+    ("Where Iskra AI Plus runs (https://…/v1).", "Gdzie działa Iskra AI Plus (https://…/v1)."),
+    ("Sign in", "Zaloguj"),
+    ("You get a code. Nothing is sent until you press the button.", "Dostaniesz kod. Nic nie jest wysyłane, dopóki nie naciśniesz przycisku."),
+    ("Signed in to Iskra AI Plus.", "Zalogowano do Iskra AI Plus."),
+    ("Signed out of Iskra AI Plus.", "Wylogowano z Iskra AI Plus."),
 ];
 
 #[cfg(test)]
@@ -609,7 +800,7 @@ mod tests {
     #[test]
     fn polish_covers_the_page() {
         std::env::set_var("LANG", "pl_PL.UTF-8");
-        for en in ["Cloud AI", "Providers", "Save", "Test", "Remove", "No key", "Running"] {
+        for en in ["Cloud AI", "Providers", "Save", "Test", "Remove", "No key", "Running", "Manage subscription", "Sign out", "Used this month", "Service address", "Your code:"] {
             assert_ne!(t(en), en, "{en}");
         }
         std::env::remove_var("LANG");
