@@ -87,6 +87,11 @@ code), `iskra-new-app` (a new app, from crate to image and agent tools) and `isk
 - **Contributors may use AI too,** if they say so in the commit trailer and understand and test
   what they submit.
 
+## Support
+
+Iskra is free. To help it continue, pay what you want for the download (from $0) or become a
+[GitHub sponsor](https://github.com/sponsors/GITHUB-NAME-TBD); the site is in [website/](website/).
+
 ## Licence
 
 Iskra's code is MIT licensed (see LICENSE). Fonts and icons come from Arch packages under their own

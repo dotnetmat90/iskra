@@ -6,6 +6,7 @@
 //! and pacman through pkexec (cosmic-osd is the session's polkit agent). Everything else (displays,
 //! Wi-Fi, keyboard, users) stays in COSMIC Settings, one button away.
 
+mod about;
 mod ai;
 #[path = "../../iskra-photos/src/style.rs"]
 mod style;
@@ -40,6 +41,7 @@ enum Page {
     Drivers,
     Updates,
     Ai,
+    About,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +108,7 @@ impl cosmic::Application for Ui {
             ("Drivers", Page::Drivers, "drivers"),
             ("Updates and snapshots", Page::Updates, "updates"),
             ("AI", Page::Ai, "ai"),
+            ("About", Page::About, "about"),
         ] {
             let item = nav.insert().text(label).data(page);
             if word == first || (first.is_empty() && page == Page::Appearance) {
@@ -192,6 +195,7 @@ impl cosmic::Application for Ui {
             Page::Drivers => self.drivers(),
             Page::Updates => self.updates(),
             Page::Ai => self.ai.view(),
+            Page::About => about::view(),
         };
         let mut page = page.spacing(sp.space_m);
         if !self.status.is_empty() {
