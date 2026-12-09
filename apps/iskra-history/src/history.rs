@@ -94,6 +94,39 @@ pub struct History {
     gone: Vec<u64>,
 }
 
+/// How long and how much History keeps (~/.config/iskra/history.toml); 0 is no limit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Retention {
+    pub days: u64,
+    pub max_mb: u64,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Retention { days: 90, max_mb: 500 }
+    }
+}
+
+pub const DEFAULT_RETENTION: &str = "# How much Iskra History keeps. Older entries, and the oldest ones once the\n\
+# thumbnails and log together pass max_mb, are forgotten. 0 means no limit.\ndays = 90\nmax_mb = 500\n";
+
+impl Retention {
+    /// `key = number` lines; anything else is ignored.
+    pub fn parse(text: &str) -> Retention {
+        let mut r = Retention::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let Ok(v) = v.trim().parse::<u64>() else { continue };
+            match k.trim() {
+                "days" => r.days = v,
+                "max_mb" => r.max_mb = v,
+                _ => {}
+            }
+        }
+        r
+    }
+}
+
 pub const DEFAULT_DENY: &str = "# Windows Iskra History never records: one pattern per line, matched (ignoring case)\n\
 # against the app id or the window title.\nkeepassxc\nbitwarden\n1password\nseahorse\nsecrets\nIncognito\nPrivate Browsing\nInPrivate\n";
 
@@ -180,12 +213,38 @@ impl History {
         });
         self.touched.insert(id);
         let excess = self.entries.len().saturating_sub(self.max);
-        let evicted: Vec<u64> = self.entries.drain(..excess).map(|e| e.id).collect();
-        for id in &evicted {
+        (Some(id), self.drain_front(excess))
+    }
+
+    /// Forgets the `n` oldest entries; returns their ids.
+    fn drain_front(&mut self, n: usize) -> Vec<u64> {
+        let ids: Vec<u64> = self.entries.drain(..n).map(|e| e.id).collect();
+        for id in &ids {
             self.touched.remove(id);
         }
-        self.gone.extend(&evicted);
-        (Some(id), evicted)
+        self.gone.extend(&ids);
+        self.cursor = self.cursor.and_then(|c| c.checked_sub(n));
+        ids
+    }
+
+    /// Drops what the retention rules no longer keep: entries last seen more than `days` ago, then
+    /// the oldest until the thumbnails (`size_of(id)` bytes each) and `fixed` bytes of log fit in
+    /// `max_mb`. Returns the ids dropped, for their thumbnails.
+    pub fn prune(&mut self, now: u64, r: &Retention, fixed: u64, size_of: impl Fn(u64) -> u64) -> Vec<u64> {
+        let mut n = 0;
+        if r.days > 0 {
+            let cutoff = now.saturating_sub(r.days * 86_400_000);
+            n = self.entries.iter().take_while(|e| e.until < cutoff).count();
+        }
+        if r.max_mb > 0 {
+            let cap = r.max_mb * 1_000_000;
+            let mut total = fixed + self.entries[n..].iter().map(|e| size_of(e.id)).sum::<u64>();
+            while total > cap && n < self.entries.len() {
+                total -= size_of(self.entries[n].id);
+                n += 1;
+            }
+        }
+        self.drain_front(n)
     }
 
     /// A window's title or state changed: the newest entry for it follows.
@@ -538,6 +597,30 @@ mod tests {
         assert_eq!(evicted, [1]);
         assert!(h.delete(2));
         assert_eq!(windows(&h), ["c"]);
+    }
+
+    #[test]
+    fn retention_keeps_days_and_size() {
+        let day = 86_400_000;
+        let now = 200 * day;
+        let es: Vec<Entry> = (1..=100).map(|i| at(i, "a", "t", (i + 100) * day, (i + 100) * day + 1000)).collect(); // days 101..200
+        let thumb = |_| 10_000_000; // 10 MB each
+        let mut h = History::new(es.clone(), 1000);
+        // 90 days: entries seen from day 110 on survive (10..=100).
+        assert_eq!(h.prune(now, &Retention { days: 90, max_mb: 0 }, 0, thumb).len(), 9);
+        assert_eq!(h.entries.len(), 91);
+        // 500 MB with 1 MB of log: 49 thumbnails fit, the oldest 42 go.
+        assert_eq!(h.prune(now, &Retention { days: 0, max_mb: 500 }, 1_000_000, thumb).len(), 42);
+        assert_eq!((h.entries.len(), h.entries[0].id), (49, 52));
+        // Everything under both limits stays; the dropped ids are for the store.
+        assert!(h.prune(now, &Retention::default(), 0, |_| 1).is_empty());
+        let (_, gone) = h.take_changes();
+        assert_eq!(gone.len(), 51);
+        // No limits at all keeps everything.
+        let mut all = History::new(es, 1000);
+        assert!(all.prune(now, &Retention { days: 0, max_mb: 0 }, 0, thumb).is_empty());
+        assert_eq!(Retention::parse("# c\ndays = 7\nmax_mb=20\nbogus\n"), Retention { days: 7, max_mb: 20 });
+        assert_eq!(Retention::parse(DEFAULT_RETENTION), Retention::default());
     }
 
     #[test]

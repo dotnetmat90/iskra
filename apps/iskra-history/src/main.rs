@@ -28,11 +28,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use history::{Entry, Focus, History, Plan};
+use history::{Entry, Focus, History, Plan, Retention};
 use store::Store;
 use serde_json::{json, Map, Value};
 
-const MAX_ENTRIES: usize = 2000;
+/// A bound for a runaway; what the history keeps is decided by the retention rules.
+const MAX_ENTRIES: usize = 200_000;
 /// Thumbnails: at most this size (JPEG), taken once a window has kept focus for THUMB_AFTER_MS.
 const THUMB: (u32, u32) = (320, 200);
 const THUMB_AFTER_MS: u64 = 3_000;
@@ -67,6 +68,19 @@ fn runtime() -> PathBuf {
 
 pub fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state")).join("iskra/history")
+}
+
+fn retention_file() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("iskra/history.toml")
+}
+
+fn load_retention() -> Retention {
+    let f = retention_file();
+    if !f.exists() {
+        let _ = std::fs::create_dir_all(f.parent().unwrap());
+        let _ = std::fs::write(&f, history::DEFAULT_RETENTION);
+    }
+    std::fs::read_to_string(&f).map_or_else(|_| Retention::default(), |t| Retention::parse(&t))
 }
 
 fn deny_file() -> PathBuf {
@@ -127,6 +141,30 @@ struct Daemon {
 }
 
 impl Daemon {
+    /// The retention rules: forget old entries and the oldest ones over the size cap, delete their
+    /// thumbnails and any thumbnail no entry owns.
+    fn prune(&self) {
+        let r = load_retention();
+        let size = |id: u64| std::fs::metadata(thumb_file(id)).map_or(0, |m| m.len());
+        let mut h = self.h.lock().unwrap();
+        let fixed = self.store.lock().unwrap().size();
+        let dropped = h.prune(now(), &r, fixed, size);
+        for id in &dropped {
+            remove_thumb(*id);
+        }
+        // Thumbnails left by a crash or an older version.
+        if let Ok(dir) = std::fs::read_dir(state_dir().join("thumbs")) {
+            for f in dir.flatten() {
+                let id = f.file_name().to_string_lossy().split('.').next().and_then(|n| n.parse::<u64>().ok());
+                if id.is_none_or(|id| h.get(id).is_none()) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
+        drop(h);
+        self.flush();
+    }
+
     fn kick(&self) {
         *self.wake.0.lock().unwrap() = true;
         self.wake.1.notify_one();
@@ -446,6 +484,7 @@ fn serve() {
             }
         });
     }
+    d.prune();
     {
         let d = d.clone();
         std::thread::spawn(move || {
@@ -461,8 +500,10 @@ fn serve() {
     {
         let d = d.clone();
         std::thread::spawn(move || {
-            let mtime = || std::fs::metadata(deny_file()).and_then(|m| m.modified()).ok();
-            let mut seen = mtime();
+            let mtime = |f: PathBuf| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+            let mut seen = mtime(deny_file());
+            let mut seen_conf = mtime(retention_file());
+            let mut next_prune = now() + 86_400_000;
             loop {
                 let t = now();
                 let due = {
@@ -483,14 +524,21 @@ fn serve() {
                     }
                     due
                 };
-                // Nothing due: sleep a day.
-                let wait = Duration::from_millis(due.map_or(86_400_000, |at| at.saturating_sub(t)));
+                // Nothing else due: wait for the daily retention pass.
+                let due = due.map_or(next_prune, |at| at.min(next_prune));
+                let wait = Duration::from_millis(due.saturating_sub(t));
                 let (mut woken, _) = d.wake.1.wait_timeout_while(d.wake.0.lock().unwrap(), wait, |woken| !*woken).unwrap();
                 *woken = false;
                 drop(woken);
-                if mtime() != seen {
-                    seen = mtime();
+                if mtime(deny_file()) != seen {
+                    seen = mtime(deny_file());
                     d.h.lock().unwrap().deny = load_deny();
+                }
+                // The retention rules apply once a day, and at once when they are edited.
+                if now() >= next_prune || mtime(retention_file()) != seen_conf {
+                    seen_conf = mtime(retention_file());
+                    next_prune = now() + 86_400_000;
+                    d.prune();
                 }
                 let done = d.h.lock().unwrap().tick(now());
                 d.committed(done);
