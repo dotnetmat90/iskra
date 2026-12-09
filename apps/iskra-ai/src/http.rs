@@ -23,6 +23,11 @@ pub(crate) fn name(p: &Provider) -> String {
 
 /// Checks what may be asked of this provider, before any network call.
 fn allowed(cfg: &Config, p: &Provider) -> Result<(), String> {
+    // European AI only: refused here, in the one function every request passes through, so the
+    // Hub, the apps, the terminal command and every probe all stop before any network call.
+    if cfg.use_.eu_only && !p.eu_ok() {
+        return Err(format!("European AI only is on: {} is not a European provider. Choose Mistral or a local model in Settings › AI.", name(p)));
+    }
     if !cfg.use_.cloud && !p.is_local() {
         return Err(format!("Cloud AI is off: {} sends data away. Turn it on in Settings › AI, or choose a model on this computer.", name(p)));
     }
