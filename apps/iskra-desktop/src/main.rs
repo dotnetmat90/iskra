@@ -4,6 +4,7 @@
 //! tint. Windows are listed and controlled through iskra-comp's control socket (its control.rs).
 
 mod ai;
+mod battery;
 #[cfg(target_os = "linux")]
 mod blur;
 mod config;
@@ -58,6 +59,8 @@ const LINE_STRONG: u32 = 0x3a3e48;
 const TEXT_1: u32 = 0xecedef;
 const TEXT_2: u32 = 0xc9ccd3;
 const TEXT_3: u32 = 0xa3a7b0;
+/// DESIGN.md's `danger-text`.
+const DANGER_TEXT: u32 = 0xFFB4A8;
 /// A window pill on the taskbar, and the gap between pills.
 const PILL_W: u32 = 200;
 const PILL_GAP: u32 = 4;
@@ -174,6 +177,10 @@ struct App {
     /// iskra-history's `paused` (None: no daemon), read from it every few seconds, and whether
     /// the pointer is on the top bar's indicator.
     history_paused: Option<bool>,
+    /// The battery (None: this machine has none), read every 30 s, and what was already done at low charge.
+    battery: Option<battery::Battery>,
+    battery_at: Instant,
+    battery_alerts: battery::Alerts,
     history_hover: bool,
     all_apps: bool,
     panel: Id,
@@ -233,6 +240,9 @@ struct Icons {
     history: svg::Handle,
     history_on: svg::Handle,
     history_off: svg::Handle,
+    battery: svg::Handle,
+    battery_charging: svg::Handle,
+    battery_low: svg::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -875,6 +885,9 @@ impl App {
             cpu_history: Vec::new(),
             recent: Vec::new(),
             history_paused: history_call("history_state", "{}"),
+            battery: None,
+            battery_at: Instant::now() - Duration::from_secs(60),
+            battery_alerts: Default::default(),
             history_hover: false,
             all_apps: false,
             panel,
@@ -927,6 +940,9 @@ impl App {
                 history: load(icons::history()),
                 history_on: load(icons::history_on()),
                 history_off: load(icons::history_off()),
+                battery: load(icons::battery()),
+                battery_charging: load(icons::battery_charging()),
+                battery_low: load(icons::battery_low()),
             },
         };
         app.dock_h = app.config.size;
@@ -1235,6 +1251,25 @@ impl App {
         self.close_popup()
     }
 
+    /// Every 30 s: read the battery; warn once at 10%, sleep once at 5% (battery.rs).
+    fn poll_battery(&mut self) {
+        if self.battery_at.elapsed() < Duration::from_secs(30) {
+            return;
+        }
+        self.battery_at = Instant::now();
+        let (dir, fake) = battery::dir();
+        self.battery = battery::read(&dir);
+        let Some(b) = self.battery else { return };
+        let (warn, sleep) = self.battery_alerts.step(b);
+        if warn {
+            battery::warn(b.percent, polish());
+        }
+        // ponytail: a fake battery (tests) never suspends the machine it is shown on.
+        if sleep && !fake {
+            battery::suspend();
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
@@ -1242,6 +1277,7 @@ impl App {
                 self.listening = listening();
                 follow_day();
                 self.history_paused = history_call("history_state", "{}");
+                self.poll_battery();
                 self.starting.retain(|(_, since)| since.elapsed() < STARTING);
             }
             Message::Tile(n) => return self.tile_clicked(n),
@@ -1639,7 +1675,17 @@ impl App {
         let history = row![icon(&self.icons.history, 18.0), label("History".into(), TEXT_2)].spacing(8).align_y(middle);
         let history = button(container(history).padding([0, 12]).center_y(h)).padding(0).style(pill(false));
         right = right.push(history.on_press(Message::Launch("iskra-history show".into())));
-        let tray = row![].spacing(12).align_y(middle).push(icon(&self.icons.network, 18.0)).push(icon(&self.icons.volume, 18.0));
+        let mut tray = row![].spacing(12).align_y(middle);
+        if let Some(b) = self.battery {
+            let low = b.discharging && b.percent <= 10;
+            let (handle, color) = match (low, b.discharging) {
+                (true, _) => (&self.icons.battery_low, DANGER_TEXT),
+                (_, false) => (&self.icons.battery_charging, TEXT_1),
+                _ => (&self.icons.battery, TEXT_1),
+            };
+            tray = tray.push(row![icon(handle, 18.0), label(format!("{}%", b.percent), color)].spacing(6).align_y(middle));
+        }
+        let tray = tray.push(icon(&self.icons.network, 18.0)).push(icon(&self.icons.volume, 18.0));
         let tray = button(container(tray).padding([0, 12]).center_y(h)).padding(0).style(square(open(Popup::Settings)));
         let clock = column![label(self.time.clone(), TEXT_1), text(&self.date).size(12).color(rgb(TEXT_2))]
             .align_x(alignment::Horizontal::Right);

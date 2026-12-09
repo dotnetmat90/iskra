@@ -37,6 +37,10 @@ pub fn history_off() -> Vec<u8> {
     colored(include_str!("../icons/history-off.svg"), "#a3a7b0")
 }
 
+pub fn battery_low() -> Vec<u8> {
+    colored(include_str!("../icons/battery.svg"), "#FFB4A8")
+}
+
 /// What an app is, from its name, app id or window title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -145,6 +149,8 @@ symbols! {
     bell_off: "bell-off",
     sun: "sun",
     history: "history",
+    battery: "battery",
+    battery_charging: "battery-charging",
 }
 
 #[cfg(test)]
