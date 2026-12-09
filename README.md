@@ -47,7 +47,8 @@ qemu-img convert -O qcow2 iskra-linux.img iskra-linux.qcow2
 # x86_64 (a PC, QEMU or UTM)
 sudo ./linux/x86_64/build-image.sh archlinux-bootstrap-x86_64.tar.zst iskra-linux-x86_64.img
 
-# live medium with the installer (USB stick or a removable drive)
+# live medium with the installer (USB stick or a removable drive); arm64 images only for now:
+# x86_64 needs the btrfs image first (docs/SONNET-PLAN.md, T1.1)
 sudo ./linux/build-live.sh iskra-linux.img iskra-live.img
 ```
 
@@ -66,8 +67,8 @@ code), `iskra-new-app` (a new app, from crate to image and agent tools) and `isk
 |---|---|
 | `apps/` | Iskra's Rust programs: `iskra-desktop` (taskbar, Hub and top bar), `iskra-agent`, `iskra-settings`, `iskra-history`, `iskra-writer`, `iskra-photos`, `iskra-player`, `iskra-pdf`, `iskra-hw`, `iskra-install`, `iskra-run`, `iskra-voice`, `iskra-snap`, `iskra-splash`, `iskra-theme`, `iskra-tools` and `iskra-desktop-test` |
 | `linux/` | The image: `build-image.sh`, `x86_64/`, `build-live.sh`, the files added to it (`files/`), `patches/` |
-| `tools/` | `cosmic-theme` (the COSMIC theme from DESIGN.md) and `wallpaper/` |
-| `docs/` | PLAN.md (the plan), LINUX-DESKTOP.md, INSTALL.md, GPU.md, MEMORY.md, ROLLBACK.md, LINUX-HISTORY.md, ISKRA-RUN.md, DESKTOP-TESTS.md |
+| `tools/` | `cosmic-theme` (the COSMIC theme from DESIGN.md), `wallpaper/`, and `vm/` (build, test and QEMU helpers for the OrbStack build VM) |
+| `docs/` | PLAN.md (the plan), SONNET-PLAN.md (the task list), REVIEW-2026-12-09.md, AI.md (providers and agents), LINUX-DESKTOP.md, INSTALL.md, GPU.md, MEMORY.md, ROLLBACK.md, LINUX-HISTORY.md, ISKRA-RUN.md, DESKTOP-TESTS.md |
 | `.claude/skills/` | How to build and review an Iskra app |
 
 ## Licence

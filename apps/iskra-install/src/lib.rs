@@ -200,6 +200,24 @@ fn live_root_uuid() -> Option<String> {
     c.split_whitespace().find_map(|o| o.strip_prefix("root=UUID=")).map(String::from)
 }
 
+/// The time zone the running (live) system is set to, unless it is still the default UTC.
+pub fn detected_timezone() -> Option<String> {
+    let link = fs::read_link("/etc/localtime").ok()?;
+    let tz = link.to_string_lossy().split_once("zoneinfo/")?.1.to_string();
+    (tz != "UTC" && !tz.contains("..") && Path::new("/usr/share/zoneinfo").join(&tz).is_file()).then_some(tz)
+}
+
+/// Quick install's disk: the one usable internal disk, or the one usable disk at all. With more
+/// than one to choose from, none: the user picks (a disk is never guessed between several).
+pub fn quick_disk(disks: &[Disk]) -> Option<String> {
+    let usable: Vec<&Disk> = disks.iter().filter(|d| d.refused.is_none()).collect();
+    let internal: Vec<&Disk> = usable.iter().copied().filter(|d| !d.removable).collect();
+    match (internal.as_slice(), usable.as_slice()) {
+        ([d], _) | ([], [d]) => Some(d.path.clone()),
+        _ => None,
+    }
+}
+
 // --- the choices -------------------------------------------------------------------------------
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -776,6 +794,30 @@ mod tests {
         assert_eq!(largest_gap(total, vec![(2048, gib), (4 * gib, 12 * gib - 2048 - 40)]), Some((2048 + gib, 4 * gib - 2048 - gib)));
         // A full disk has no gap.
         assert_eq!(largest_gap(total, vec![(2048, total - 2048 - 33)]), None);
+    }
+
+    #[test]
+    fn quick_picks_only_an_obvious_disk() {
+        let d = |path: &str, removable: bool, refused: bool| Disk {
+            path: path.into(),
+            model: String::new(),
+            size: 64 << 30,
+            removable,
+            table: String::new(),
+            parts: vec![],
+            free: None,
+            refused: refused.then(|| "live".into()),
+            no_alongside: None,
+        };
+        // The live USB stick is refused; the laptop's NVMe is the one.
+        assert_eq!(quick_disk(&[d("/dev/sda", true, true), d("/dev/nvme0n1", false, false)]).as_deref(), Some("/dev/nvme0n1"));
+        // A usable USB disk next to it does not count against the internal one.
+        assert_eq!(quick_disk(&[d("/dev/sdb", true, false), d("/dev/nvme0n1", false, false)]).as_deref(), Some("/dev/nvme0n1"));
+        // Two internal disks: the user chooses.
+        assert_eq!(quick_disk(&[d("/dev/nvme0n1", false, false), d("/dev/nvme1n1", false, false)]), None);
+        // Only one usable disk at all, removable: that one.
+        assert_eq!(quick_disk(&[d("/dev/sdb", true, false)]).as_deref(), Some("/dev/sdb"));
+        assert_eq!(quick_disk(&[]), None);
     }
 
     #[test]

@@ -36,12 +36,16 @@ enum Page {
     Disk,
     Account,
     Summary,
+    /// Quick install: one page with sensible defaults (whole disk, detected settings, the
+    /// recommended drivers); only a name, a password and the confirmation are asked.
+    Quick,
     Installing,
 }
 
 /// The pages in order; Summary and Installing are both the "Install" step.
 const PAGES: [Page; 7] = [Page::Language, Page::Keyboard, Page::TimeZone, Page::Disk, Page::Account, Page::Summary, Page::Installing];
 const STEPS: [&str; 6] = ["Language", "Keyboard", "Time zone", "Disk", "Your account", "Install"];
+const QUICK_STEPS: [&str; 2] = ["Language", "Quick install"];
 
 #[derive(Clone, Debug)]
 enum Msg {
@@ -66,6 +70,7 @@ enum Msg {
     Back,
     Next,
     Install,
+    Quick,
     Progress(String, u32),
     Finished(Result<(), String>),
     Reboot,
@@ -85,6 +90,8 @@ struct Ui {
     /// The user name follows the full name until it is typed itself.
     user_typed: bool,
     understood: bool,
+    /// Quick install was chosen on the first page (Advanced is the step-by-step flow).
+    quick: bool,
     plan: Option<Plan>,
     error: Option<String>,
     progress: (String, u32),
@@ -124,6 +131,18 @@ impl Ui {
                 Some(d) if self.cfg.alongside && d.no_alongside.is_some() => Err(self.t("Choose how to install.").into()),
                 _ => Ok(()),
             },
+            Page::Quick => {
+                if self.disk().is_none() {
+                    return Err(self.t("Choose a disk.").into());
+                }
+                if self.cfg.full_name.trim().is_empty() {
+                    return Err(self.t("Type your name.").into());
+                }
+                if self.cfg.password != self.password2 {
+                    return Err(self.t("The passwords do not match.").into());
+                }
+                self.cfg.check().map_err(|e| self.tr_err(&e))
+            }
             Page::Account => {
                 if self.cfg.password != self.password2 {
                     return Err(self.t("The passwords do not match.").into());
@@ -169,7 +188,10 @@ impl cosmic::Application for Ui {
     fn init(core: Core, _: ()) -> (Self, Task<Msg>) {
         // Polish first when the system already speaks it.
         let lang = if std::env::var("LANG").unwrap_or_default().starts_with("pl") { "pl_PL.UTF-8" } else { "en_US.UTF-8" };
-        let cfg = Config { language: lang.into(), ..Default::default() }.filled();
+        let mut cfg = Config { language: lang.into(), ..Default::default() }.filled();
+        if let Some(tz) = ii::detected_timezone() {
+            cfg.timezone = tz;
+        }
         let mut ui = Ui {
             core,
             page: Page::Language,
@@ -183,6 +205,7 @@ impl cosmic::Application for Ui {
             show: false,
             user_typed: false,
             understood: false,
+            quick: false,
             plan: None,
             error: None,
             progress: (String::new(), 0),
@@ -219,7 +242,7 @@ impl Ui {
                 let pl = self.pl();
                 // Follow the language unless chosen already.
                 self.cfg.keymap = if pl { "pl" } else { "us" }.into();
-                self.cfg.timezone = if pl { "Europe/Warsaw" } else { "UTC" }.into();
+                self.cfg.timezone = ii::detected_timezone().unwrap_or_else(|| if pl { "Europe/Warsaw" } else { "UTC" }.into());
                 let _ = ii::preview_keyboard(&self.cfg.keymap);
                 return self.retitle();
             }
@@ -236,7 +259,7 @@ impl Ui {
             Msg::Disk(i) => {
                 if let Some(d) = self.disks.get(i) {
                     self.cfg.disk = d.path.clone();
-                    self.cfg.alongside = d.no_alongside.is_none();
+                    self.cfg.alongside = !self.quick && d.no_alongside.is_none();
                 }
             }
             Msg::Alongside(b) => self.cfg.alongside = b,
@@ -247,6 +270,10 @@ impl Ui {
             Msg::FullName(s) => {
                 if !self.user_typed {
                     self.cfg.user = user_from(&s);
+                    // Quick install has no user name field: a name with no Latin letters still logs in.
+                    if self.quick && self.cfg.user.is_empty() && !s.trim().is_empty() {
+                        self.cfg.user = "user".into();
+                    }
                 }
                 self.cfg.full_name = s;
             }
@@ -260,9 +287,29 @@ impl Ui {
             Msg::Understood(b) => self.understood = b,
             Msg::Back => {
                 let i = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
-                if i > 0 && self.page != Page::Installing {
+                if self.page == Page::Installing {
+                    // Only after a failed install: back to where it was started.
+                    if matches!(self.result, Some(Err(_))) {
+                        self.page = if self.quick { Page::Quick } else { Page::Summary };
+                        self.understood = false;
+                        self.disks = ii::disks().unwrap_or_default();
+                    }
+                } else if self.page == Page::Quick {
+                    self.page = Page::Language;
+                } else if i > 0 {
                     self.page = PAGES[i - 1];
                 }
+            }
+            Msg::Quick => {
+                self.quick = true;
+                self.disks = ii::disks().unwrap_or_default();
+                // Whole disk, no encryption, the computer name "iskra"; the drivers are the
+                // recommended ones (install runs iskra-hw apply either way).
+                self.cfg.alongside = false;
+                self.cfg.encrypt = false;
+                self.cfg.disk = ii::quick_disk(&self.disks).unwrap_or_default();
+                self.understood = false;
+                self.page = Page::Quick;
             }
             Msg::Next => {
                 if let Err(e) = self.check() {
@@ -281,11 +328,27 @@ impl Ui {
                     }
                     self.understood = false;
                 }
+                if self.page == Page::Language {
+                    self.quick = false;
+                }
                 if i + 1 < PAGES.len() - 1 {
                     self.page = PAGES[i + 1];
                 }
             }
             Msg::Install => {
+                if self.page == Page::Quick {
+                    if let Err(e) = self.check() {
+                        self.error = Some(e);
+                        return Task::none();
+                    }
+                    match ii::plan(&self.cfg) {
+                        Ok(p) => self.plan = Some(p),
+                        Err(e) => {
+                            self.error = Some(self.tr_err(&e));
+                            return Task::none();
+                        }
+                    }
+                }
                 if !self.understood || self.plan.is_none() {
                     return Task::none();
                 }
@@ -306,7 +369,8 @@ impl Ui {
     fn layout(&self) -> Element<'_, Msg> {
         // The steps (DESIGN.md installer board): done ones ticked, the current one ember-soft
         // with an ember ring.
-        let here = step_of(self.page);
+        let here = if self.quick { usize::from(self.page != Page::Language) } else { step_of(self.page) };
+        let names: &[&str] = if self.quick { &QUICK_STEPS } else { &STEPS };
         let mut steps = widget::column::with_capacity(8).spacing(4).push(
             widget::row::with_capacity(2)
                 .spacing(10)
@@ -315,7 +379,7 @@ impl Ui {
                 .push(text("Iskra Linux").size(20).font(HEADING).class(cosmic::theme::Text::Color(TEXT_1))),
         );
         steps = steps.push(widget::Space::new().height(20));
-        for (i, name) in STEPS.iter().enumerate() {
+        for (i, name) in names.iter().enumerate() {
             let mark: Element<Msg> = if i < here {
                 style::icon(style::CHECK).size(18).into()
             } else {
@@ -364,12 +428,17 @@ impl Ui {
         match self.page {
             Page::Installing => match &self.result {
                 Some(Ok(())) => r = r.push(b("Restart now", Kind::Primary, Some(Msg::Reboot))),
-                Some(Err(_)) => r = r.push(b("Back", Kind::Secondary, Some(Msg::Next))),
+                Some(Err(_)) => r = r.push(b("Back", Kind::Secondary, Some(Msg::Back))),
                 None => {}
             },
-            Page::Summary => {
+            Page::Summary | Page::Quick => {
                 r = r.push(b("Back", Kind::Secondary, Some(Msg::Back)));
                 r = r.push(b("Install now", Kind::Primary, self.understood.then_some(Msg::Install)));
+            }
+            Page::Language => {
+                // Quick install is the one primary button; the step-by-step flow is Advanced.
+                r = r.push(b("Advanced setup", Kind::Secondary, Some(Msg::Next)));
+                r = r.push(b("Quick install", Kind::Primary, Some(Msg::Quick)));
             }
             p => {
                 if p != Page::Language {
@@ -503,6 +572,7 @@ impl Ui {
                     col().spacing(16).push(about).push(card).push(self.bar(p.disk.size, p.alongside, &p.kept, p.root_size)).push(self.tick(ok, self.understood, Msg::Understood)).into(),
                 )
             }
+            Page::Quick => (self.t("Quick install"), self.t("Iskra uses sensible settings for this computer. You only give your name and a password.").into(), self.quick_page()),
             Page::Installing => {
                 let (sub, body): (String, Element<Msg>) = match &self.result {
                     None => (
@@ -525,6 +595,48 @@ impl Ui {
                 (self.t("Installing Iskra Linux"), sub, body)
             }
         }
+    }
+
+    /// Quick install: what will be set up, the disk (chosen only when it is the obvious one),
+    /// the account, and the confirmation.
+    fn quick_page(&self) -> Element<'_, Msg> {
+        let line = |k: &'static str, v: String| -> Element<Msg> {
+            widget::row::with_capacity(2)
+                .push(text(self.t(k)).size(14).width(Length::Fixed(200.)).class(cosmic::theme::Text::Color(TEXT_3)))
+                .push(text(v).size(14).class(cosmic::theme::Text::Color(TEXT_1)))
+                .into()
+        };
+        let lang = ii::LANGUAGES.iter().find(|l| l.0 == self.cfg.language).map_or("", |l| l.1);
+        let kb = ii::KEYMAPS.iter().find(|k| k.0 == self.cfg.keymap).map_or("", |k| k.2);
+        let about = widget::column::with_capacity(6)
+            .spacing(8)
+            .push(line("Language", lang.into()))
+            .push(line("Keyboard", kb.into()))
+            .push(line("Time zone", self.cfg.timezone.replace('_', " ")))
+            .push(line("Drivers", self.t("Recommended for this computer").into()))
+            .push(line("Computer name", self.cfg.hostname.clone()))
+            .push(style::meta(self.t("To change any of these, encrypt the disk or keep another system, use Advanced setup.")));
+        let mut c = widget::column::with_capacity(12).spacing(16).push(about);
+        // The disks: all usable ones when there is no obvious one, else just that one.
+        let mut disks = widget::column::with_capacity(4).spacing(8);
+        for (i, d) in self.disks.iter().enumerate().filter(|(_, d)| d.refused.is_none()) {
+            let name = format!("{}  ·  {}  ·  {}", if d.model.is_empty() { self.t("Disk") } else { &d.model }, size_text(d.size), d.path);
+            let desc = if d.parts.is_empty() {
+                self.t("Empty").to_string()
+            } else {
+                format!("{} {}", self.t("Deleted:"), d.parts.iter().map(|p| format!("{} {}", part_name(p), size_text(p.size))).collect::<Vec<_>>().join(", "))
+            };
+            disks = disks.push(card(name, desc, d.path == self.cfg.disk, Some(Msg::Disk(i))));
+        }
+        c = c.push(text(self.t("The whole disk is erased:")).size(14).font(style::BOLD).class(cosmic::theme::Text::Color(style::DANGER))).push(disks);
+        c = c
+            .push(self.field("Your name", widget::text_input("Anna Kowalska", &self.cfg.full_name).on_input(Msg::FullName)))
+            .push(self.field("Password", widget::secure_input("", &self.cfg.password, Some(Msg::Show), !self.show).on_input(Msg::Password)))
+            .push(self.field("Password again", widget::secure_input("", &self.password2, Some(Msg::Show), !self.show).on_input(Msg::Password2)));
+        if !self.cfg.user.is_empty() {
+            c = c.push(style::meta(format!("{} {}", self.t("You log in as"), self.cfg.user)));
+        }
+        c.push(self.tick("I understand that everything on this disk is deleted", self.understood, Msg::Understood)).into()
     }
 
     /// Disk page: the disks, then how to install as two choice cards, the disk after install,
@@ -641,7 +753,7 @@ fn step_of(p: Page) -> usize {
         Page::TimeZone => 2,
         Page::Disk => 3,
         Page::Account => 4,
-        Page::Summary | Page::Installing => 5,
+        Page::Summary | Page::Quick | Page::Installing => 5,
     }
 }
 
@@ -729,6 +841,16 @@ fn install(cfg: Config) -> Task<Msg> {
 }
 
 const PL: &[(&str, &str)] = &[
+    ("Quick install", "Szybka instalacja"),
+    ("Advanced setup", "Ustawienia zaawansowane"),
+    ("Iskra uses sensible settings for this computer. You only give your name and a password.", "Iskra dobierze rozsądne ustawienia dla tego komputera. Podajesz tylko imię i hasło."),
+    ("Drivers", "Sterowniki"),
+    ("Recommended for this computer", "Zalecane dla tego komputera"),
+    ("To change any of these, encrypt the disk or keep another system, use Advanced setup.", "Aby coś zmienić, zaszyfrować dysk albo zachować inny system, wybierz ustawienia zaawansowane."),
+    ("The whole disk is erased:", "Cały dysk zostanie wymazany:"),
+    ("Deleted:", "Zostanie usunięte:"),
+    ("You log in as", "Logujesz się jako"),
+    ("Type your name.", "Wpisz swoje imię."),
     ("Language", "Język"),
     ("Keyboard", "Klawiatura"),
     ("Time zone", "Strefa czasowa"),

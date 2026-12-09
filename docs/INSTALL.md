@@ -10,7 +10,7 @@ iskra-agent tool.
 | Live medium (raw UEFI disk image) | `linux/build-live.sh`, `linux/live/files/` |
 | Installer: library, CLI, window | `apps/iskra-install` (`src/lib.rs`, `src/main.rs`, `src/gui.rs`) |
 | Opens by itself on the live medium | `linux/files/usr/lib/iskra/session-start` (only with `iskra.live`) |
-| Agent tools (`install_*`) | `apps/iskra-install/iskra-agent.patch` (not applied yet) |
+| Agent tools (`install_*`) | `apps/iskra-agent/src/main.rs` (from `apps/iskra-install/iskra-agent.patch`) |
 
 ## Build the live medium
 
@@ -31,6 +31,40 @@ Use it in UTM as a removable USB drive next to an empty disk, or write it to a U
 **x86_64**: the script takes the kernel and initrd lines from the image's own boot entry, so it
 works unchanged once `linux/x86_64/build-image.sh` makes the same btrfs layout (it still makes
 ext4). On x86_64 `bootctl` writes `BOOTX64.EFI`; nothing in the installer is arm64-only.
+
+## Before you start (PCs)
+
+- **Secure Boot must be off.** Iskra's boot loader and kernel aren't signed yet, so with Secure
+  Boot on the firmware won't start the stick. On ASUS laptops: F2 at power-on → Security →
+  Secure Boot Control → Disabled. (Signing is decision D4 in docs/SONNET-PLAN.md.)
+- **x86_64 status (2026-12-09):** the x86_64 image is still ext4, so `build-live.sh` can't make an
+  x86_64 live medium from it yet. Tasks T1.1–T1.4 in docs/SONNET-PLAN.md fix that. The arm64 path
+  works and is tested.
+
+## Quick install and Advanced setup
+
+The first page has two buttons:
+
+- **Quick install** (the primary button) is one page.
+  - **It shows:**
+    - the language and keyboard from the first page;
+    - the time zone, read from the live system (`/etc/localtime`), or else from the language
+      (Polish → Europe/Warsaw);
+    - "Drivers: recommended for this computer" (`iskra-hw apply`);
+    - the computer name `iskra`.
+  - **The disk:** preselected only when there is exactly one usable internal disk (or exactly one
+    usable disk at all, `quick_disk()` in `src/lib.rs`). With several disks nothing is
+    preselected and the user picks. Quick install always erases the whole disk; the page lists
+    what will be deleted.
+  - **The account:** the user types a name and a password twice. The user name comes from the
+    name (`Anna Kowalska` → `anna`, or `user` if the name has no Latin letters).
+  - **No encryption.**
+  - "I understand that everything on this disk is deleted" enables **Install now**.
+- **Advanced setup** is the step-by-step flow below: keyboard, time zone, the disk with
+  "alongside" and encryption, the account, and the summary.
+
+After a failed install, **Back** returns to the Summary or the Quick install page, with the disks
+read again.
 
 ## What the installer does
 
@@ -123,7 +157,8 @@ hypervisor it is a few minutes.
 ## Limits
 
 - The live image is not shrunk: 16 GB sparse, `dd` writes all of it.
-- No graphical login yet: the installed system logs in on the text console.
+- No graphical login yet: the installed system logs in on the text console. The installer still
+  writes `agreety`; switching to cosmic-greeter is task T1.5.
 - The panel's clock uses a fixed UTC offset (`/etc/iskra/utc-offset`), set at install time: it
   does not follow daylight saving time.
 - Partitions are not resized: "alongside" needs free space made beforehand.

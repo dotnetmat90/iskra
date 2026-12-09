@@ -21,8 +21,26 @@ Status marks: **done**, **partial** (works, gaps listed), **todo**.
 | Hyphenation | done | `hypher` (pure Rust, Polish, English and 9 more) instead of the `hyphenation` crate: smaller, already wired in |
 | Spell check | done | Polish and English, suggestions, user dictionary |
 | PDF editing | todo | Phase 2 |
-| AI, agent API | todo | Phase 5 |
+| AI, agent API | partial | Chips and the ask field go through iskra-agent's `ai_ask` (Anthropic only today). Agent tools on `iskra-writer.sock`. Any provider: docs/AI.md (SONNET-PLAN P3) |
 | Tested on Iskra Linux | done | Phase 1 build (4 December 2026): 22.5 MB binary, ~73 MB RSS with the demo document (tiny-skia renderer, no wgpu); 314-page document lays out in 0.26–0.7 s, 127–147 MB |
+
+## Review, 2026-12-09 (docs/REVIEW-2026-12-09.md)
+
+- **Build and tests:** builds in the Arch aarch64 chroot, and all 26 tests pass.
+- **The corpus is missing:** the 230-file corpus is no longer on the build machine (only its
+  report is). SONNET-PLAN T4.0 fetches it again.
+- **Gaps against Word and LibreOffice, in the order SONNET-PLAN P4 takes them:**
+  1. Polish UI (High; T4.1);
+  2. regex find (T4.2);
+  3. ruler (High; T4.3);
+  4. printing (High; T4.4, waits for decision D3: CUPS or a Rust IPP client);
+  5. text boxes and shapes (T4.5);
+  6. equations (T4.6);
+  7. image wrapping from the UI (T4.7).
+- **Gaps not scheduled yet:** grammar check, AutoCorrect, mail merge, citations, charts, columns
+  in the UI, watermark.
+- **Grid and Stage don't exist yet.** Phase 6 (`iskra-office-core`) is SONNET-PLAN T5.1, the
+  first step towards them.
 
 ## Phase 1: solid core
 
@@ -105,7 +123,9 @@ Status marks: **done**, **partial** (works, gaps listed), **todo**.
 ## Phase 5: AI and agent
 
 - AI side panel on the selection: write, rewrite, shorten, change tone, translate, summarise,
-  fix grammar (Claude API; key from `~/.config/iskra/ai-key`).
+  fix grammar. It goes through iskra-agent's `ai_ask`, which uses whichever provider and model
+  Settings › AI picks for quick actions (docs/AI.md): Anthropic, OpenAI-compatible or a local
+  model. Writer never holds a key.
 - Every user action available to iskra-agent (an `iskra-writer --mcp` server and a Unix
   socket sharing the editor's own commands).
 

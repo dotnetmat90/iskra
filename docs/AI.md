@@ -1,0 +1,213 @@
+# Iskra AI: any provider, any agent, one set of tools
+
+Written 2026-12-09. Status: **design**. Tasks are in docs/SONNET-PLAN.md, phase P3.
+
+## Where it stands
+
+Today Iskra's AI is tied to Anthropic, in three separate places:
+
+| Where | What it does | Provider |
+|---|---|---|
+| `apps/iskra-desktop/src/ai.rs` | The Hub's assistant. It streams, and it calls the desktop tools through iskra-agent | Anthropic Messages API only. It reads `~/.config/iskra/ai-key` itself |
+| `apps/iskra-agent/src/ai.rs` (`ai_ask`) | One question, one answer, for the chips in Writer, Photos, PDF and Player | Anthropic only, same key file |
+| `apps/iskra-tools/bin/ai` | The terminal `ai "question"` command | Already multi-provider: Anthropic, OpenAI, Gemini, OpenRouter, Groq, LM Studio, Ollama, custom. It uses its own `~/.config/iskra/ai.env`, and it isn't in the image |
+| `iskra-agent mcp` | Desktop tools for an outside agent | Any MCP client. The docs only describe Claude Code (`claude mcp add iskra -- iskra-agent mcp`) |
+| Settings › AI | One text field: "Paste your Anthropic API key" | Anthropic only |
+
+So there are two key files, two request formats written three times, and one settings field that
+only knows one provider.
+
+## Goals
+
+1. **One settings place:** Settings › AI. It chooses the provider and model for each job, stores
+   the keys, connects coding agents, and has one switch for cloud use.
+2. **Keys live only in `~/.config/iskra/`:**
+   - one file per provider, `keys/<provider>`, mode 0600, in a 0700 folder;
+   - never in `ai.toml`, the image, the repository, logs, command lines or another program's
+     config file.
+3. **One tool surface:** every model and every agent gets the same tools: iskra-agent's tool
+   list, over its socket or over MCP.
+4. **Local is a real option:**
+   - Ollama, LM Studio, a llama.cpp server and mistral.rs work through one OpenAI-compatible
+     adapter;
+   - nothing is downloaded or started without asking (PLAN.md section 9).
+5. **Two wire formats cover almost everything:**
+   - Anthropic Messages;
+   - OpenAI-compatible Chat Completions, which covers OpenAI, Gemini's OpenAI endpoint, Mistral,
+     OpenRouter, Groq, Ollama, LM Studio, llama.cpp `server`, mistral.rs and vLLM.
+
+   **Not doing:** a third format, or each vendor's own SDK.
+
+## The config: `~/.config/iskra/ai.toml`
+
+The file holds no secrets, but it is still written with mode 0600, because it shows which services
+the user has.
+
+```toml
+# Which model does which job. "provider:model".
+[use]
+chat  = "anthropic:claude-opus-5-5"     # the Hub's assistant, with the desktop tools
+quick = "anthropic:claude-haiku-5-5"    # ai_ask: chips in Writer, Photos, PDF, Player
+# false: only providers marked local may be used; cloud ones show as "off".
+cloud = true
+
+[[provider]]
+id   = "anthropic"
+kind = "anthropic"                        # anthropic | openai
+url  = "https://api.anthropic.com/v1"
+# The key is ~/.config/iskra/keys/anthropic.
+
+[[provider]]
+id    = "ollama"
+kind  = "openai"
+url   = "http://127.0.0.1:11434/v1"
+local = true                              # no key; only loopback addresses count as local
+tools = true                              # false if a probe shows the model cannot call tools
+
+[[agent]]                                 # coding CLIs: see "Agents" below
+id  = "claude-code"
+mcp = true                                # Iskra's tools are registered with it
+```
+
+**Presets** are written when the user picks a provider, so they never type URLs:
+
+| Provider | Kind | URL | Key |
+|---|---|---|---|
+| Anthropic | anthropic | `api.anthropic.com/v1` | yes |
+| OpenAI | openai | `api.openai.com/v1` | yes |
+| Google Gemini | openai | `generativelanguage.googleapis.com/v1beta/openai` | yes |
+| Mistral | openai | `api.mistral.ai/v1` | yes |
+| OpenRouter | openai | `openrouter.ai/api/v1` | yes |
+| Groq | openai | `api.groq.com/openai/v1` | yes |
+| Ollama (this computer) | openai | `127.0.0.1:11434/v1` | no |
+| LM Studio (this computer) | openai | `127.0.0.1:1234/v1` | no |
+| mistral.rs (this computer, Rust) | openai | `127.0.0.1:1235/v1` | no |
+| Custom (OpenAI-compatible) | openai | as typed | optional |
+
+**Models:**
+- The model list comes from the provider's `GET /models`, with the user's key.
+- If that fails, the user types a model id.
+- Iskra never keeps its own model list for cloud providers, because those lists go stale.
+
+**Migration** happens once, when the crate first loads:
+- If `ai-key` exists and `ai.toml` does not, write the Anthropic preset, move the key to
+  `keys/anthropic`, and delete `ai-key`.
+- If `ai.env` exists (the shell tool's file), import its provider, model and key the same way,
+  then rename it to `ai.env.migrated`.
+
+## The code: one crate, `apps/iskra-ai`
+
+`apps/iskra-ai` is a library with no UI and no async runtime. Like the other apps it has its own
+lockfile, and other apps use it as a path dependency. It uses `ureq`, which is already in
+iskra-agent.
+
+```text
+iskra-ai/src/
+  lib.rs        Config::load/save, migrate(), Job { Chat, Quick }, pick(job) -> (Provider, model)
+  keys.rs       read/write/remove ~/.config/iskra/keys/<id> (0600, folder 0700); nothing else touches keys
+  anthropic.rs  Messages API: request, SSE stream -> Event
+  openai.rs     Chat Completions: request, SSE stream -> Event; tool calls <-> Anthropic shape
+  tools.rs      iskra-agent tool list -> JSON Schema for both formats
+  probe.rs      GET /models, a 1-token test call, a tool-call test ("can this model use tools?")
+```
+
+The common shape is close to Anthropic's, because the Hub already keeps its history that way:
+
+```rust
+pub enum Event { Text(String), ToolCall { id: String, name: String, input: Value }, Done(Stop), Failed(String) }
+pub enum Stop { End, ToolUse, MaxTokens, Refused }
+pub fn stream(job: Job, system: &str, history: &[Value], tools: &[Value], on: &mut dyn FnMut(Event) -> bool) -> Result<Vec<Value>, String>;
+pub fn ask(job: Job, prompt: &str, text: Option<&str>, images: &[PathBuf], json: bool) -> Result<Answer, String>;
+```
+
+**Who calls it:**
+
+| Caller | Before | After |
+|---|---|---|
+| iskra-agent `ai_ask` | its own Anthropic client | `iskra_ai::ask(Job::Quick, …)` |
+| iskra-desktop's Hub assistant | its own Anthropic client, reads the key | `iskra_ai::stream(Job::Chat, …)`, with tools from `iskra-agent tools --json`, as now |
+| `iskra-tools/bin/ai` (shell) | its own curl code for each provider | `iskra-agent ai_ask prompt=…`. The shell script becomes a few lines, and `ai.env` goes |
+| Writer, Photos, PDF, Player | `ai_ask` over the socket | Unchanged. They never see a provider or a key |
+
+**Thinking and history:**
+- Anthropic's thinking blocks stay in the history, as now: Opus rejects history that was edited.
+- OpenAI-compatible providers get the same history with thinking blocks removed.
+- A conversation is tied to the provider it started on. Switching provider starts a new
+  conversation, and the panel says so.
+
+## Agents (coding CLIs)
+
+Iskra does not ship these agents (most are Node or Python, and every one has its own release
+cycle). It **finds** them and **connects** them. The connection is iskra-agent's MCP server, so every
+agent gets the same desktop tools.
+
+| Agent | Found by | How Iskra's tools are registered | Key it can take from Iskra |
+|---|---|---|---|
+| Claude Code | `claude` on PATH | `claude mcp add --scope user iskra -- iskra-agent mcp` | `ANTHROPIC_API_KEY` |
+| OpenAI Codex CLI (Rust) | `codex` | `[mcp_servers.iskra]` in `~/.codex/config.toml` | `OPENAI_API_KEY` |
+| Gemini CLI | `gemini` | `mcpServers.iskra` in `~/.gemini/settings.json` | `GEMINI_API_KEY` |
+| opencode | `opencode` | `mcp.iskra` in `~/.config/opencode/opencode.json` | the provider's own variable |
+| goose (Rust) | `goose` | `extensions.iskra` in `~/.config/goose/config.yaml` | the provider's own variable |
+| Any other MCP client | n/a | Settings shows the command `iskra-agent mcp` to copy | n/a |
+
+**Rules:**
+- Registering only adds an `iskra` entry, using the agent's own CLI where it has one. Iskra edits a
+  config file only by parsing it and writing it back with that one key changed, and it keeps a
+  `.bak` copy first.
+- **Keys are never written into an agent's config.** "Use my Iskra key" passes the key in the
+  environment, and only when Iskra starts the agent (the Hub's "Run in Claude Code" or "Run in
+  Codex", or the terminal launcher). Otherwise the agent uses its own login.
+- Settings shows each agent as found or not found, and connected or not, with a Connect /
+  Disconnect button and a "Run" button that opens cosmic-term in the chosen folder.
+- Until PLAN.md L2/L4 (task VMs) exist, a coding agent runs as the user, with no sandbox. Settings
+  says so, in one line, next to Connect.
+
+## Settings › AI (one page)
+
+1. **Cloud AI:** on/off. Off means only local providers can be chosen, and every chip says
+   "Local AI only".
+2. **Providers:** one row per configured provider, with:
+   - a status ("key saved", "no key", "running" or "not running" for local ones);
+   - "Sends data to: api.openai.com" for cloud ones;
+   - Add, Remove and Test buttons.
+
+   Add opens the presets. A key field (password-style) saves to `keys/<id>`.
+3. **Models:** two pickers, "Assistant (Hub)" and "Quick actions (apps)". Each lists the models of
+   every usable provider, marks local ones, and gives a "Can use tools: yes/no" result from the probe.
+4. **Coding agents:** the table above, as rows.
+5. **Local models:** shows which local servers it finds. Nothing is installed from here in the
+   first version: the row links to docs/AI.md. Shipping mistral.rs (Rust) as Iskra's own local
+   engine needs our own signed repository (PLAN.md section 11), so it comes after that.
+
+Per DESIGN.md, AI controls use the ember tint, and nothing on the page is a primary ember button
+except Save.
+
+## Safety and privacy
+
+- Only `keys.rs` reads key files. The key goes into one HTTP header, to the URL of the provider it
+  belongs to.
+- **Redirects:** the HTTP client follows none (`max_redirects(0)`), so a redirect can't carry the
+  key to another host.
+- **Local means loopback only:** a provider counts as local only if its URL is a loopback address.
+  A LAN address counts as cloud.
+- **No telemetry:** with no `ai.toml` there are no AI calls at all, and nothing is configured by
+  default.
+- Errors never echo a key. The tests check this: a fake key must not appear in any error string.
+- Tool calls from any model go through iskra-agent's tools. Their confirmation rules stay the same,
+  whichever model asked.
+
+## Tests (run in the OrbStack Arch chroot, no network)
+
+- `cargo test` in `apps/iskra-ai`:
+  - both adapters parse recorded SSE streams in `tests/fixtures/`, with text, tool calls and a
+    refusal;
+  - tool schemas convert both ways;
+  - migration from `ai-key` and from `ai.env`;
+  - key files are 0600;
+  - errors never contain the key.
+- A local stub server (a `std::net::TcpListener` in the test) answers like OpenAI and like
+  Anthropic. `ask` and `stream` run against it end to end.
+- In a QEMU VM (OrbStack), with Ollama replaced by the same stub on 127.0.0.1:11434:
+  - Settings › AI picks "Ollama";
+  - the Writer chip "Shorten" returns the stub's text;
+  - the screenshot shows it.

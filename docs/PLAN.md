@@ -14,6 +14,36 @@ tested. **[verify]** must be checked before we rely on it. Anything called a **t
 never a measurement. "Not stated" means not found in the pages we read; it does not prove that
 something is missing. Sources are in section 16.
 
+## 0. Status, 2026-12-09
+
+A review on 2026-12-09 (docs/REVIEW-2026-12-09.md) built and tested every app in OrbStack. Every
+app builds, and all their tests pass.
+
+The plan for the next work is docs/SONNET-PLAN.md: small tasks for a developer model, with review
+checkpoints. Its order:
+
+1. **The x86_64 install path (P1).**
+   - The ASUS Vivobook is **not installable yet**: the x86_64 image is ext4, so no x86_64 live
+     medium can be built.
+   - `iskra-snap` would take the microcode image as the initramfs.
+   - Secure Boot must be turned off.
+2. **Laptop essentials (P2):**
+   - brightness keys, battery, Sleep, idle and lock, touchpad, a smaller live image;
+   - then the user's own Vivobook test from an external disk.
+3. **AI with any provider and agent (P3, docs/AI.md):** one `~/.config/iskra/ai.toml`, keys in
+   `~/.config/iskra/keys/`, Anthropic and OpenAI-compatible adapters (local models included), and
+   coding CLIs connected to the same `iskra-agent mcp` tools.
+4. **Writer gaps (P4):** Polish UI, regex find, ruler, printing, shapes, equations.
+5. **Iskra Grid and Iskra Stage (P5):** they don't exist yet. Design first, then viewers.
+
+**What is new since this plan was written:**
+- **The installer has a Quick install path** (section 5.3).
+- **Six decisions are open** (SONNET-PLAN section 7): Bluetooth (BlueZ is C), video (ffmpeg or
+  GStreamer), printing (CUPS or IPP), Secure Boot signing, an app store, and a local AI engine.
+
+This status does not change the phases in section 13. SONNET-PLAN's P1 and P2 are the
+"installer preview" work pulled forward for one machine; L8 still needs five machines.
+
 ## 1. The short version
 
 1. **One thing must be clearly better: safe agent work** (section 4). The rest must be good enough
@@ -141,7 +171,13 @@ key and network service <-- network requests ------+
       known secrets. It is written outside the VM. **It is evidence, not proof:** local admins can
       change it, and it cannot show everything that happened inside the VM.
 - [ ] Support command-line agents and local models without tying the design to one company. Each
-      adapter states what it sends, where, and which keys it needs.
+      adapter states what it sends, where, and which keys it needs. **Design: docs/AI.md.**
+      - One config (`~/.config/iskra/ai.toml`), and keys only in `~/.config/iskra/keys/`.
+      - Two wire formats: Anthropic, and OpenAI-compatible (OpenAI, Gemini, Mistral,
+        OpenRouter, Groq, Ollama, LM Studio, llama.cpp, mistral.rs).
+      - Coding CLIs (Claude Code, Codex, Gemini CLI, opencode, goose) all get the same
+        `iskra-agent mcp` tools.
+      - Keys reach an agent only in its environment, never its config. Tasks: SONNET-PLAN P3.
 - [ ] Cloud use is off until the user sets it up. There are no accounts or telemetry by default.
       Showing the first request is not enough: also state what later tool results may send.
 
@@ -202,7 +238,14 @@ suspend and Secure Boot signing. Choose from a tested list, not from the vendor 
 - [ ] Evaluate extending `archinstall` before writing an installer. If we write a Rust interface,
       partitioning still uses well-tested system tools.
 - [ ] Four main questions: language and keyboard, user, password, disk. Show the exact disk model,
-      size and contents, and what will be erased. Never choose a disk automatically.
+      size and contents, and what will be erased. Never *guess* between disks.
+      - **Quick install** (done 2026-12-09, in a window not yet tested: SONNET-PLAN T1.7) asks
+        only for a name and a password.
+      - It preselects a disk only when there is exactly one usable internal disk (or one usable
+        disk at all).
+      - It erases it, without encryption, and installs the recommended drivers. It shows what
+        will be deleted and needs the same confirmation tick.
+      - Advanced setup is the full flow (alongside Windows, LUKS2, every choice).
 - [ ] LUKS2 encryption on by default, with a recovery key. TPM unlock is optional, after testing:
       unlocking without a PIN is convenient but weaker if the whole computer is stolen.
 - [ ] Btrfs with separate system, home, log, cache and container subvolumes. Snapshots before
@@ -210,7 +253,8 @@ suspend and Secure Boot signing. Choose from a tested list, not from the vendor 
       **Snapshots on the same disk are not backups.**
 - [ ] Task undo works separately from system snapshots. Restoring all of `/home` would lose newer work.
 - [ ] Secure Boot: signed boot images (evaluate `sbctl` and `ukify`), signed modules, key enrolment
-      and recovery. Keep Microsoft's keys by default, because some device firmware needs them. Do not
+      and recovery. **Until then (decision D4 in SONNET-PLAN): INSTALL.md tells users to turn
+      Secure Boot off; on the Vivobook it's F2 → Security.** Keep Microsoft's keys by default, because some device firmware needs them. Do not
       claim support until it has been tested on real machines.
 - [ ] Offline install, recovery USB and diagnostics. Unattended install and dual boot come after the
       basic installer is reliable.
@@ -452,6 +496,7 @@ previous exit test passes, except for small research tasks that do not delay it.
 | **L5 Voice and AI** | Voxtype test, Polish and English measurements, assistant hook, optional local model | 8.3 results published and its targets met or openly revised; cloud use is off until chosen; speech cannot approve actions |
 | **L6 Fast and light** | Real-hardware baselines, on-demand services, containers, kernel tests, `iskra-tune` | Section 6 and 7 results published, including failures; every kept change helps and can be undone |
 | **L7 Desktop** | Iskra look and port, daily tools, accessibility, backup and restore | 5 people finish a sample project without help; keyboard and screen-reader tests pass; a restore works |
+| **L8a Vivobook preview** | SONNET-PLAN P1 + P2: x86_64 btrfs image and live medium, end-to-end install in QEMU x86_64, laptop essentials | The Vivobook installs from USB onto an external disk and passes docs/LAPTOP-CHECKLIST.md; Secure Boot off is documented |
 | **L8 Installer preview** | Signed repository, hardware detection, minimal firmware, encryption, snapshots, recovery USB | 5.3 passes on at least 5 different real machines, including Intel, AMD and NVIDIA graphics; updates and rollback pass |
 | **L9 Stable** | Secure Boot, update rings, security process, support policy | 30 days of updates on every test machine, with every boot or data-loss bug fixed and retested; the Secure Boot tests pass, or the release clearly says it is unsupported; a second maintainer can release |
 
