@@ -960,15 +960,27 @@ P7 is independent of P3–P6 and of P8–P9. It can run any time after ☑ B.
 - **Accept:** the table is filled in, with the method written next to it, so T7.3 can repeat it
   exactly.
 
-| Measure (one scripted hour) | Baseline | After T7.2 |
+| Measure (one scripted hour) | Baseline (T7.1, 2026-12-09) | After T7.2 |
 |---|---|---|
-| CPU seconds | (T7.1) | |
-| Idle CPU, 10 min, no window changes | (T7.1) | |
-| Peak / final PSS | (T7.1) | |
-| Bytes written | (T7.1) | |
-| fsync calls | (T7.1) | |
-| `history.json` + `thumbs/` size | (T7.1) | |
-| Timeline open, 1 year of data | (T7.1) | |
+| CPU seconds | 55.5 (TCG, 69 steps) | |
+| Idle CPU, 10 min, no window changes | 0.93 s = 0.15 % | |
+| Peak / final PSS | 13.5 MB / 13.5 MB | |
+| Bytes written | 5.16 MB (65 entries) | |
+| fsync calls | 0 fsync; 14 `renameat` in 10 min of use (strace -c) | |
+| `history.json` + `thumbs/` size | 20 KB + 997 KB (65 thumbs) | |
+| Timeline open, 1 year of data (54,750 entries) | first frame 12.0 s, 8.4 s, 7.0 s (wall 14.3, 10.0, 8.8 s) | |
+
+**Method (T7.3 and the after run repeat it with `tools/vm/history-bench.sh VM BINARY 60 LABEL`):**
+arm64 test VM `history` (TCG, 4 vCPUs, 3 GB) on the 2026-12-04 image; binary built by `app.sh build iskra-history`.
+Fresh state, then 60 min of scripted use (up to 6 cosmic-term/-edit/-files windows; one focus plus a
+`cd` in the focused window every 20 s, the oldest window closed every 4 min). The VM is so slow that
+the loop managed 69 steps; the after run is limited the same way. CPU, PSS, `write_bytes` come from the
+daemon's `/proc/PID/{stat,smaps_rollup,io}`; peak PSS is sampled every 15 s. Idle: windows closed, 10 min.
+fsyncs: `strace -c -f -e trace=fsync,fdatasync,rename,renameat,renameat2` for 10 min of the same use.
+Year: `gen-test-data days=365` (150 entries a day), daemon restarted, three runs of
+`ISKRA_HISTORY_BENCH=1 iskra-history show` (milliseconds from the start of `show` to the first frame).
+Numbers are TCG (about 10x slower than the Vivobook), so compare before and after, not absolutes.
+Raw output: `~/scratch/hist-vm/history-bench-baseline.txt` in the VM.
 
 ### T7.2 Optimise against the baseline
 

@@ -66,6 +66,8 @@ strace) # 10 min of use under strace -c
     sleep 2; "$0" work "$2"; kill -INT "$(cat /tmp/hb.strace.pid)"; sleep 3; cat /tmp/hb.strace ;;
 gen)    pkill -f 'iskra-history daemon' || true; sleep 1; rm -rf $S/*; mkdir -p $S/thumbs; chown iskra:iskra $S $S/thumbs
         as "iskra-history gen-test-data days=365"; chown -R iskra:iskra $S
+        # Keep the whole year: the default retention (90 days) would prune it when the daemon starts.
+        mkdir -p /home/iskra/.config/iskra; printf "days = 0\\nmax_mb = 0\\n" > /home/iskra/.config/iskra/history.toml; chown -R iskra:iskra /home/iskra/.config
         su iskra -c "$ENVS setsid nohup iskra-history daemon >/tmp/hist-daemon.log 2>&1 &"; sleep 5 ;;
 show)   for i in 1 2 3; do s=$(date +%s%N); as "ISKRA_HISTORY_BENCH=1 iskra-history show" 2>&1 | tr '\n' ' '; echo " wall_ms=$(( ($(date +%s%N) - s) / 1000000 ))"; done ;;
 esac
