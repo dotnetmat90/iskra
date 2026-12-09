@@ -7,7 +7,7 @@
 # On an x86_64 host it runs natively; on an arm64 host (e.g. OrbStack on Apple silicon) the chroot
 # runs through binfmt (Rosetta or qemu-user), slower but the same result.
 # The bootstrap tarball: https://geo.mirror.pkgbuild.com/iso/latest/ (check it against sha256sums.txt).
-# Needs: losetup sfdisk mkfs.vfat mkfs.ext4 bsdtar arch-chroot. See docs/ISKRA-RUN.md.
+# Needs: losetup sfdisk mkfs.vfat mkfs.btrfs bsdtar arch-chroot. See docs/ISKRA-RUN.md.
 #
 # Kept apart from linux/build-image.sh only while the ARM script changes daily; what differs is
 # marked "x86_64:" so the two can become one script with an ARCH switch.
@@ -17,7 +17,8 @@ HERE=$(cd "$(dirname "$0")" && pwd); LINUX=$(dirname "$HERE"); REPO=$(dirname "$
 MNT=$(mktemp -d)
 
 rm -f "$OUT"; truncate -s "$SIZE" "$OUT"
-printf 'label: gpt\nsize=512MiB, type=U, name=ESP\ntype=L, name=root\n' | sfdisk -q "$OUT"
+# x86_64: a 1 GiB ESP as linux/build-image.sh: snapshot kernels live there (docs/ROLLBACK.md).
+printf 'label: gpt\nsize=1GiB, type=U, name=ESP\ntype=L, name=root\n' | sfdisk -q "$OUT"
 part() { sfdisk -J "$OUT" | python3 -c "import json,sys;p=json.load(sys.stdin)['partitiontable']['partitions'][$1];print(p['start']*512,p['size']*512)"; }
 read -r O1 S1 < <(part 0); read -r O2 S2 < <(part 1)
 ESP=$(losetup -f --show -o "$O1" --sizelimit "$S1" "$OUT")
@@ -25,8 +26,19 @@ ROOT=$(losetup -f --show -o "$O2" --sizelimit "$S2" "$OUT")
 cleanup() { umount -R "$MNT" 2>/dev/null || true; losetup -d "$ESP" "$ROOT" 2>/dev/null || true; }
 trap cleanup EXIT
 mkfs.vfat -F32 -n ESP "$ESP" >/dev/null
-mkfs.ext4 -q -L iskra "$ROOT"
-mount "$ROOT" "$MNT"; mkdir -p "$MNT/boot"; mount "$ESP" "$MNT/boot"
+# x86_64: btrfs with subvolumes as linux/build-image.sh, for snapshots and rollback (docs/ROLLBACK.md).
+mkfs.btrfs -q -L iskra "$ROOT"
+mount "$ROOT" "$MNT"
+for sv in @ @home @var_log @pkg @snapshots; do btrfs -q subvolume create "$MNT/$sv"; done
+umount "$MNT"
+BTRFS_OPTS=noatime,compress=zstd:1
+mount -o "subvol=@,$BTRFS_OPTS" "$ROOT" "$MNT"
+mkdir -p "$MNT"/{boot,home,var/log,var/cache/pacman,.snapshots}
+mount "$ESP" "$MNT/boot"
+mount -o "subvol=@home,$BTRFS_OPTS" "$ROOT" "$MNT/home"
+mount -o "subvol=@var_log,$BTRFS_OPTS" "$ROOT" "$MNT/var/log"
+mount -o "subvol=@pkg,$BTRFS_OPTS" "$ROOT" "$MNT/var/cache/pacman"
+mount -o "subvol=@snapshots,$BTRFS_OPTS" "$ROOT" "$MNT/.snapshots"
 # x86_64: the bootstrap tarball has everything under root.x86_64/.
 bsdtar -xpf "$TARBALL" -C "$MNT" --strip-components=1
 chmod 755 "$MNT"
@@ -38,8 +50,8 @@ tar -C "$LINUX/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite
 B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs from there
-# As linux/build-image.sh, less iskra-splash and iskra-snap (x86_64: ext4, no btrfs snapshots).
-for app in iskra-ai iskra-agent iskra-voice iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+# As linux/build-image.sh.
+for app in iskra-ai iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
 ln -s ../iskra-ai "$B/iskra-desktop/iskra-ai"  # iskra-desktop's Cargo.toml depends on ../iskra-ai (a library, not built alone)
 git clone -q https://github.com/jackpot51/softbuffer.git "$B/iskra-desktop/source"
 git -C "$B/iskra-desktop/source" checkout -q 204aaffafc63cdc71232dcff3b30bd4891391595
@@ -63,7 +75,7 @@ pacman-key --init >/dev/null; pacman-key --populate archlinux >/dev/null
 sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /etc/pacman.conf
 # x86_64: the bootstrap has no kernel; linux + mkinitcpio, and the Intel/AMD microcode for PCs.
 \$P -Syu --noconfirm --needed \
-    linux mkinitcpio intel-ucode amd-ucode \
+    linux mkinitcpio intel-ucode amd-ucode btrfs-progs \
     cosmic-comp cosmic-bg greetd cosmic-greeter cosmic-osd \
     pipewire pipewire-pulse wireplumber \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings \
@@ -74,11 +86,11 @@ sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /et
     wine wine-mono wine-gecko xorg-xwayland
 
 \$P -S --noconfirm --needed --asdeps rust pkgconf
-for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do
+for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do
     CARGO_HOME=/var/tmp/cargo cargo build -q --release --manifest-path /var/tmp/panel/\$crate/Cargo.toml \
         --target-dir /var/tmp/panel/target
 done
-install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-photos,iskra-settings,iskra-player,iskra-pdf,iskra-hw}
+install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-photos,iskra-settings,iskra-player,iskra-pdf,iskra-hw}
 rm -rf /var/tmp/panel /var/tmp/cargo
 \$P -Rns --noconfirm rust pkgconf >/dev/null
 \$P -Scc --noconfirm >/dev/null
@@ -99,18 +111,24 @@ echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel; chmod 440 /etc/sudoers.d
 echo iskra > /etc/hostname
 # x86_64: the bootstrap has no time zone or keymap, and systemd-firstboot would ask for them at
 # the first boot, on the console, before the desktop.
-systemd-firstboot --timezone=UTC --keymap=us
+# systemd-firstboot traps under Rosetta (OrbStack); these are its two effects.
+ln -sf ../usr/share/zoneinfo/UTC /etc/localtime
+echo KEYMAP=us > /etc/vconsole.conf
 # Polish too, for Iskra Run's "Polish language" (Windows apps read LANG).
 sed -i -e "s/^#en_US.UTF-8/en_US.UTF-8/" -e "s/^#pl_PL.UTF-8/pl_PL.UTF-8/" /etc/locale.gen; locale-gen >/dev/null
 cat >> /etc/fstab <<F
-UUID=$ROOT_UUID / ext4 rw,relatime 0 1
+UUID=$ROOT_UUID / btrfs rw,$BTRFS_OPTS 0 0
+UUID=$ROOT_UUID /home btrfs subvol=@home,$BTRFS_OPTS 0 0
+UUID=$ROOT_UUID /var/log btrfs subvol=@var_log,$BTRFS_OPTS 0 0
+UUID=$ROOT_UUID /var/cache/pacman btrfs subvol=@pkg,$BTRFS_OPTS 0 0
+UUID=$ROOT_UUID /.snapshots btrfs subvol=@snapshots,$BTRFS_OPTS 0 0
 UUID=$ESP_UUID /boot vfat rw,fmask=0077,dmask=0077 0 2
 F
 
 mkdir -p /usr/share/icons/Iskra/64
 cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
-systemctl enable iskra-hw greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
+systemctl enable iskra-splash iskra-hw greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd
 # x86_64: an initramfs for any PC (every storage driver), not only for the build machine
 # (autodetect); no kms either (the GPU modules and their 200 MB of firmware load from the root).
 # -p linux would ignore -S. iskra-hw.service makes one that fits the PC at its first boot.
@@ -127,7 +145,19 @@ linux /vmlinuz-linux
 initrd /intel-ucode.img
 initrd /amd-ucode.img
 initrd /initramfs-linux.img
-options root=UUID=$ROOT_UUID rw quiet loglevel=3
+options root=UUID=$ROOT_UUID rootflags=subvol=@ rw quiet loglevel=3
 L
+EOF
+
+# Snapshots and rollback (docs/ROLLBACK.md), after the build so its pacman hook does not run in it:
+# the hooks, the hourly /home snapshot, and snapshot 1, the system as installed.
+tar -C "$LINUX/rollback/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite-dir -xpf -
+arch-chroot "$MNT" /bin/bash -e <<'EOF'
+systemctl enable iskra-snap-home.timer
+# x86_64: not mkinitcpio -P (that initramfs would fit only the build machine): the generic one
+# again, now that the rollback files (the initramfs hook) are in place.
+mkinitcpio -k $(ls /usr/lib/modules) -S autodetect,kms -g /boot/initramfs-linux.img >/dev/null
+iskra-snap create --desc "as installed"
+umount /run/iskra-snap/top
 EOF
 echo "done: $OUT"

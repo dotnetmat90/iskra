@@ -17,7 +17,9 @@ case $ARCH in
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd
             -drive "if=pflash,format=raw,file=$W/$N.vars" -device virtio-gpu-pci) ;;
   x86_64) [ -f "$W/$N.vars" ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd "$W/$N.vars"
-          cmd=(qemu-system-x86_64 -machine q35 -accel tcg,thread=multi -cpu max
+          # An x86 guest on an arm64 host: multi-threaded TCG does not keep x86's memory ordering
+          # (cosmic-comp segfaults every few minutes), so one TCG thread.
+          cmd=(qemu-system-x86_64 -machine q35 -accel tcg,thread=single -cpu max
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
             -drive "if=pflash,format=raw,file=$W/$N.vars" -device "${VGA:-VGA}") ;;
   *) echo "ARCH: arm64 or x86_64" >&2; exit 2 ;;
