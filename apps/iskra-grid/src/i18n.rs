@@ -1,0 +1,98 @@
+//! The UI language. English text is the key; `tr` gives the Polish text when `LANG` (or
+//! `LC_ALL`, `LC_MESSAGES`) starts with `pl`, and the English text otherwise. Agent tools keep
+//! using the English labels. A test scans the sources for every `tr("…")` and checks it has a
+//! Polish entry.
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+pub fn polish() -> bool {
+    static PL: LazyLock<bool> = LazyLock::new(|| ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.to_lowercase().starts_with("pl")));
+    *PL
+}
+
+static TABLE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| PL.iter().copied().collect());
+
+pub fn tr(s: &'static str) -> &'static str {
+    if polish() { TABLE.get(s).copied().unwrap_or(s) } else { s }
+}
+
+/// `tr`, then each `{}` replaced by the next argument.
+pub fn trf(s: &'static str, args: &[&str]) -> String {
+    let mut out = String::new();
+    let mut it = args.iter();
+    for (i, part) in tr(s).split("{}").enumerate() {
+        if i > 0 {
+            out.push_str(it.next().copied().unwrap_or(""));
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+pub const PL: &[(&str, &str)] = &[
+    ("Iskra Grid", "Iskra Grid"),
+    ("Undo", "Cofnij"),
+    ("Redo", "Ponów"),
+    ("Bold", "Pogrubienie"),
+    ("Italic", "Kursywa"),
+    ("Underline", "Podkreślenie"),
+    ("Clear cells", "Wyczyść komórki"),
+    ("Add sheet", "Dodaj arkusz"),
+    ("Rename sheet", "Zmień nazwę arkusza"),
+    ("Delete sheet", "Usuń arkusz"),
+    ("Cell", "Komórka"),
+    ("Type a value or a formula", "Wpisz wartość lub formułę"),
+    ("Sheet name", "Nazwa arkusza"),
+    ("Sheet{}", "Arkusz{}"),
+    ("Sum {}", "Suma {}"),
+    ("Average {}", "Średnia {}"),
+    ("Count {}", "Liczba {}"),
+    ("Select all", "Zaznacz wszystko"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `tr("…")` / `trf("…")` key in the sources has a Polish entry.
+    #[test]
+    fn every_key_has_a_polish_text() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("i18n.rs") {
+                    let src = std::fs::read_to_string(&p).unwrap();
+                    for pre in ["tr(\"", "trf(\""] {
+                        for (i, _) in src.match_indices(pre) {
+                            if i > 0 && src.as_bytes()[i - 1].is_ascii_alphanumeric() {
+                                continue; // fn names like `str(`
+                            }
+                            let rest = &src[i + pre.len()..];
+                            if let Some(end) = rest.find('"') {
+                                out.push(rest[..end].to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut want = vec![];
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut want);
+        assert!(want.len() > 8, "the scan found only {} keys", want.len());
+        let missing: Vec<_> = want.iter().filter(|k| !PL.iter().any(|(e, _)| e == k)).collect();
+        assert!(missing.is_empty(), "no Polish entry for: {missing:?}");
+    }
+
+    #[test]
+    fn the_table_is_clean() {
+        let mut seen = std::collections::HashSet::new();
+        for (e, p) in PL {
+            assert!(seen.insert(*e), "{e:?} twice");
+            assert_eq!(e.matches("{}").count(), p.matches("{}").count(), "placeholders differ in {e:?}");
+            assert!(!p.is_empty());
+        }
+    }
+}
