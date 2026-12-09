@@ -83,6 +83,7 @@ sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /et
     mesa vulkan-swrast spice-vdagent \
     linux-firmware vulkan-radeon vulkan-intel vulkan-nouveau intel-media-driver qemu-guest-agent networkmanager \
     sudo polkit xdg-user-dirs \
+    cosmic-workspaces cosmic-notifications cosmic-launcher cosmic-screenshot zram-generator sof-firmware wireless-regdb \
     wine wine-mono wine-gecko xorg-xwayland
 
 \$P -S --noconfirm --needed --asdeps rust pkgconf
