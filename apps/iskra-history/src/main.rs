@@ -10,6 +10,7 @@
 //! privacy deny list: ~/.config/iskra/history-deny. See docs/LINUX-HISTORY.md.
 
 mod capture;
+mod gen;
 mod history;
 mod overlay;
 mod probe;
@@ -411,6 +412,8 @@ fn main() {
     let tool = match args.first().map(String::as_str) {
         Some("daemon") => return serve(),
         Some("show") => return overlay::run(),
+        // Hidden: a made-up history for tools/vm/history-bench.sh (stop the daemon first).
+        Some("gen-test-data") => return gen::run(&args[1..]),
         Some("tools") => {
             let list: Vec<Value> = tools()
                 .into_iter()

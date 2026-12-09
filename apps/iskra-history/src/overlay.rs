@@ -831,6 +831,8 @@ struct W {
     configured: bool,
     frame_pending: bool,
     closed: bool,
+    /// ISKRA_HISTORY_BENCH=1: print the time to the first frame and exit (tools/vm/history-bench.sh).
+    bench: Option<Instant>,
 }
 
 impl W {
@@ -887,6 +889,10 @@ impl W {
             self.frame_pending = true;
         }
         self.surface.commit();
+        if let Some(t) = self.bench.take() {
+            eprintln!("first-frame-ms {}", t.elapsed().as_millis());
+            std::process::exit(0);
+        }
     }
 
     fn poke(&mut self, qh: &QueueHandle<W>) {
@@ -897,6 +903,7 @@ impl W {
 }
 
 pub fn run() {
+    let bench = std::env::var_os("ISKRA_HISTORY_BENCH").map(|_| Instant::now());
     let list = match crate::call("history_list", json!({"limit": 400})) {
         Ok(v) => v,
         Err(e) => {
@@ -964,7 +971,7 @@ pub fn run() {
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(lsurf::KeyboardInteractivity::Exclusive);
     surface.commit();
-    let mut w = W { ui, keys: Keys::default(), surface, shm, seat_done: false, bufs: vec![], pix: None, clip: None, scratch: vec![], configured: false, frame_pending: false, closed: false };
+    let mut w = W { ui, keys: Keys::default(), surface, shm, seat_done: false, bufs: vec![], pix: None, clip: None, scratch: vec![], configured: false, frame_pending: false, closed: false, bench };
     while w.ui.quit == Quit::No && !w.closed {
         if queue.blocking_dispatch(&mut w).is_err() {
             break;
