@@ -27,12 +27,15 @@ pub fn ask(p: &Map<String, Value>) -> Result<Value, String> {
     Ok(json!({"text": a.text, "json": a.json}))
 }
 
-/// `ai_settings`: the AI switches as they are now; with `eu_only=true|false`, changes European AI
-/// only (Settings › AI has the same switch). Nothing here holds or shows a key.
+/// `ai_settings`: the AI switches as they are now; `eu_only=true` turns European AI only on.
+/// Turning it off is refused: an AI must not lift its own data-residency limit (Settings › AI only). Nothing here holds or shows a key.
 pub fn settings(p: &Map<String, Value>) -> Result<Value, String> {
     let mut cfg = iskra_ai::Config::load()?;
     if let Some(on) = p.get("eu_only").and_then(Value::as_bool) {
-        cfg.use_.eu_only = on;
+        if !on {
+            return Err("European AI only can only be turned off by the user, in Settings › AI.".into());
+        }
+        cfg.use_.eu_only = true;
         cfg.save()?;
     }
     Ok(json!({
@@ -42,4 +45,24 @@ pub fn settings(p: &Map<String, Value>) -> Result<Value, String> {
         "quick": cfg.use_.quick,
         "providers": cfg.providers.iter().map(|p| json!({"id": p.id, "european": p.eu_ok(), "local": p.is_local()})).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+mod eu_tests {
+    use super::*;
+
+    #[test]
+    fn eu_only_false_is_refused_and_ai_toml_unchanged() {
+        let home = std::env::temp_dir().join(format!("iskra-agent-eu-{}", std::process::id()));
+        let cfg = home.join(".config/iskra");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("ai.toml"), "[use]\neu_only = true\n").unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::remove_var("XDG_CONFIG_HOME");
+        let before = std::fs::read(cfg.join("ai.toml")).unwrap();
+        let mut p = Map::new();
+        p.insert("eu_only".into(), Value::Bool(false));
+        assert!(settings(&p).is_err());
+        assert_eq!(std::fs::read(cfg.join("ai.toml")).unwrap(), before);
+    }
 }

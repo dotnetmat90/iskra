@@ -35,7 +35,7 @@ is the starting point, from before P3; "What differs from the design" lists wher
 - **The terminal `ai` command** is `iskra-agent ai_ask` with the question and, when something is
   piped in, `text=@-` (iskra-agent reads stdin: no limit on the size of an argument). `ai.env` is
   imported once and renamed `ai.env.migrated`.
-- **`iskra-agent ai_settings`** shows the AI switches and sets `eu_only=true|false`.
+- **`iskra-agent ai_settings`** shows the AI switches and can turn `eu_only=true` on (never off: only Settings › AI turns it off).
 
 
 ## Where it stands (before P3)
