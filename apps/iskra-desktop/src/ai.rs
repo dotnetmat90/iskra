@@ -1,23 +1,20 @@
-//! The AI panel's client: Claude's Messages API over HTTPS, streamed. (There is no official Rust
-//! SDK, so this is plain HTTP.) The key is the user's own, in ~/.config/iskra/ai-key (mode 0600).
-//! Where iskra-agent runs (Iskra Linux), Claude also gets its tools: everything the user can do on
-//! the desktop (windows, apps, links, screenshots, clipboard, keys, pointer), run through its socket.
+//! The AI panel's client. Providers, keys and the wire formats are iskra-ai's (Settings › AI picks
+//! the provider and model); this runs the conversation: the model gets the desktop tools from
+//! iskra-agent (everything the user can do on the desktop: windows, apps, links, screenshots,
+//! clipboard, keys, pointer), run through its socket. A model that cannot call tools gets none.
 //!
-//! The conversation is kept as the API's own messages, thinking blocks and tool calls included, and
-//! only ever appended to: Opus 5.5 rejects replayed thinking whose earlier history was edited.
+//! The conversation is kept as Anthropic-shaped messages, thinking blocks and tool calls included,
+//! and only ever appended to: Opus rejects replayed thinking whose earlier history was edited.
+//! (iskra-ai drops the thinking for other providers.)
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use iskra_ai::{Config, Job, Stop};
 use serde_json::{json, Value};
 
-use crate::config;
-
-const URL: &str = "https://api.anthropic.com/v1/messages";
-pub const MODEL: &str = "claude-opus-5-5";
 const SYSTEM: &str = "You are the assistant built into the desktop of Iskra Linux (Arch Linux, \
     the cosmic-comp compositor, Iskra's own shell). You answer in a narrow \
     chat panel that shows plain text, so do not use Markdown. Answer briefly and concretely. You \
@@ -52,27 +49,17 @@ pub enum Event {
     Failed(String),
 }
 
-pub fn key() -> Option<String> {
-    let key = std::fs::read_to_string(config::path("ai-key")).ok()?.trim().to_string();
-    (!key.is_empty()).then_some(key)
-}
-
-pub fn save_key(key: &str) -> std::io::Result<()> {
-    let file = config::path("ai-key");
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    // Made anew, so that an old file's mode does not stay.
-    let _ = std::fs::remove_file(&file);
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
-    out.write_all(key.trim().as_bytes())
-}
-
-pub fn forget_key() {
-    let _ = std::fs::remove_file(config::path("ai-key"));
+/// Which provider and model the assistant uses now, for the panel's header; Err("no_key") when AI
+/// is not set up (no provider chosen, or no key): the panel then points to Settings › AI.
+pub fn status() -> Result<String, String> {
+    let cfg = Config::load()?;
+    let (p, model) = cfg.pick(Job::Chat)?;
+    Ok(format!("{} · {model}", iskra_ai::providers::preset(&p.id).map_or(p.id.as_str(), |i| i.name)))
 }
 
 /// Asks with the whole conversation, on its own thread. The text comes a few times a second, as
 /// each event redraws the shell.
-pub fn ask(key: String, history: History, question: String) -> impl iced::futures::Stream<Item = Event> {
+pub fn ask(history: History, question: String) -> impl iced::futures::Stream<Item = Event> {
     iced::stream::channel(16, |mut out| async move {
         std::thread::spawn(move || {
             // False: nobody listens any more (the panel was cleared), so stop reading.
@@ -87,7 +74,7 @@ pub fn ask(key: String, history: History, question: String) -> impl iced::future
                 }
                 true
             };
-            let last = converse(&key, &history, question, &mut send).unwrap_or_else(Event::Failed);
+            let last = converse(&history, question, &mut send).unwrap_or_else(Event::Failed);
             send(last);
         });
     })
@@ -107,15 +94,39 @@ fn tools() -> &'static [Value] {
     })
 }
 
-/// One question: requests until Claude stops calling tools. The history keeps the turn only if it
-/// ended well; otherwise the panel takes the question back, and so does the history.
-fn converse(key: &str, history: &History, question: String, send: &mut impl FnMut(Event) -> bool) -> Result<Event, String> {
+/// One question: requests until the model stops calling tools. The history keeps the turn only if
+/// it ended well; otherwise the panel takes the question back, and so does the history.
+fn converse(history: &History, question: String, send: &mut impl FnMut(Event) -> bool) -> Result<Event, String> {
+    let cfg = Config::load()?;
+    let (provider, _) = cfg.pick(Job::Chat)?;
+    let tools: &[Value] = if provider.tools { tools() } else { &[] };
+    let system = if tools.is_empty() { SYSTEM } else { SYSTEM_DESKTOP };
     let mut messages = history.lock().unwrap().clone();
     messages.push(json!({"role": "user", "content": question}));
     loop {
-        let (mut content, stop) = request(key, &messages, send)?;
-        if stop == "refusal" {
+        let (mut pending, mut sent, mut stop, mut open) = (String::new(), Instant::now(), Stop::End, true);
+        let mut content = cfg.stream(Job::Chat, system, &messages, tools, &mut |event| {
+            match event {
+                iskra_ai::Event::Text(t) => {
+                    pending += &t;
+                    if sent.elapsed() > Duration::from_millis(120) {
+                        sent = Instant::now();
+                        open = send(Event::Text(std::mem::take(&mut pending)));
+                    }
+                }
+                iskra_ai::Event::Done(s) => stop = s,
+                _ => {}
+            }
+            open
+        })?;
+        if !open {
+            return Ok(Event::Done(None));
+        }
+        if stop == Stop::Refused {
             return Ok(Event::Declined);
+        }
+        if !pending.is_empty() && !send(Event::Text(pending)) {
+            return Ok(Event::Done(None));
         }
         let calls: Vec<Value> = content.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
         for block in &mut content {
@@ -124,7 +135,7 @@ fn converse(key: &str, history: &History, question: String, send: &mut impl FnMu
             }
         }
         messages.push(json!({"role": "assistant", "content": content}));
-        if stop == "tool_use" && !calls.is_empty() {
+        if stop == Stop::ToolUse && !calls.is_empty() {
             let mut results = Vec::new();
             for call in &calls {
                 let name = call["name"].as_str().unwrap_or_default();
@@ -140,9 +151,8 @@ fn converse(key: &str, history: &History, question: String, send: &mut impl FnMu
         if calls.is_empty() {
             *history.lock().unwrap() = messages;
         }
-        return Ok(match stop.as_str() {
-            "max_tokens" => Event::Done(Some("The answer reached its length limit.".into())),
-            "model_context_window_exceeded" => Event::Done(Some("This chat is too long. Start a new one.".into())),
+        return Ok(match stop {
+            Stop::MaxTokens => Event::Done(Some("The answer reached its length limit, or this chat is too long. Start a new one if it happens again.".into())),
             _ => Event::Done(None),
         });
     }
@@ -190,199 +200,14 @@ fn agent(tool: &str, params: Value) -> Result<Value, String> {
     }
 }
 
-fn request(key: &str, messages: &[Value], send: &mut impl FnMut(Event) -> bool) -> Result<(Vec<Value>, String), String> {
-    let tools = tools();
-    let mut body = json!({
-        "model": MODEL,
-        "max_tokens": 64000,
-        "stream": true,
-        "output_config": {"effort": "medium"},
-        // If the model declines a request, the API tries another one that fits.
-        "fallbacks": "default",
-        "system": if tools.is_empty() { SYSTEM } else { SYSTEM_DESKTOP },
-        "messages": messages,
-    });
-    if !tools.is_empty() {
-        body["tools"] = json!(tools);
-    }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(20)))
-        .build()
-        .into();
-    let mut response = agent
-        .post(URL)
-        .header("content-type", "application/json")
-        .header("x-api-key", key)
-        .header("anthropic-version", "2026-10-21")
-        .header("anthropic-beta", "server-side-fallback-2026-07-01")
-        .send(body.to_string())
-        .map_err(|err| format!("Could not reach Claude: {err}"))?;
-    let status = response.status().as_u16();
-    if status != 200 {
-        let body = response.body_mut().read_to_string().unwrap_or_default();
-        return Err(explain(status, &body));
-    }
-    read_events(BufReader::new(response.body_mut().as_reader()), send)
-}
-
-/// Reads the server-sent events until the answer ends: the text goes to the panel as it comes;
-/// returns the answer's content blocks (thinking with its signature, text, tool calls) as the API
-/// wants them back, and why it stopped.
-fn read_events(input: impl BufRead, send: &mut impl FnMut(Event) -> bool) -> Result<(Vec<Value>, String), String> {
-    let (mut pending, mut sent) = (String::new(), Instant::now());
-    let mut blocks: Vec<Value> = Vec::new();
-    let mut json_input: Vec<String> = Vec::new();
-    let mut stop = None;
-    let mut done = false;
-    for line in input.lines() {
-        let line = line.map_err(|err| format!("The connection was lost: {err}"))?;
-        let Some(data) = line.strip_prefix("data:") else { continue };
-        let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
-        let i = event["index"].as_u64().unwrap_or(0) as usize;
-        match event["type"].as_str() {
-            Some("content_block_start") => {
-                blocks.resize(i + 1, Value::Null);
-                json_input.resize(i + 1, String::new());
-                blocks[i] = event["content_block"].clone();
-                // A new answer after a tool call starts on a line of its own.
-                if blocks[i]["type"] == "text" && blocks.iter().take(i).any(|b| b["type"] == "text" || b["type"] == "tool_use") {
-                    pending += "\n";
-                }
-            }
-            Some("content_block_delta") if i < blocks.len() => {
-                let delta = &event["delta"];
-                let add = |block: &mut Value, field: &str, more: &Value| {
-                    let text = block[field].as_str().unwrap_or_default().to_string() + more.as_str().unwrap_or_default();
-                    block[field] = json!(text);
-                };
-                match delta["type"].as_str() {
-                    Some("text_delta") => {
-                        add(&mut blocks[i], "text", &delta["text"]);
-                        pending += delta["text"].as_str().unwrap_or_default();
-                    }
-                    Some("thinking_delta") => add(&mut blocks[i], "thinking", &delta["thinking"]),
-                    Some("signature_delta") => blocks[i]["signature"] = delta["signature"].clone(),
-                    Some("input_json_delta") => json_input[i] += delta["partial_json"].as_str().unwrap_or_default(),
-                    _ => {}
-                }
-            }
-            Some("content_block_stop") if i < blocks.len() && blocks[i]["type"] == "tool_use" => {
-                let raw = std::mem::take(&mut json_input[i]);
-                match serde_json::from_str::<Value>(if raw.trim().is_empty() { "{}" } else { &raw }) {
-                    Ok(v) if v.is_object() => blocks[i]["input"] = v,
-                    // Sent back as an object all the same; the call gets an error result.
-                    _ => {
-                        blocks[i]["input"] = json!({});
-                        blocks[i]["bad_input"] = json!(true);
-                    }
-                }
-            }
-            Some("message_delta") => {
-                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
-                    stop = Some(reason.to_string());
-                }
-            }
-            // Errors can also come after a good start (an overloaded server, say).
-            Some("error") => {
-                let message = event["error"]["message"].as_str().unwrap_or("unknown error");
-                return Err(format!("Claude stopped with an error: {message}"));
-            }
-            Some("message_stop") => {
-                done = true;
-                break;
-            }
-            _ => {}
-        }
-        if !pending.is_empty() && sent.elapsed() > Duration::from_millis(120) {
-            sent = Instant::now();
-            if !send(Event::Text(std::mem::take(&mut pending))) {
-                return Ok((blocks, "end_turn".into()));
-            }
-        }
-    }
-    let Some(stop) = stop.filter(|_| done) else {
-        return Err("The connection closed before the answer was finished.".into());
-    };
-    if stop != "refusal" && !pending.is_empty() {
-        send(Event::Text(pending));
-    }
-    Ok((blocks, stop))
-}
-
-fn explain(status: u16, body: &str) -> String {
-    let body: Value = serde_json::from_str(body).unwrap_or_default();
-    let detail = body["error"]["message"].as_str().unwrap_or("no details");
-    match status {
-        401 => "Claude did not accept the API key. Use “Change key” to enter another one.".into(),
-        402 => format!("There is a billing problem with your Anthropic account: {detail}"),
-        403 => format!("This API key may not do this: {detail}"),
-        429 => format!("Too many requests, or your spending limit is reached: {detail}"),
-        500..=599 => "Claude is busy or has a problem. Try again in a moment.".into(),
-        _ => format!("Claude answered with error {status}: {detail}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn run(events: &[&str]) -> (String, Result<(Vec<Value>, String), String>) {
-        let text: String = events.iter().map(|e| format!("event: x\ndata: {e}\n\n")).collect();
-        let mut out = String::new();
-        let end = read_events(text.as_bytes(), &mut |e| {
-            if let Event::Text(t) = e {
-                out += &t;
-            }
-            true
-        });
-        (out, end)
-    }
-
-    const HELLO: &str = r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}"#;
-
-    const STOP: &str = r#"{"type":"message_stop"}"#;
-
     #[test]
-    fn keeps_thinking_for_the_api_but_shows_only_text() {
-        let think = r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#;
-        let thinking = r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}"#;
-        let sig = r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"S"}}"#;
-        let text = r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#;
-        let end = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#;
-        let (shown, end) = run(&[think, thinking, sig, text, HELLO, end, STOP]);
-        assert_eq!(shown, "Hello");
-        let (blocks, stop) = end.unwrap();
-        assert_eq!(stop, "end_turn");
-        assert_eq!(blocks[0], json!({"type": "thinking", "thinking": "hm", "signature": "S"}));
-        assert_eq!(blocks[1], json!({"type": "text", "text": "Hello"}));
-    }
-
-    #[test]
-    fn assembles_tool_calls() {
-        let start = r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"open","input":{}}}"#;
-        let a = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"target\": \"https://"}}"#;
-        let b = r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"a.b\"}"}}"#;
-        let stop = r#"{"type":"content_block_stop","index":0}"#;
-        let end = r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#;
-        let (blocks, reason) = run(&[start, a, b, stop, end, STOP]).1.unwrap();
-        assert_eq!(reason, "tool_use");
-        assert_eq!(blocks[0]["input"], json!({"target": "https://a.b"}));
-        // Cut-off JSON: an empty object for the API, and an error result for the call.
-        let (blocks, _) = run(&[start, a, stop, end, STOP]).1.unwrap();
-        assert_eq!(blocks[0]["input"], json!({}));
-        assert_eq!(run_tool(&blocks[0])["is_error"], json!(true));
-    }
-
-    #[test]
-    fn declined_lost_and_failed_answers() {
-        let text = r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#;
-        let refusal = r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#;
-        let (shown, end) = run(&[text, HELLO, refusal, STOP]);
-        assert_eq!(end.unwrap().1, "refusal");
-        assert_eq!(shown, ""); // what was declined is not shown
-        assert!(run(&[text, HELLO]).1.is_err());
-        let error = r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
-        assert!(run(&[text, HELLO, error]).1.unwrap_err().contains("Overloaded"));
+    fn a_cut_off_tool_call_gets_an_error_result() {
+        let call = json!({"type": "tool_use", "id": "t1", "name": "open", "input": {}, "bad_input": true});
+        let r = run_tool(&call);
+        assert_eq!((r["is_error"].clone(), r["tool_use_id"].clone()), (json!(true), json!("t1")));
     }
 }

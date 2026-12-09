@@ -133,11 +133,10 @@ struct Recent {
     thumb: Option<iced::widget::image::Handle>,
 }
 
-/// The AI panel: the chat, what is being written, and the key.
+/// The AI panel: the chat and what is being written. Providers and keys are Settings › AI's.
 struct Chat {
-    key: Option<String>,
-    /// The new key while it is entered.
-    new_key: Option<String>,
+    /// "Provider · model" when AI is set up (iskra-ai), else None: the panel points to Settings.
+    model: Option<String>,
     input: String,
     field: text_input::Id,
     list: iced::id::Id,
@@ -241,10 +240,7 @@ enum Message {
     Saved,
     /// Both at once, for what is not dragged.
     Switch(Config),
-    NewKey(String),
-    SaveKey,
-    ChangeKey,
-    ForgetKey,
+    OpenAiSettings,
     Ask(String),
     Send,
     NewChat,
@@ -800,13 +796,12 @@ impl App {
         let (panel, top) = (Id::unique(), Id::unique());
         let (time, date) = clock();
         let load = |bytes: Vec<u8>| svg::Handle::from_memory(bytes);
-        let key = ai::key();
+        let model = ai::status().ok();
         let mut app = App {
             config: Config::load(),
             listening: false,
             chat: Chat {
-                new_key: key.is_none().then(String::new),
-                key,
+                model,
                 input: String::new(),
                 field: text_input::Id::unique(),
                 list: iced::id::Id::unique(),
@@ -1216,29 +1211,9 @@ impl App {
                 self.config.save();
                 return self.remake_panels();
             }
-            Message::NewKey(key) => self.chat.new_key = Some(key),
-            Message::SaveKey => {
-                let key = self.chat.new_key.take().unwrap_or_default().trim().to_string();
-                if key.is_empty() {
-                    self.chat.new_key = Some(String::new());
-                    return Task::none();
-                }
-                self.chat.note = ai::save_key(&key).err().map(|err| format!("The key is not saved: {err}"));
-                self.chat.key = Some(key);
-                return text_input::focus(self.chat.field.clone());
-            }
-            Message::ChangeKey => {
-                self.chat.new_key = if self.chat.new_key.is_some() && self.chat.key.is_some() {
-                    None
-                } else {
-                    Some(String::new())
-                };
-                return text_input::focus(self.chat.field.clone());
-            }
-            Message::ForgetKey => {
-                ai::forget_key();
-                self.chat.key = None;
-                self.chat.new_key = Some(String::new());
+            Message::OpenAiSettings => {
+                let _ = std::process::Command::new("iskra-settings").arg("ai").spawn();
+                return self.close_popup();
             }
             Message::Ask(text) => self.chat.input = text,
             Message::Send => return self.ask(),
@@ -1302,6 +1277,8 @@ impl App {
                 return text_input::focus(self.search.clone());
             }
             Message::Focused(id) if self.popup == Some((Popup::Ai, id)) => {
+                // Settings › AI may have changed since the panel was last open.
+                self.chat.model = ai::status().ok();
                 let end = scrollable::snap_to(self.chat.list.clone(), scrollable::RelativeOffset::END);
                 return Task::batch([text_input::focus(self.chat.field.clone()), end]);
             }
@@ -1745,14 +1722,16 @@ impl App {
     fn ask(&mut self) -> Task<Message> {
         let chat = &mut self.chat;
         let question = chat.input.trim().to_string();
-        let Some(key) = chat.key.clone().filter(|_| !chat.busy && !question.is_empty()) else { return Task::none() };
+        if chat.model.is_none() || chat.busy || question.is_empty() {
+            return Task::none();
+        }
         chat.input.clear();
         chat.note = None;
         chat.busy = true;
         chat.question += 1;
         chat.turns.push(ai::Turn { user: true, text: question.clone() });
         let id = chat.question;
-        let answer = Task::run(ai::ask(key, chat.history.clone(), question), move |event| Message::Ai(id, event));
+        let answer = Task::run(ai::ask(chat.history.clone(), question), move |event| Message::Ai(id, event));
         // Where the answer goes.
         chat.turns.push(ai::Turn { user: false, text: String::new() });
         Task::batch([answer, scrollable::snap_to(chat.list.clone(), scrollable::RelativeOffset::END)])
@@ -1770,9 +1749,9 @@ impl App {
             ai::Event::Done(note) => {
                 chat.note = note;
                 let empty = chat.turns.last().is_some_and(|t| t.text.trim().is_empty());
-                empty.then(|| "Claude gave no answer.".to_string())
+                empty.then(|| "The assistant gave no answer.".to_string())
             }
-            ai::Event::Declined => Some("Claude declined to answer this.".to_string()),
+            ai::Event::Declined => Some("The assistant declined to answer this.".to_string()),
             ai::Event::Failed(why) => Some(why),
         };
         chat.busy = false;
@@ -1796,13 +1775,13 @@ impl App {
         };
         let mut header = row![
             icon(&self.icons.sparkles, 22.0),
-            column![text("Claude").size(15), text(ai::MODEL).size(11).color(white(0.55))],
+            column![text("Assistant").size(15), text(chat.model.as_deref().unwrap_or("not set up")).size(11).color(white(0.55))],
             horizontal_space(),
         ]
         .spacing(10)
         .align_y(middle);
-        if chat.key.is_some() {
-            header = header.push(small("New chat", Message::NewChat)).push(small("Change key", Message::ChangeKey));
+        if chat.model.is_some() {
+            header = header.push(small("New chat", Message::NewChat)).push(small("AI settings", Message::OpenAiSettings));
         }
         let rule = container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
             background: Some(Background::Color(white(0.14))),
@@ -1811,26 +1790,13 @@ impl App {
         let mut body = column![header, rule].spacing(12);
         let note = chat.note.as_ref().map(|n| text(n.as_str()).size(12).color(Color::from_rgb(1.0, 0.78, 0.5)));
 
-        if let Some(key) = &chat.new_key {
-            let key_field = text_input("sk-ant-…", key)
-                .id(chat.field.clone())
-                .secure(true)
-                .on_input(Message::NewKey)
-                .on_submit(Message::SaveKey)
-                .size(14)
-                .padding(12)
-                .style(field);
-            let save = button(text("Save key").size(13)).padding([8, 14]).style(task(true, true)).on_press(Message::SaveKey);
-            let mut buttons = row![save].spacing(8);
-            if chat.key.is_some() {
-                buttons = buttons.push(small("Remove key", Message::ForgetKey)).push(small("Cancel", Message::ChangeKey));
-            }
+        if chat.model.is_none() {
+            let open = button(text("Open Settings › AI").size(13)).padding([8, 14]).style(task(true, true)).on_press(Message::OpenAiSettings);
             body = body
-                .push(text("Connect Claude").size(17))
-                .push(text("The AI panel uses your own Anthropic API key. Make one at platform.claude.com, under API keys. Anthropic charges you for what you use.").size(13).color(white(0.8)))
-                .push(key_field)
-                .push(buttons)
-                .push(text("The key is kept on this computer, in ~/.config/iskra/ai-key, which only your user can read. It is only sent to Anthropic.").size(12).color(white(0.6)))
+                .push(text("Connect an AI").size(17))
+                .push(text("Choose a provider in Settings: Anthropic, OpenAI, Mistral, another one, or a model on this computer. Nothing is sent anywhere until you do.").size(13).color(white(0.8)))
+                .push(open)
+                .push(text("Your key is kept on this computer, in ~/.config/iskra/keys, which only your user can read. It is only sent to the provider you chose.").size(12).color(white(0.6)))
                 .push_maybe(note);
             return container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into();
         }
@@ -1839,7 +1805,7 @@ impl App {
         if chat.turns.is_empty() {
             list = list
                 .push(text("Ask anything").size(17))
-                .push(text("Claude cannot see your screen or files, and cannot change anything. What you write here is sent to Anthropic.").size(13).color(white(0.7)));
+                .push(text("The assistant can see and use the desktop only through its tools, and only if the model can call tools. What you write here is sent to the provider you chose in Settings › AI, unless it is a model on this computer.").size(13).color(white(0.7)));
         }
         for turn in &chat.turns {
             let words = if turn.text.is_empty() { "Thinking…" } else { turn.text.as_str() };
@@ -1854,7 +1820,7 @@ impl App {
             let side = if turn.user { alignment::Horizontal::Right } else { alignment::Horizontal::Left };
             list = list.push(container(bubble).width(Length::Fill).align_x(side));
         }
-        let input = text_input("Ask Claude", &chat.input)
+        let input = text_input("Ask the assistant", &chat.input)
             .id(chat.field.clone())
             .on_input(Message::Ask)
             .on_submit(Message::Send)
