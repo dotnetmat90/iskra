@@ -30,11 +30,14 @@ checkpoints. Its order:
 2. **Laptop essentials (P2):**
    - brightness keys, battery, Sleep, idle and lock, touchpad, a smaller live image;
    - then the user's own Vivobook test from an external disk.
-3. **AI with any provider and agent (P3, docs/AI.md):** one `~/.config/iskra/ai.toml`, keys in
+3. **AI with any provider and agent, with a European-AI-only switch (P3, docs/AI.md):** one `~/.config/iskra/ai.toml`, keys in
    `~/.config/iskra/keys/`, Anthropic and OpenAI-compatible adapters (local models included), and
    coding CLIs connected to the same `iskra-agent mcp` tools.
 4. **Writer gaps (P4):** Polish UI, regex find, ruler, printing, shapes, equations.
-5. **Iskra Grid and Iskra Stage (P5):** they don't exist yet. Design first, then viewers.
+5. **Iskra Grid (P5), then Iskra Stage (P6):** they don't exist yet. Each starts with a design and
+   ends at a "v1 good enough for home and school" cut-off.
+6. **History (P7):** a measured, lighter recorder, and a one-click pause in the top bar.
+7. **Pay-what-you-want download and website (P8), then Iskra AI Plus (P9).** See section 14.1.
 
 **What is new since this plan was written:**
 - **The installer has a Quick install path** (section 5.3).
@@ -537,6 +540,28 @@ first.**
 | NLnet | Generative AI may not write funded code, design or docs, **or the proposal**. Restack excludes AI projects under 1M users **[fact]** | Not this project |
 | Sovereign Tech Fund | Does not fund prototypes; not seeking user-facing apps **[fact]** | Not now |
 | Prototype Fund, Alpha-Omega | Terms not confirmed on their own sites **[verify]** | Do not plan around them |
+
+### 14.1 Monetization, in order
+
+1. **Pay-what-you-want download** on the website (iskralinux.org, once the user buys it):
+   - suggested $10, $20 or $30, and an always-visible $0 "just download" option;
+   - a hosted checkout (Lemon Squeezy or Paddle, merchant of record, so VAT is handled);
+   - GitHub Sponsors and a "Support Iskra" link in Settings › About.
+
+   Tasks: SONNET-PLAN P8.
+2. **Iskra AI Plus:**
+   - an optional subscription (about $8–12 a month) so the built-in AI works without the user's
+     own key;
+   - one more provider in docs/AI.md, never required; your own key and local models stay free;
+   - no ads and no tracking;
+   - with "European AI only" on, it routes only to EU upstreams from an EU-hosted service.
+
+   Tasks: SONNET-PLAN P9, after the multi-provider work (P3).
+3. **A possible Pro edition later** (team rules, fleet logs, support), only if L3 shows demand.
+   The rules below still hold: safe Apply, Undo and key protection stay free.
+
+Accounts, domains, billing, hosting and publishing are always the maintainer's own steps, never an
+agent's.
 
 **Choose the structure before taking money.** Shared non-profit hosting may not fit if paid team
 features are meant to become the main income. Either run a community project with donations, or a

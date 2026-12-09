@@ -112,9 +112,12 @@ orb -m r1-build sudo /home/mattryznar/iskra/tools/vm/install-e2e.sh arm64 /home/
 ### 0.4 Order and checkpoints
 
 ```text
-P1 x86_64 install path (Vivobook blockers)   ──☑ A──►  P2 laptop essentials  ──☑ B (user tests the Vivobook)──►
-P3 AI: any provider and agent  ──☑ C──►  P4 Writer gaps  ──☑ D──►  P5 Grid and Stage (design first)  ──☑ E
-Decisions D1–D6 (section 7) are asked at checkpoint A. Tasks that depend on them wait.
+P1 x86_64 install path (Vivobook blockers) ──☑ A──► P2 laptop essentials ──☑ B (user tests the Vivobook)──►
+  P3 AI: any provider, any agent, European-only switch ──☑ C──►
+  P4 Writer gaps ──☑ D──► P5 Iskra Grid (☑ G0, G1, G2) ──► P6 Iskra Stage (☑ S0, S1, S2)
+  P7 History: lighter, one-click pause ──☑ H   (independent: any time after ☑ B)
+  P8 Pay-what-you-want download and website ──☑ W──► P9 Iskra AI Plus (needs P3) ──☑ P
+Decisions D1–D6 (section 7) are asked at checkpoint A, and D7–D8 before P9. Tasks that depend on them wait.
 ```
 
 Inside a phase, do the tasks in order unless the task says it can be done in parallel.
@@ -443,6 +446,10 @@ P3 can start in parallel with P2 if a second developer is free: it touches no P2
 - **Do:**
   1. `Config::load()`, `Config::save()` (mode 0600), `Job { Chat, Quick }`, `pick(job)`, and the
      presets table from docs/AI.md.
+     - The presets are **one data table**, `src/providers.rs`: a `const PROVIDERS: &[ProviderInfo]`
+       with `id`, `name`, `kind`, `url`, `key_needed`, `hq_country`, `data_location` and `eu`
+       (a bool).
+     - Nothing else in the code names a provider.
   2. `keys::{get, set, remove}`, which use `~/.config/iskra/keys/<id>`: file 0600, folder 0700.
   3. `migrate()`, for `ai-key` and for `ai.env`.
   4. Honour `$HOME`, so the tests can use a temp home.
@@ -537,9 +544,59 @@ P3 can start in parallel with P2 if a second developer is free: it touches no P2
   plus help text, and both build scripts (install it to `/usr/bin/ai`).
 - **Accept:** in the VM with the stub, `echo hi | ai "say it back"` prints the stub's text.
 
-### T3.8 Docs
+### T3.8 European AI only
 
-- **Files:** `docs/AI.md` (status → done, and what differs from the design), `README.md` (the
+- **Design:** docs/AI.md, "European AI only".
+- **Files:**
+  - `apps/iskra-ai/src/{lib,providers}.rs` (`[use] eu_only = true` in `ai.toml`);
+  - the Settings › AI page;
+  - `apps/iskra-agent/src/main.rs`: a tool `ai_settings` with `eu_only=true|false`, which returns
+    the current state.
+- **Do:**
+  1. Enforce it in `iskra-ai` **only**, in the one function every request goes through
+     (`request()`, before any network call). A provider is allowed when either:
+     - its `eu` is true in `PROVIDERS` (Mistral AI);
+     - or its URL is loopback (local models).
+
+     Custom providers are never EU-eligible unless loopback. AI Plus is eligible only per T9.5.
+  2. The refusal error is "European AI only is on: <provider> is not a European provider. Choose
+     Mistral or a local model in Settings › AI." The Hub, Writer, Grid, Stage and the agent show
+     it as it is.
+  3. **The Settings switch:**
+     - It is labelled "European AI only (Mistral AI and models on this computer)".
+     - Under it, one line says: "A US company's EU region is not the same: the company is still
+       under US law. Those regions are not offered here."
+     - With the switch on, the model pickers grey out non-EU providers and give the reason.
+- **Tests:**
+  1. With `eu_only = true`, a test HTTP stub records every request.
+  2. Call `ask()` and `stream()` with the Anthropic, OpenAI, OpenRouter, custom-non-loopback and
+     Plus-with-`eu:false` providers pointed at the stub: **each must fail before the stub sees a
+     request** (assert the stub's request count is 0).
+  3. Mistral and an Ollama stub on 127.0.0.1 succeed.
+  4. A test that every `PROVIDERS` row with `eu = true` has `hq_country` and `data_location` in
+     the EU.
+- **Accept:** the tests pass, and there is a screenshot of the switch on, with Anthropic greyed out.
+
+### T3.9 Installer: AI off by default, European-only as a visible choice
+
+- **Files:** `apps/iskra-install/src/{lib,gui}.rs` and `docs/INSTALL.md`.
+- **Do:**
+  - `Config` gains `ai_eu_only: bool` (default false).
+  - The Quick install page and the Advanced Summary page show one line: "AI: off until you turn it
+    on in Settings". Under it is a tick box, "When I turn AI on, use European AI only", off by
+    default.
+  - If the box is ticked, the installer writes `/home/<user>/.config/iskra/ai.toml` with only
+    `[use]\neu_only = true` (owned by the user, 0600). Otherwise it writes nothing; no `ai.toml`
+    still means AI is off.
+- **Accept:**
+  1. A unit test for the file contents.
+  2. An e2e run with the box ticked: `cat` and `stat` of the file show this content and mode
+     `600`, owned by `ania`.
+  3. Screenshot.
+
+### T3.10 Docs
+
+- **Files:** `docs/AI.md` (status → done, what differs from the design, and the European-only section), `README.md` (the
   AI line), and `docs/LINUX-DESKTOP.md` (the MCP section names every agent, not only Claude Code).
 - **Accept:** Opus reviews it.
 
@@ -579,31 +636,604 @@ screenshots with the `iskra-app-review` skill.
 
 ---
 
-## P5. Iskra Grid and Iskra Stage
+## P5. Iskra Grid (spreadsheet)
 
-**Design first.** Opus writes `apps/iskra-grid/ROADMAP.md` and `apps/iskra-stage/ROADMAP.md`
-(scope, crates, and what moves into `iskra-office-core`) **before** Sonnet starts. The first
-tasks will be:
+**Scale, honestly:**
+- A spreadsheet at Excel or LibreOffice Calc level is many months of work.
+- The goal here is **Grid v1, "good enough for home and school"**, defined below. Everything past
+  it is the Grid ROADMAP, not this plan.
+- Grid comes before Stage: more people need a spreadsheet.
 
-| Task | What |
-|---|---|
-| T5.1 | **Move Writer's model-free parts into `apps/iskra-office-core`** (Writer ROADMAP phase 6): the zip and xml helpers, fonts, and PDF export. Writer keeps working: its tests and the corpus check pass unchanged |
-| T5.2 | **Iskra Grid viewer:** open `.xlsx`, `.xls`, `.ods` and `.csv` (`calamine`), with sheets as tabs, a frozen header, number formats, and column widths. Read-only. Design: DESIGN.md, the UI kit, and Grid's colour from the app table |
-| T5.3 | **Grid editing:** cell edit, the formula bar, a formula engine for the common functions (SUM, AVERAGE, IF, VLOOKUP/XLOOKUP, COUNTIF, dates), saving `.xlsx` (`rust_xlsxwriter`) and `.csv` |
-| T5.4 | **Iskra Stage viewer:** `.pptx` and `.odp` slides rendered (text, images, shapes), a slide sorter, and a full-screen show |
-| T5.5 | **Stage editing:** text and images on slides, layouts, and saving `.pptx` |
+**Every Grid task follows the rest of this plan:**
+- Rust only; the shared UI kit; Polish strings.
+- Writer's patterns:
+  - a ribbon with icons;
+  - a templates gallery;
+  - an agent socket at `$XDG_RUNTIME_DIR/iskra-grid.sock` (`grid_*` tools);
+  - recovery files every 20 s in `~/.local/share/iskra/grid/recovery`.
 
-Each gets its own `.desktop` file, its own MIME defaults (`linux/files/etc/xdg/mimeapps.list`),
-agent tools on its own socket (as Writer does), and an entry in both build scripts. The
-`iskra-new-app` skill has the steps.
+**Grid v1 is done when** a user can do the following with no data lost when the file is opened
+again in Excel and in LibreOffice:
+- open a household budget, a class grade book or an invoice made in Excel or LibreOffice;
+- edit it, with formulas recalculating;
+- sort and filter it, and add a bar chart;
+- print it or save it as PDF;
+- save it as `.xlsx`.
 
-### ☑ CHECKPOINT E (Opus)
+### T5.0 Grid design and crate choice (Opus, before any code)
 
-**Opus checks:**
-- the viewers on 20 public sample files (Apache POI's and LibreOffice's test data, as for
-  Writer);
-- Grid and Stage against DESIGN.md;
-- startup time and memory in the arm64 VM.
+Opus writes `apps/iskra-grid/ROADMAP.md`. It covers:
+- **The v1 cut-off** above.
+- **The crate choice.** For each of `calamine` (read), `rust_xlsxwriter` and `umya-spreadsheet`
+  (write), the ROADMAP records:
+  - its licence;
+  - its last release and open-issue activity;
+  - its pure-Rust status (`cargo tree`);
+  - a 10-line spike that round-trips a sample.
+- **The module split:** `model`, `formula` (parser, evaluator, dependency graph), `io`, `layout`
+  (grid geometry), `render`, `ui`.
+- **What moves to `apps/iskra-office-core`** (T5.1).
+
+Sonnet starts only after ☑ G0: the user has seen the ROADMAP.
+
+### T5.1 `iskra-office-core`
+
+- **Files:** a new library crate, `apps/iskra-office-core`, and Writer's `Cargo.toml` and `src/io/`.
+- **Do:** move the parts that aren't Writer-specific into the new crate, and have Writer depend on
+  it: the zip and XML helpers (`src/io/xml.rs`), font loading (`src/layout/fonts.rs`), PDF export
+  helpers, and the template gallery's file handling.
+- **Accept:**
+  1. `app.sh test iskra-writer` passes unchanged.
+  2. The T4.0 corpus numbers are identical.
+  3. Writer's binary size changes by less than 5%.
+
+### T5.2 Grid model and virtual grid
+
+- **Files:** `apps/iskra-grid/` (new; follow `.claude/skills/iskra-new-app/SKILL.md`), with
+  `src/model.rs`, `src/ui/grid.rs` and `src/main.rs`.
+- **Do:**
+  - A sparse cell store: rows map to cells, with no `Vec` per row.
+  - A canvas widget that draws only the visible cells, with column and row headers, selection,
+    keyboard navigation, cell editing, multiple sheets as tabs at the bottom, and undo/redo
+    (invertible ops, as in Writer).
+- **Accept:**
+  1. A unit test: 1,000,000 rows × 10 columns of numbers load in under 1 s in release mode, in the
+     chroot. Hold the sizes in a const so the test is honest.
+  2. A screenshot of the grid scrolled to row 999,990.
+  3. Scrolling 1M rows with PageDown does not drop below 30 fps. Measure the frame time with
+     `ISKRA_FPS=1` (add that env switch).
+
+### T5.3 Formula engine
+
+- **Files:** `apps/iskra-grid/src/formula/{lexer,parser,eval,functions,graph}.rs`.
+- **Do:**
+  1. **The parser:** A1 and A1:B2 references, sheet references, absolute `$`, ranges, strings,
+     numbers, booleans, errors (`#DIV/0!`, `#N/A`, `#REF!`, `#VALUE!`, `#NAME?`), and operators
+     with Excel's precedence.
+  2. **The dependency graph:** recalculate only dirty cells, and detect cycles (`#CIRC!`, shown
+     as Excel shows them).
+  3. **About 80 functions:**
+     - math: SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, COUNTBLANK, ROUND, ROUNDUP, ROUNDDOWN, INT,
+       MOD, ABS, POWER, SQRT, PRODUCT, SUMPRODUCT;
+     - conditional counts and sums: SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS;
+     - logic: IF, IFS, IFERROR, IFNA, AND, OR, NOT, XOR, SWITCH, CHOOSE;
+     - lookup: VLOOKUP, HLOOKUP, XLOOKUP, INDEX, MATCH, XMATCH, OFFSET, ROW, COLUMN, ROWS, COLUMNS;
+     - text: CONCAT, CONCATENATE, TEXTJOIN, LEFT, RIGHT, MID, LEN, LOWER, UPPER, PROPER, TRIM,
+       SUBSTITUTE, REPLACE, FIND, SEARCH, TEXT, VALUE, REPT, EXACT;
+     - dates: TODAY, NOW, DATE, YEAR, MONTH, DAY, WEEKDAY, WEEKNUM, EDATE, EOMONTH, DATEDIF,
+       NETWORKDAYS, WORKDAY, HOUR, MINUTE, SECOND, TIME;
+     - statistics: MEDIAN, MODE, STDEV, VAR, LARGE, SMALL, RANK;
+     - type checks: ISBLANK, ISNUMBER, ISTEXT, ISERROR.
+  4. **Numbers:** Excel's 1900 date system and its floating-point display (15 significant
+     digits).
+- **Accept: golden tests.**
+  - `tests/golden/*.ods` and `.xlsx` are files where every formula cell has the value
+    LibreOffice computed.
+  - Make them with `soffice --headless --convert-to` on the Mac **only if the user has LibreOffice
+    there**. Otherwise Opus provides them. **Don't install LibreOffice into any image.**
+  - The test opens each file, recalculates and compares every formula cell with the stored value
+    (numbers to 1e-9 relative).
+  - 100% pass on at least 300 formula cells across all 80 functions.
+
+### T5.4 Formats: xlsx, ods, csv; formats and locale
+
+- **Files:** `apps/iskra-grid/src/io/{xlsx,ods,csv}.rs` and `src/format.rs`.
+- **Do:**
+  - Reading and writing use the crates chosen in T5.0.
+  - Number formats: general, number, currency, percent, date, time and custom codes (`0.00`,
+    `#,##0`, `dd.mm.yyyy`).
+  - Polish locale: the decimal separator is a comma, a space separates thousands, and dates are
+    `dd.mm.yyyy`; it follows `LANG`.
+  - Formulas are stored in English function names; they could be shown localised later. **v1
+    shows English names**, as LibreOffice can.
+  - Column widths, row heights, merged cells, bold, italic, fill colour, borders and frozen panes
+    are kept.
+- **Accept:** round-trip tests on 20 public sample files: Apache POI's `test-data/spreadsheet`
+  and LibreOffice's `sc/qa/unit/data/xlsx` and `ods`, fetched by `tools/corpus-fetch.sh grid`.
+  Values, formulas, merges and number formats are unchanged after open → save → open.
+
+### T5.5 Copy and paste with Excel and LibreOffice
+
+- **Files:** `apps/iskra-grid/src/clipboard.rs`.
+- **Do:**
+  - Copy writes `text/plain` (tab-separated) and `text/html` (a `<table>`), as both Excel and
+    LibreOffice read them.
+  - Paste reads HTML tables, then TSV.
+- **Accept:** unit tests on HTML samples saved from Excel's and LibreOffice's clipboard.
+  Opus provides the samples if Sonnet has none.
+
+**☑ CHECKPOINT G1 (Opus):** the golden tests, round trips, the 1M-row screenshot, and the design
+review with `iskra-app-review`.
+
+### T5.6 Sort, filter, freeze panes
+
+- **Do:**
+  - Sort the selection or the table by one or more columns.
+  - An AutoFilter dropdown per header (values list, text contains, number greater/less than).
+  - Freeze the top row and first column.
+  - All of it is kept in xlsx.
+- **Accept:** unit tests, a round trip, and a screenshot.
+
+### T5.7 Conditional formatting
+
+- **Do:** cell rules (greater than, between, equal, text contains), colour scales (2 and 3
+  colours), and data bars. They are read and written in xlsx.
+- **Accept:** a round trip and a screenshot.
+
+### T5.8 Charts (bar, line, pie)
+
+- **Files:** `apps/iskra-grid/src/chart.rs`.
+- **Do:**
+  - Draw with the same renderer as the grid (tiny-skia).
+  - Read and write `xl/charts/chartN.xml` for these three types; other chart types are kept as
+    they are and shown as a placeholder.
+  - Use the activity and app colours from DESIGN.md for the series, not ember (ember is the
+    one accent).
+- **Accept:** a screenshot of each type, and a round trip that leaves Excel's chart XML
+  unchanged for the three types.
+
+### T5.9 Print and PDF export, and templates
+
+- **Do:**
+  - Page setup: orientation, fit to width, print area, repeat the header row.
+  - PDF export through `iskra-office-core`. Printing waits for decision D3, as T4.4 does.
+  - Templates in the gallery: household budget, invoice, timesheet, grade book. All are our own
+    design; **no Microsoft template content**.
+- **Accept:**
+  1. A screenshot of each template's PDF pages, for Opus to check by eye.
+  2. A test using the `iskra_pdf` library's text extraction (no `pdftotext`) asserts that each
+     template's totals appear in its PDF's text.
+
+### T5.10 Integration
+
+- **Do:**
+  - The `.desktop` file, MIME defaults for `.xlsx`, `.xls`, `.ods` and `.csv`
+    (`linux/files/etc/xdg/mimeapps.list`).
+  - Hub search entries.
+  - Agent tools: `grid_state`, `grid_open`, `grid_set` (cell values and formulas),
+    `grid_get` (a range as JSON), `grid_action`.
+  - Both build scripts.
+- **Accept:**
+  1. In a VM, double-clicking an `.xlsx` in COSMIC Files opens Grid (screenshot).
+  2. `iskra-agent grid_get range=A1:C3` returns JSON.
+  3. **The benchmark:** a 100k-row xlsx opens in under 2 s.
+     - Measure it in the chroot on the arm64 machine and report the CPU.
+     - The **Vivobook-class** number (Ryzen 9 5900HX) is checked by the user at ☑ G2.
+
+**☑ CHECKPOINT G2 (Opus, then the user):** Opus checks the v1 cut-off item by item; the user opens
+their own spreadsheets.
+
+## P6. Iskra Stage (presentations)
+
+**Scale, honestly:** **Stage v1** means "make and show a school or family presentation". PowerPoint's
+animation system, SmartArt and live collaboration are out of scope.
+
+**Stage v1 is done when** a user can do all of this, and the deck opens again in PowerPoint and
+Impress with its text, images and layout kept:
+- open a `.pptx` made in PowerPoint or Impress;
+- edit its text and images, and add slides from layouts;
+- present it full screen with a presenter view;
+- export it to PDF and save it as `.pptx`.
+
+### T6.0 Stage design (Opus)
+
+Opus writes `apps/iskra-stage/ROADMAP.md`:
+- the v1 cut-off above;
+- the DrawingML subset to support: text bodies, pictures, preset shapes and tables;
+- what Stage shares with Writer and Grid through `iskra-office-core`: text layout, images, PDF,
+  and Grid's charts;
+- themes in the Iskra style.
+
+The user sees it at ☑ S0, before any code.
+
+### T6.1 Slide model, canvas, slide sorter
+
+- **Do:**
+  - A slide canvas at 16:9 and 4:3, with text boxes, images and shapes from a small preset set
+    (rectangle, rounded rectangle, ellipse, line, arrow).
+  - Select, move, resize, undo.
+  - A thumbnail strip on the left, and a sorter view with drag to reorder.
+- **Accept:** unit tests for the model operations, and screenshots of both views.
+
+### T6.2 pptx read and write, odp read, PDF export
+
+- **Do:**
+  - **pptx:** slides, layouts and masters, theme colours and fonts, text runs, pictures, preset
+    shapes, tables and notes. Unknown parts are kept on save, as Writer does with docx.
+  - **odp:** read only.
+  - **PDF:** export through `iskra-office-core`.
+- **Accept:** round-trip tests on 15 public decks (Apache POI `test-data/slideshow` and
+  LibreOffice `sd/qa/unit/data/pptx`). Text, picture count and shape positions (to 1 EMU) are
+  unchanged.
+
+### T6.3 Presenting
+
+- **Do:**
+  - Full screen on the chosen output.
+  - A presenter view on the second output: the current and next slide, notes, a timer and the
+    clock.
+  - Keys: arrows, Space, PageUp/PageDown (clickers), B for black, Esc.
+- **Accept:**
+  1. With two QEMU displays (`-device virtio-gpu-pci,max_outputs=2` on arm64), take screenshots of
+     both.
+  2. **Frame time:** a frame-time log (`ISKRA_FPS=1`) at 60 fps target on the arm64 VM, reported.
+     The **60 fps on the Vivobook** check is the user's, at ☑ S2.
+
+**☑ CHECKPOINT S1 (Opus):** round trips, screenshots, design review.
+
+### T6.4 Layouts, themes, templates
+
+- **Do:**
+  - Six layouts: title, title and content, two content, section, picture with caption, blank.
+  - Three Iskra themes from DESIGN.md's palette: dark, light, and paper.
+  - Five templates: school project, family album, report, lesson, pitch.
+- **Accept:** screenshots.
+
+### T6.5 Transitions and animations, kept simple
+
+- **Do:**
+  - Transitions: fade, push, wipe.
+  - Animations: per-shape appear and fade-in, on click.
+  - Others found in a pptx are kept on save and played as "appear".
+- **Accept:** a round trip, and a frame-time log.
+
+### T6.6 Tables and charts from Grid
+
+- **Do:** insert a table, and insert a chart from a pasted Grid range, using Grid's chart code
+  through `iskra-office-core`.
+- **Accept:** screenshot and a round trip.
+
+### T6.7 AI: draft slides from an outline or document
+
+- **Needs:** P3 (multi-provider AI) done.
+- **Do:**
+  - A "Draft slides" chip sends the outline or a Writer document's text through `ai_ask` with
+    `json=true`.
+  - The answer's shape is `[{layout, title, bullets[], notes}]`.
+  - Slides are made from that JSON, never from free text.
+  - The European-AI-only switch (T3.8) applies, as for every AI call.
+- **Accept:** a test with the stub provider returning fixed JSON makes the expected slides.
+
+### T6.8 Integration
+
+- **Do:** the same as T5.10, for `.pptx`, `.ppt` (open only if the parser supports it; otherwise
+  a clear message) and `.odp`. Agent tools: `stage_state`, `stage_open`, `stage_add_slide`,
+  `stage_set_text`, `stage_export_pdf`.
+- **Accept:** screenshots, the agent call output, and both build scripts.
+
+**☑ CHECKPOINT S2 (Opus, then the user):** the v1 cut-off item by item; the user presents a real
+deck on the Vivobook.
+
+## P7. History: faster, lighter, and a one-click pause in the top bar
+
+P7 is independent of P3–P6 and of P8–P9. It can run any time after ☑ B.
+
+**Read first:**
+- `docs/LINUX-HISTORY.md`;
+- `apps/iskra-history/src/{main,history,capture,wl}.rs`;
+- the top bar in `apps/iskra-desktop/src/main.rs` (search "top bar").
+
+**Today:**
+- History is stored as one JSON file, `~/.local/state/iskra/history/history.json`, written whole
+  by `save()`.
+- Thumbnails are PNGs up to 480×300 in `thumbs/`.
+- Pause is the file `paused` in the same folder, set by `history_pause on=`, and kept in memory as
+  `History.paused`.
+
+### T7.1 Measure the baseline
+
+- **Files:** `tools/vm/history-bench.sh` (new). A results table goes into this section of the plan.
+- **Do:** in the arm64 VM's desktop session:
+  1. Start fresh.
+  2. Run a scripted hour of use: `iskra-agent` opens, focuses and closes 6 apps in a loop, about
+     every 20 s, with title changes.
+  3. Record, for iskra-history:
+     - CPU time from `/proc/<pid>/stat` at the start and end;
+     - peak and final PSS from `smaps_rollup`;
+     - bytes written from `/proc/<pid>/io` `write_bytes`;
+     - the size of `history.json` and of `thumbs/`;
+     - the number of fsyncs (count them with `strace -c -f -e trace=fsync,fdatasync`, attached for
+       10 min).
+  4. Also generate a **one-year test history**, `iskra-history gen-test-data days=365` (a new
+     hidden subcommand: about 150 entries a day with fake thumbnails), and time `iskra-history show`
+     until the first frame.
+- **Accept:** the table is filled in, with the method written next to it, so T7.3 can repeat it
+  exactly.
+
+| Measure (one scripted hour) | Baseline | After T7.2 |
+|---|---|---|
+| CPU seconds | (T7.1) | |
+| Idle CPU, 10 min, no window changes | (T7.1) | |
+| Peak / final PSS | (T7.1) | |
+| Bytes written | (T7.1) | |
+| fsync calls | (T7.1) | |
+| `history.json` + `thumbs/` size | (T7.1) | |
+| Timeline open, 1 year of data | (T7.1) | |
+
+### T7.2 Optimise against the baseline
+
+Pick by what T7.1 shows, cheapest first, and measure after each change. Keep a change only if it
+helps.
+
+1. **Writes:**
+   - Debounce `save()` to at most once every 10 s, and on exit and pause.
+   - Write only when something changed.
+   - If T7.1 shows the JSON rewrite dominating, move to an append-only log
+     (`history.jsonl` plus periodic compaction), not a database.
+   - **Adding SQLite means C** (`rusqlite` bundles it). Ask first, as with every C dependency. An
+     append-only log in Rust is the default.
+2. **Thumbnails:**
+   - Capture only after the window has kept focus for 3 s.
+   - Skip the capture if the window's title and size haven't changed since its last thumbnail.
+   - Store WebP or a smaller JPEG at 320×200. Check `image`'s encoder for C first; the `image`
+     crate's WebP encoder is lossless only and pure Rust, so compare sizes.
+3. **Idle:** no timers while nothing happens. The daemon should block on Wayland events only.
+   Check with T7.1's idle measure.
+4. **Retention:**
+   - Keep N days (default 90) and a size cap (default 500 MB) in `~/.config/iskra/history.toml`.
+   - Prune at start and once a day.
+   - Settings › History and privacy gets the two fields.
+5. **Timeline:** load the newest 500 entries first, then the rest in the background; load
+   thumbnails as they scroll into view.
+
+**Accept:**
+1. The T7.1 table's "After" column is filled in with the same method.
+2. Idle CPU rounds to 0.0%.
+3. Bytes written and peak PSS are lower than the baseline.
+4. The timeline's first frame on the one-year history appears in under 500 ms in the arm64 VM.
+5. `app.sh test iskra-history` passes, with a new retention test.
+
+### T7.3 One-click pause in the top bar
+
+- **Files:**
+  - `apps/iskra-desktop/src/main.rs` and `icons/` (a new `history.svg` and `history-off.svg` in
+    the existing icon style);
+  - `apps/iskra-history/src/main.rs`;
+  - `apps/iskra-settings/src/main.rs`;
+  - `apps/iskra-agent/src/main.rs`.
+- **One source of truth:**
+  - The `paused` file is the state, and the daemon is its only writer: it changes it on
+    `history_pause`.
+  - The top bar, Settings and the agent all call `history_pause` and read the state from
+    `history_list`'s `paused` field, or from a new cheap `history_state` tool.
+  - None of them writes the file itself.
+- **The indicator:**
+  - A small icon in the top bar, next to the CPU and memory numbers. It is **ember** while
+    recording and **`text-3` grey with a slash** while paused, so the state never rests on colour
+    alone (DESIGN.md).
+  - The tooltip says "History is recording. Click to pause." or "History is paused: nothing is
+    recorded. Click to resume." (in Polish too).
+  - One click toggles it.
+- **The agent:** `history_pause` and `history_resume` (the second is an alias for
+  `history_pause on=false`).
+- **Persistence:** the `paused` file survives logout and reboot, as it does today. Check this.
+- **Accept:**
+  1. A unit test in iskra-history: with `paused` set, feeding the recorder 100 focus events adds no
+     entry and writes no thumbnail. Assert that the `thumbs/` dir is unchanged and `history.json`'s
+     mtime is unchanged.
+  2. A desktop test: click the indicator through `iskra-agent pointer_click`, then
+     `iskra-settings` shows "Paused" (screenshot), and `iskra-history list` shows
+     `"paused": true`.
+  3. Log out and in: it's still paused.
+  4. Screenshots of both indicator states.
+
+**☑ CHECKPOINT H (Opus):** the before and after numbers, the pause test, and the screenshots.
+
+## P8. Pay-what-you-want download and website
+
+P8 comes before P9: it is simpler, and it is the first income route (PLAN.md section 14).
+
+**User does this:**
+- buy `iskralinux.org` (and `.com`);
+- create the Lemon Squeezy (or Paddle) store and the GitHub Sponsors profile;
+- set up hosting and DNS (for example Cloudflare Pages);
+- publish releases.
+
+**Sonnet never** creates accounts, buys, deploys or publishes. Where a link isn't known yet, use
+the placeholder `https://CHECKOUT-LINK-TBD` and list it in the report.
+
+### T8.1 Static site in `website/`
+
+- **Files:** `website/index.html`, `download.html`, `support.html`, `style.css` and
+  `img/` (copies of `docs/media` screenshots, resized to at most 1600 px wide, as WebP or JPEG).
+- **Do:**
+  - Plain HTML and CSS. No framework, no build step, no JavaScript needed for anything.
+  - DESIGN.md's tokens as CSS custom properties: graphite surfaces and **one** ember primary
+    button per page.
+  - Fonts: Inter and Space Grotesk, self-hosted from the OFL copies (Space Grotesk is vendored
+    in `linux/files/usr/share/fonts/space-grotesk`); no Google Fonts.
+  - Polish and English: `index.html` and `pl/index.html`.
+- **Download page:**
+  - Suggested amounts of $10, $20 and $30, each a hosted checkout link.
+  - An always-visible "$0, just download" link straight to the downloads.
+  - After paying, or choosing $0, the user lands on the same downloads section (`#get`).
+  - Each image has its file name, size and SHA256, and a link to GitHub Releases. **No image is
+    ever committed.**
+  - "How to write the USB stick" and "turn off Secure Boot first" (from INSTALL.md).
+- **Accept:**
+  1. `vnu` (Nu HTML Checker) passes, or `tidy -e`. Use whichever is installable in the Ubuntu VM
+     without a JVM if possible; otherwise Opus runs `vnu`.
+  2. A link check (`lychee --offline website/`; lychee is Rust) shows no broken internal links.
+  3. A screenshot of the download page with JavaScript off, in Chromium headless
+     (`--disable-javascript`).
+  4. `grep -rniE "sk_|pk_live|secret|api[_-]?key" website/` finds nothing.
+
+### T8.2 "Support Iskra" in Settings, README, FUNDING.yml
+
+- **Files:**
+  - `apps/iskra-settings/src/main.rs`: an About page, with the version and a "Support Iskra"
+    section with two links (the donate page and GitHub Sponsors), opened in Chromium;
+  - `README.md`: a "Support" line;
+  - `.github/FUNDING.yml`: `github: [<user's GitHub name>]` and `custom:` the donate page.
+    **Ask the user for the GitHub name;** don't guess.
+- **Accept:**
+  1. A screenshot of Settings › About.
+  2. `FUNDING.yml` parses: `python3 -c 'import yaml…'`, or check by eye if PyYAML is missing.
+
+### T8.3 Release script (draft only)
+
+- **Files:** `tools/release.sh` (new).
+- **Do:**
+  1. Build both images (or take given paths).
+  2. Make the live images (`build-live.sh`).
+  3. Compress them (`zstd -19 -T0`), write `SHA256SUMS`, then run
+     `gh release create vX.Y.Z --draft --notes-file …` with the files.
+  4. It **refuses** without `--draft`; there is no publish path in the script.
+  5. It prints the sizes and checksums for `download.html`.
+- **Accept:**
+  1. A dry run (`--dry-run`) on a small fake image prints the commands.
+  2. `sha256sum -c SHA256SUMS` passes.
+  3. Running it for real is a **user does this** step.
+
+**☑ CHECKPOINT W (Opus):** the validator and link-check output, a no-JS screenshot, no secrets, and
+a read of the release script.
+
+## P9. Iskra AI Plus (optional subscription)
+
+**What it is:**
+- An optional subscription, about $8–12 a month, so the AI in the Hub, Writer, Grid, Stage and
+  dictation works without the user getting their own API key.
+- **It is one more provider** in the docs/AI.md design, never required. "Bring your own key" and
+  local models stay free and first-class.
+- No ads and no tracking. The service stores only what billing and quotas need.
+
+**Needs:** P3 (multi-provider AI and the European-AI-only switch) done.
+
+**User does this:**
+- choose and create the merchant-of-record account (Lemon Squeezy or Paddle, which handles VAT);
+- get the upstream provider account and keys;
+- choose an **EU host** for the service (see T9.5);
+- deploy;
+- set the price.
+
+**Sonnet never:**
+- deploys, creates accounts or buys anything;
+- touches real billing or real keys;
+- commits any secret.
+
+### T9.1 The proxy service
+
+- **Files:** `services/iskra-ai-plus/` (new crate, its own lockfile): `src/main.rs`, `quota.rs`,
+  `upstream.rs`, `auth.rs`, plus `README.md` (how to run it locally with fake keys).
+- **Do:**
+  1. **axum** (check `cargo tree` for C: no `openssl-sys`; use `rustls`).
+  2. **Endpoints:**
+     - `POST /v1/messages` and `POST /v1/chat/completions`: pass-through, streaming included;
+     - `POST /v1/audio/transcriptions`;
+     - `GET /v1/usage`;
+     - `GET /v1/info` (`{"eu": true|false, "upstreams": [...]}`).
+  3. The upstream keys come **only** from environment variables or a secrets file path given at
+     start. Read them once, and never log them.
+  4. **Every request** needs `Authorization: Bearer <user token>`. Tokens are stored hashed
+     (SHA-256).
+  5. **Monthly quota per user:** count input and output tokens from the upstream's usage fields,
+     plus transcription seconds. Use one SQLite table **only if the user approves C for the
+     server** (the server is not part of the OS image). Otherwise use an append-only JSON-lines
+     file per month with an in-memory index. This is decision D7.
+  6. **Errors:**
+     - `402` `{"error":"quota_exceeded","resets":"<date>"}`;
+     - `403` `{"error":"subscription_inactive"}`;
+     - `401` for a bad token.
+- **Tests:** a mock upstream (an axum server in the test) checks:
+  - streaming chunks pass through unchanged and in order;
+  - usage is counted from the final chunk;
+  - quota exceeded gives 402;
+  - a bad or revoked token gives 401;
+  - an inactive subscription gives 403;
+  - the upstream key never appears in any response or log line (capture the logs in the test).
+
+### T9.2 Accounts, billing webhook, device sign-in
+
+- **Files:** `services/iskra-ai-plus/src/{billing,signin}.rs`.
+- **Do:**
+  1. **Webhook:** `POST /webhook/billing` checks the provider's signature (HMAC-SHA256 with the
+     webhook secret from the environment, in constant time), then turns a subscription on or off
+     for the email in the payload.
+  2. **Device sign-in:** the client asks `POST /v1/device` and gets `{code, url}`. The user opens
+     the URL, enters the email and gets a magic link. The client polls `POST /v1/device/token`
+     and receives the token once.
+  3. Checkout is a hosted link from the provider; the service holds no card data.
+  4. Email sending is a trait with a log-only implementation in dev; the real sender is configured
+     by the user.
+- **Tests:**
+  - the webhook signature: good, bad, missing, and replayed (a timestamp older than 5 min is
+    rejected);
+  - the device flow end to end against the dev email sender.
+
+### T9.3 Client: the AI Plus provider and Settings
+
+- **Files:**
+  - `apps/iskra-ai/src/plus.rs`;
+  - `apps/iskra-ai/src/lib.rs` (a preset `iskra-plus`, kind `anthropic` or `openai` pass-through,
+    with the URL from `ai.toml`);
+  - the Settings › AI page.
+- **Do:**
+  - The token is stored **only** in `~/.config/iskra/ai-plus-token`, mode 0600, through `keys.rs`.
+  - Settings › AI gets an "Iskra AI Plus" section with Sign in (it shows the code and opens the
+    URL), Manage subscription (opens the provider's customer portal link from `/v1/info`), Sign
+    out, and a usage meter from `/v1/usage`.
+  - iskra-agent and the Hub use it with the same tool surface as any provider.
+  - **When the quota is used up:** chips and the Hub show "Your AI Plus quota for this month is
+    used up (resets on <date>). Add your own key or use a local model in Settings › AI." Then
+    nothing else happens: no silent fallback to another provider.
+- **Tests:**
+  - against the T9.1 server running locally with a mock upstream: sign in through the device flow,
+    `ask()`, 402 handling, and the token file mode;
+  - `grep -rn "ai-plus-token" apps/` shows only `keys.rs` and the docs.
+
+### T9.4 No secrets anywhere
+
+- **Files:** `tools/check-secrets.sh` (new).
+- **Do:** grep the repo, a built image (mounted read-only) and the `services/` build output for:
+  - the strings of every fake key and token used in tests;
+  - `ai-plus-token` contents patterns;
+  - `sk-`, `pk_live`, `whsec_`;
+  - `Bearer `, followed by 20+ characters.
+
+  The script exits non-zero on any hit.
+- **Accept:** it passes on the repo and on a fresh x86_64 image, and fails on a planted test file
+  (shown in the report, then removed).
+
+### T9.5 European-AI-only through AI Plus
+
+- **Do:**
+  - The client sends `X-Iskra-EU-Only: 1` whenever T3.8's switch is on.
+  - The proxy then routes **only** to EU upstreams (Mistral), and refuses with
+    `{"error":"eu_only_unavailable"}` if none is configured.
+  - `/v1/info` reports `eu: true` only when the service is configured as EU-hosted
+    (`ISKRA_PLUS_EU_HOSTED=1`, set by the user, who chose the EU host) **and** has an EU upstream.
+  - With `eu: false`, the client treats AI Plus as non-EU and the switch blocks it.
+- **Tests:**
+  - with the switch on, a mock non-EU upstream receives no request;
+  - the client refuses Plus when `/v1/info` says `eu: false`.
+
+**☑ CHECKPOINT P (Opus, before anything is deployed):**
+- Opus reads all of `services/iskra-ai-plus`: auth, quota maths, webhook verification, logging
+  and secrets handling;
+- Opus runs `tools/check-secrets.sh`, and lists what the user must set up.
+
+**Deployment is a user step, after this checkpoint only.** It needs an outside human security
+review first (PLAN.md section 11) if real customer money is involved.
 
 ---
 
@@ -619,6 +1249,8 @@ Until the user answers, the default is **don't build it**.
 | D4 | **Secure Boot:** keep "turn it off", or sign? | (a) docs only; (b) our own keys enrolled with Microsoft's kept (needs a Rust or shell signer; `sbctl` is Go); (c) shim + MOK | (a) for the first Vivobook test, (b) before L9 |
 | D5 | **App store:** a small Iskra "Apps" window on pacman (Rust), or COSMIC Store (Flatpak, which is C)? | (a) Iskra Apps; (b) COSMIC Store; (c) terminal only | (a) |
 | D6 | **Local AI engine shipped in the image** | (a) none, connect to a user-installed one; (b) mistral.rs packaged by us; (c) Ollama from Arch (Go) | (a) now, (b) once our signed repository exists |
+| D7 | **SQLite (C) in the AI Plus server** (not in the OS image) | (a) allow `rusqlite` there; (b) a Rust append-only log | (a): it is a server, and billing data wants a real database |
+| D8 | **Price of AI Plus, and which billing provider** | $8, $10 or $12 a month; Lemon Squeezy or Paddle | The user's call; it does not block P9's code |
 
 ## 8. What is already done (by Opus, in this review's commit)
 

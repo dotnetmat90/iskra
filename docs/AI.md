@@ -50,6 +50,8 @@ chat  = "anthropic:claude-opus-5-5"     # the Hub's assistant, with the desktop 
 quick = "anthropic:claude-haiku-5-5"    # ai_ask: chips in Writer, Photos, PDF, Player
 # false: only providers marked local may be used; cloud ones show as "off".
 cloud = true
+# true: only European providers (EU headquarters and EU data processing) and local models.
+eu_only = false
 
 [[provider]]
 id   = "anthropic"
@@ -69,20 +71,25 @@ id  = "claude-code"
 mcp = true                                # Iskra's tools are registered with it
 ```
 
-**Presets** are written when the user picks a provider, so they never type URLs:
+**Presets** are written when the user picks a provider, so they never type URLs.
 
-| Provider | Kind | URL | Key |
-|---|---|---|---|
-| Anthropic | anthropic | `api.anthropic.com/v1` | yes |
-| OpenAI | openai | `api.openai.com/v1` | yes |
-| Google Gemini | openai | `generativelanguage.googleapis.com/v1beta/openai` | yes |
-| Mistral | openai | `api.mistral.ai/v1` | yes |
-| OpenRouter | openai | `openrouter.ai/api/v1` | yes |
-| Groq | openai | `api.groq.com/openai/v1` | yes |
-| Ollama (this computer) | openai | `127.0.0.1:11434/v1` | no |
-| LM Studio (this computer) | openai | `127.0.0.1:1234/v1` | no |
-| mistral.rs (this computer, Rust) | openai | `127.0.0.1:1235/v1` | no |
-| Custom (OpenAI-compatible) | openai | as typed | optional |
+They live in **one data table** in the code (`iskra-ai/src/providers.rs`, `PROVIDERS`). Nothing
+else names a provider, so updating a country or a data location is a one-line change. Check each
+row's facts against the provider's own terms before each release.
+
+| Provider | Kind | URL | Key | HQ | Data processed | EU-only eligible |
+|---|---|---|---|---|---|---|
+| Anthropic | anthropic | `api.anthropic.com/v1` | yes | US | US (by default) | no |
+| OpenAI | openai | `api.openai.com/v1` | yes | US | US | no |
+| Google Gemini | openai | `generativelanguage.googleapis.com/v1beta/openai` | yes | US | US/global | no |
+| Mistral AI | openai | `api.mistral.ai/v1` | yes | France | EU | **yes** |
+| OpenRouter | openai | `openrouter.ai/api/v1` | yes | US | depends on the routed model | no |
+| Groq | openai | `api.groq.com/openai/v1` | yes | US | US | no |
+| Iskra AI Plus | pass-through | from `ai.toml` | sign-in token | n/a | from `/v1/info` | only if `/v1/info` says `eu: true` |
+| Ollama (this computer) | openai | `127.0.0.1:11434/v1` | no | n/a | this computer | **yes** (loopback) |
+| LM Studio (this computer) | openai | `127.0.0.1:1234/v1` | no | n/a | this computer | **yes** (loopback) |
+| mistral.rs (this computer, Rust) | openai | `127.0.0.1:1235/v1` | no | n/a | this computer | **yes** (loopback) |
+| Custom (OpenAI-compatible) | openai | as typed | optional | unknown | unknown | only if loopback |
 
 **Models:**
 - The model list comes from the provider's `GET /models`, with the user's key.
@@ -134,6 +141,49 @@ pub fn ask(job: Job, prompt: &str, text: Option<&str>, images: &[PathBuf], json:
 - OpenAI-compatible providers get the same history with thinking blocks removed.
 - A conversation is tied to the provider it started on. Switching provider starts a new
   conversation, and the panel says so.
+
+## European AI only
+
+**What the switch does:** "European AI only" in Settings › AI (and `ai_settings eu_only=true` in
+iskra-agent) allows only:
+- **providers that are both headquartered in the EU and process the data in the EU**; today that
+  is Mistral AI (France), through its API;
+- **models on this computer**, through any loopback provider: for example Mistral's open-weight
+  models, or other open models in Ollama.
+
+Dictation is already local (Whisper on the CPU), so the switch doesn't affect it.
+
+**US providers are blocked even in their EU regions.** An EU-region host run by a US company is a
+weaker, different promise: the company is still under US law. The UI says so in one line under the
+switch. That option isn't offered under this switch.
+
+**It is enforced in `iskra-ai`,** in the one function every request passes through, **before any
+network call**. It isn't only greyed out in the UI.
+- The Hub, Writer, Grid, Stage, the terminal `ai` command and every agent tool use `iskra-ai`, so
+  all of them refuse a non-EU provider with the same message: "European AI only is on: <provider>
+  is not a European provider. Choose Mistral or a local model in Settings › AI."
+- A test proves that no request reaches a non-EU endpoint when the switch is on (SONNET-PLAN T3.8).
+
+**AI Plus counts as European only when** its `/v1/info` reports `eu: true`, meaning the service
+is hosted in the EU and routes to EU upstreams only. The client then sends `X-Iskra-EU-Only: 1` on
+every request (SONNET-PLAN T9.5).
+
+**In the installer:** AI is off after install (no `ai.toml`). Quick install and Advanced setup
+show "AI: off until you turn it on in Settings", with an unticked box, "When I turn AI on, use
+European AI only" (SONNET-PLAN T3.9).
+
+## Iskra AI Plus (optional, later)
+
+Iskra AI Plus is an optional paid subscription that works without the user's own key (SONNET-PLAN
+P9).
+- **To the client it is one more provider:**
+  - the token is in `~/.config/iskra/ai-plus-token` (0600, through `keys.rs`);
+  - it has the same tools and the same rules;
+  - when the monthly quota is used up there is no silent fallback: the message points to the
+    user's own key or a local model.
+- **On the server:** a small Rust service (`services/iskra-ai-plus`) holds the upstream keys
+  server-side, checks the user's token, counts usage, and passes requests through.
+- **It is never required:** your own key and local models stay free and first-class.
 
 ## Agents (coding CLIs)
 

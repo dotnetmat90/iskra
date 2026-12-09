@@ -71,6 +71,20 @@ code), `iskra-new-app` (a new app, from crate to image and agent tools) and `isk
 | `docs/` | PLAN.md (the plan), SONNET-PLAN.md (the task list), REVIEW-2026-12-09.md, AI.md (providers and agents), LINUX-DESKTOP.md, INSTALL.md, GPU.md, MEMORY.md, ROLLBACK.md, LINUX-HISTORY.md, ISKRA-RUN.md, DESKTOP-TESTS.md |
 | `.claude/skills/` | How to build and review an Iskra app |
 
+## How Iskra is made: AI disclosure
+
+- **Written with AI:** Iskra's code, documentation and design are largely written with AI coding
+  assistants: Claude Code with Anthropic's Claude models. Opus plans and reviews; Sonnet
+  implements the tasks in [docs/SONNET-PLAN.md](docs/SONNET-PLAN.md).
+- **Directed by the maintainer:** the maintainer directs the work, is responsible for it, and
+  checks it with tests and reviews.
+- **Marked in the history:** commits made with AI help carry a `Co-Authored-By` trailer naming the
+  model.
+- **AI in the running system is optional:** nothing is sent anywhere unless you add an API key or
+  sign in to Iskra AI Plus. Dictation runs locally (Whisper on the CPU).
+- **Contributors may use AI too,** if they say so in the commit trailer and understand and test
+  what they submit.
+
 ## Licence
 
 Iskra's code is MIT licensed (see LICENSE). Fonts and icons come from Arch packages under their own
