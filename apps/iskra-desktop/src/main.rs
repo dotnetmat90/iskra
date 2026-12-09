@@ -581,8 +581,23 @@ fn month_of(today: i64) -> (i64, i64, i64) {
     (first, (first + 3).rem_euclid(7), next)
 }
 
-/// Local seconds since 1970 from the fixed UTC offset the Orbital shell uses ("+01:00").
+/// Local seconds since 1970: the system zone (/etc/localtime, so daylight saving is followed).
+/// Only without one, the fixed UTC offset the installer wrote ("+01:00") is used.
 fn local_now() -> i64 {
+    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    match jiff::tz::TimeZone::try_system() {
+        Ok(tz) => local_in(utc, &tz),
+        Err(_) => utc + fixed_offset() * 60,
+    }
+}
+
+/// `utc` (seconds since 1970) as local seconds in the zone `tz`.
+fn local_in(utc: i64, tz: &jiff::tz::TimeZone) -> i64 {
+    jiff::Timestamp::from_second(utc).map_or(utc, |t| utc + tz.to_offset(t).seconds() as i64)
+}
+
+/// The installer's fixed offset in minutes, 0 if there is none.
+fn fixed_offset() -> i64 {
     let home = std::env::var("HOME").unwrap_or_default();
     let offset = std::fs::read_to_string(format!("{home}/.config/iskra/utc-offset"))
         .or_else(|_| std::fs::read_to_string("/etc/iskra/utc-offset"))
@@ -592,8 +607,18 @@ fn local_now() -> i64 {
         Some(h.parse::<i64>().ok()? * 60 + m.parse::<i64>().ok()?)
     });
     let sign = if offset.starts_with('-') { -1 } else { 1 };
-    let utc = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    utc + sign * minutes.unwrap_or(0) * 60
+    sign * minutes.unwrap_or(0)
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn warsaw_follows_daylight_saving() {
+        let tz = jiff::tz::TimeZone::get("Europe/Warsaw").unwrap();
+        let hour = |utc: &str| super::local_in(utc.parse::<jiff::Timestamp>().unwrap().as_second(), &tz).rem_euclid(86_400) / 3600;
+        assert_eq!(hour("2026-07-01T12:00:00Z"), 14);
+        assert_eq!(hour("2026-12-01T12:00:00Z"), 13);
+    }
 }
 
 const MONTHS: [&str; 12] = [

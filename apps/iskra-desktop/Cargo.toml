@@ -18,6 +18,8 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [dependencies]
 serde_json = "1"
+# The panel's clock: the zone from /etc/localtime, daylight saving included (pure Rust).
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 # The AI panel: providers, keys and the wire formats (HTTPS: rustls, ring). Built beside crate/.
 iskra-ai = { path = "../iskra-ai" }
 # iced with Wayland layer-shell (jackpot51's fork, the revision the panel was built on).

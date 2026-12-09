@@ -96,7 +96,7 @@ when encrypting) → install (summary, the confirmation box, progress) → resta
 5. **Configure** (in a chroot): fstab by UUID, locale, console keymap, cosmic-comp's keyboard
    layout (in `/etc/skel`), time zone (and `/etc/iskra/utc-offset` for the panel's clock), host
    name, a new machine id, the live user removed, the new user (groups `wheel`, `iskra-agent`)
-   with its password, `mkinitcpio -P`. Login is greetd's text login (`agreety`), not the live
+   with its password, `mkinitcpio -P`. Login is cosmic-greeter (greetd's `cosmic-greeter-start`), not the live
    medium's autologin; a drop-in stops the boot splash when the login starts.
 6. **Boot loader.** `bootctl install` (also sets the firmware boot entry where EFI variables
    exist), `iskra.conf` with `rootflags=subvol=@`, and `video=Virtual-1:2560x1600@60` only when
@@ -157,8 +157,7 @@ hypervisor it is a few minutes.
 ## Limits
 
 - The live image is not shrunk: 16 GB sparse, `dd` writes all of it.
-- No graphical login yet: the installed system logs in on the text console. The installer still
-  writes `agreety`; switching to cosmic-greeter is task T1.5.
-- The panel's clock uses a fixed UTC offset (`/etc/iskra/utc-offset`), set at install time: it
-  does not follow daylight saving time.
+- The panel's clock follows the system time zone (`/etc/localtime`), daylight saving included. The
+  fixed offset the installer still writes (`/etc/iskra/utc-offset`) is only a fallback when
+  `/etc/localtime` is missing. (Removing that write from iskra-install waits until P1 is done.)
 - Partitions are not resized: "alongside" needs free space made beforehand.
