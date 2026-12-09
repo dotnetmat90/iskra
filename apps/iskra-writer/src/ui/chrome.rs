@@ -523,11 +523,11 @@ impl App {
             return None;
         }
         let (title, content) = match self.panel? {
-            Panel::Iskra => ("Iskra", self.iskra_panel()),
-            Panel::Find => ("Find and replace", self.find_panel()),
-            Panel::Review => ("Comments and changes", self.review_panel()),
-            Panel::Page => ("Page setup", self.page_panel()),
-            Panel::Info => ("Properties", self.info_panel()),
+            Panel::Iskra => (tr("Iskra"), self.iskra_panel()),
+            Panel::Find => (tr("Find and replace"), self.find_panel()),
+            Panel::Review => (tr("Comments and changes"), self.review_panel()),
+            Panel::Page => (tr("Page setup"), self.page_panel()),
+            Panel::Info => (tr("Properties"), self.info_panel()),
         };
         let head = widget::Row::new()
             .align_y(Alignment::Center)

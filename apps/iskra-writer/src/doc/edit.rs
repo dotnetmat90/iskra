@@ -841,33 +841,45 @@ impl Editor {
 
     // ----- find and replace -----
 
-    /// All matches in the body and other stories, in order.
-    pub fn find(&self, needle: &str, case: bool) -> Vec<Sel> {
+    /// All matches in the body and other stories, in order. A match never crosses a paragraph end,
+    /// and an empty match is not a match. Err: the regular expression does not compile.
+    pub fn find(&self, needle: &str, opts: FindOpts) -> Result<Vec<Sel>, String> {
+        Ok(self.find_with(&opts.regex(needle)?, None).into_iter().map(|(s, _)| s).collect())
+    }
+
+    /// Matches with their replacements: `with` is literal, or, for a regular expression, may use
+    /// `$1`, `${name}`. `None`: no replacement text is built.
+    pub fn find_with(&self, re: &Finder, with: Option<&str>) -> Vec<(Sel, String)> {
         let mut out = Vec::new();
-        if needle.is_empty() {
+        if re.0.as_str().is_empty() {
             return out;
         }
-        let n = if case { needle.to_string() } else { needle.to_lowercase() };
         for s in 0..self.doc.stories.len() {
             for (path, p) in self.doc.paras(s) {
-                let hay = if case { p.text.clone() } else { lower_same_len(&p.text) };
-                let mut from = 0;
-                while let Some(i) = hay[from..].find(&n) {
-                    let a = from + i;
-                    out.push(Sel { anchor: Pos { path: path.clone(), off: a }, focus: Pos { path: path.clone(), off: a + n.len() } });
-                    from = a + n.len().max(1);
+                for c in re.0.captures_iter(&p.text) {
+                    let m = c.get(0).unwrap();
+                    if m.is_empty() {
+                        continue;
+                    }
+                    let mut r = String::new();
+                    match with {
+                        Some(w) if re.1 => c.expand(w, &mut r),
+                        Some(w) => r.push_str(w),
+                        None => {}
+                    }
+                    out.push((Sel { anchor: Pos { path: path.clone(), off: m.start() }, focus: Pos { path: path.clone(), off: m.end() } }, r));
                 }
             }
         }
         out
     }
 
-    pub fn replace_all(&mut self, needle: &str, with: &str, case: bool) -> usize {
-        let hits = self.find(needle, case);
+    pub fn replace_all(&mut self, needle: &str, with: &str, opts: FindOpts) -> Result<usize, String> {
+        let hits = self.find_with(&opts.regex(needle)?, Some(with));
         let n = hits.len();
         let keep = self.sel.clone();
         self.change(|e| {
-            for h in hits.into_iter().rev() {
+            for (h, with) in hits.into_iter().rev() {
                 e.sel = h;
                 let mut props = e.para(&e.sel.anchor).props_at(e.sel.anchor.off + 1);
                 props.rev = 0;
@@ -875,14 +887,14 @@ impl Editor {
                 if !with.is_empty() {
                     let path = e.sel.focus.path.clone();
                     let mut p = para(&e.doc, &path).clone();
-                    p.insert(e.sel.focus.off, with, props);
+                    p.insert(e.sel.focus.off, &with, props);
                     e.put_para(&path, p);
                 }
             }
         });
         self.sel = keep;
         self.clamp_sel();
-        n
+        Ok(n)
     }
 
     /// Keeps the selection on existing paragraphs (after replace-all, agent edits, undo).
@@ -1357,17 +1369,6 @@ fn floor_char(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// Lowercase that keeps byte offsets (characters whose lowercase has another length stay).
-fn lower_same_len(s: &str) -> String {
-    s.chars().map(|c| {
-        let mut l = c.to_lowercase();
-        match (l.next(), l.next()) {
-            (Some(x), None) if x.len_utf8() == c.len_utf8() => x,
-            _ => c,
-        }
-    }).collect()
-}
-
 fn prev_word(t: &str) -> usize {
     let mut it = t.split_word_bound_indices().rev().peekable();
     while let Some((i, w)) = it.next() {
@@ -1409,4 +1410,32 @@ pub fn now_iso() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{y:04}-{m:02}-{day:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// The find options of the Find panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindOpts {
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+}
+
+/// A compiled search: the expression, and whether the replacement may use `$1`.
+pub struct Finder(pub regex::Regex, pub bool);
+
+impl FindOpts {
+    pub fn regex(self, needle: &str) -> Result<Finder, String> {
+        let mut pat = if self.regex { needle.to_string() } else { regex::escape(needle) };
+        if self.word && !pat.is_empty() {
+            pat = format!(r"\b(?:{pat})\b");
+        }
+        if !self.case {
+            pat = format!("(?i){pat}");
+        }
+        // The empty needle matches nothing: Finder keeps the user's text to say so.
+        regex::RegexBuilder::new(&if needle.is_empty() { String::new() } else { pat }).size_limit(1 << 22).build().map(|r| Finder(r, self.regex)).map_err(|e| match e {
+            regex::Error::Syntax(m) => m.lines().last().unwrap_or("").trim().to_string(),
+            e => e.to_string(),
+        })
+    }
 }

@@ -212,6 +212,8 @@ pub enum Message {
     FindText(String),
     ReplaceText(String),
     FindCase(bool),
+    FindWord(bool),
+    FindRegex(bool),
     FindNext(bool),
     ReplaceOne,
     ReplaceAll,
@@ -317,7 +319,7 @@ pub struct App {
     pop: Option<Pop>,
     find: String,
     replace: String,
-    case: bool,
+    opts: FindOpts,
     hits: Vec<Sel>,
     fonts: Vec<String>,
     styles: Vec<(Arc<str>, String)>,
@@ -718,7 +720,7 @@ impl App {
         self.ed.clamp_sel();
         self.relayout();
         if !self.find.is_empty() && self.panel == Some(Panel::Find) {
-            self.hits = self.ed.find(&self.find, self.case);
+            self.hits = self.run_find();
         }
         Task::batch([self.reveal(), self.set_title()])
     }
@@ -1062,16 +1064,24 @@ impl App {
             if !self.ed.sel.is_empty() && !self.ed.selected_text().contains('\n') {
                 self.find = self.ed.selected_text();
             }
-            self.hits = self.ed.find(&self.find, self.case);
+            self.hits = self.run_find();
             return widget::text_input::focus(widget::Id::new("find"));
         }
         Task::none()
     }
 
+    /// The matches of the Find panel's text, none when it is empty or not a valid expression.
+    fn run_find(&self) -> Vec<Sel> {
+        if self.find.is_empty() { Vec::new() } else { self.ed.find(&self.find, self.opts).unwrap_or_default() }
+    }
+
     fn find_step(&mut self, forward: bool) -> Task<Message> {
-        self.hits = self.ed.find(&self.find, self.case);
+        self.hits = self.run_find();
         if self.hits.is_empty() {
-            self.status = tr("Not found").into();
+            self.status = match self.opts.regex(&self.find) {
+                Err(e) => trf("Invalid regular expression: {}", &[&e]),
+                Ok(_) => tr("Not found").into(),
+            };
             return Task::none();
         }
         let cur = self.ed.sel.ordered();
@@ -1168,8 +1178,10 @@ impl App {
             .spacing(12)
             .push(text_input(tr("Find"), &self.find).id(widget::Id::new("find")).on_input(Message::FindText).on_submit(|_| Message::FindNext(true)))
             .push(text_input(tr("Replace with"), &self.replace).on_input(Message::ReplaceText).on_submit(|_| Message::ReplaceOne))
-            .push(widget::checkbox(self.case).label(tr("Match case")).on_toggle(Message::FindCase))
-            .push(text::caption(if self.find.is_empty() { String::new() } else if n == 1 { tr("1 match").into() } else { trf("{} matches", &[&n.to_string()]) }))
+            .push(widget::checkbox(self.opts.case).label(tr("Match case")).on_toggle(Message::FindCase))
+            .push(widget::checkbox(self.opts.word).label(tr("Whole word")).on_toggle(Message::FindWord))
+            .push(widget::checkbox(self.opts.regex).label(tr("Regular expression")).on_toggle(Message::FindRegex))
+            .push(text::caption(if let Err(e) = self.opts.regex(&self.find) { trf("Invalid regular expression: {}", &[&e]) } else if self.find.is_empty() { String::new() } else if n == 1 { tr("1 match").into() } else { trf("{} matches", &[&n.to_string()]) }))
             .push(widget::Row::new().spacing(8).push(button::standard(tr("Previous")).on_press(Message::FindNext(false))).push(button::suggested(tr("Next")).on_press(Message::FindNext(true))))
             .push(widget::Row::new().spacing(8).push(button::standard(tr("Replace")).on_press(Message::ReplaceOne)).push(button::standard(tr("Replace all")).on_press(Message::ReplaceAll)))
             .into()
@@ -1241,8 +1253,8 @@ impl App {
             .spacing(12)
             .push(widget::settings::item(tr("Paper"), widget::dropdown(names, paper, Message::Paper)))
             .push(widget::settings::item(tr("Landscape"), widget::toggler(pg.landscape()).on_toggle(Message::Landscape)));
-        for (i, l) in ["Top margin (cm)", "Right margin (cm)", "Bottom margin (cm)", "Left margin (cm)"].iter().enumerate() {
-            col = col.push(widget::settings::item(*l, text_input(tr(""), cm(pg.margin[i])).width(Length::Fixed(90.0)).on_input(move |s| Message::Margin(i, s))));
+        for (i, l) in [tr("Top margin (cm)"), tr("Right margin (cm)"), tr("Bottom margin (cm)"), tr("Left margin (cm)")].iter().enumerate() {
+            col = col.push(widget::settings::item(*l, text_input("", cm(pg.margin[i])).width(Length::Fixed(90.0)).on_input(move |s| Message::Margin(i, s))));
         }
         col = col
             .push(widget::settings::item(tr("Hyphenation"), widget::toggler(self.ed.doc.set.hyphenate).on_toggle(Message::Hyphenate)))
@@ -1257,13 +1269,13 @@ impl App {
         widget::Column::new()
             .spacing(12)
             .push(text::caption(tr("Title")))
-            .push(text_input(tr(""), m.title.clone()).on_input(|s| Message::Meta(0, s)))
+            .push(text_input("", m.title.clone()).on_input(|s| Message::Meta(0, s)))
             .push(text::caption(tr("Author")))
-            .push(text_input(tr(""), m.author.clone()).on_input(|s| Message::Meta(1, s)))
+            .push(text_input("", m.author.clone()).on_input(|s| Message::Meta(1, s)))
             .push(text::caption(tr("Subject")))
-            .push(text_input(tr(""), m.subject.clone()).on_input(|s| Message::Meta(2, s)))
+            .push(text_input("", m.subject.clone()).on_input(|s| Message::Meta(2, s)))
             .push(text::caption(tr("Keywords")))
-            .push(text_input(tr(""), m.keywords.clone()).on_input(|s| Message::Meta(3, s)))
+            .push(text_input("", m.keywords.clone()).on_input(|s| Message::Meta(3, s)))
             .push(divider::horizontal::default())
             .push(text::body(trf("Pages: {}\nWords: {}\nCharacters: {}\nParagraphs: {}", &[&self.layout.pages.len().to_string(), &words.to_string(), &chars.to_string(), &paras.to_string()])))
             .into()
@@ -1313,7 +1325,7 @@ impl cosmic::Application for App {
             pop: None,
             find: String::new(),
             replace: String::new(),
-            case: false,
+            opts: FindOpts::default(),
             hits: Vec::new(),
             fonts: Vec::new(),
             styles: Vec::new(),
@@ -1640,27 +1652,38 @@ impl cosmic::Application for App {
             }
             Message::FindText(t) => {
                 self.find = t;
-                self.hits = if self.find.is_empty() { Vec::new() } else { self.ed.find(&self.find, self.case) };
+                self.hits = self.run_find();
             }
             Message::ReplaceText(t) => self.replace = t,
             Message::FindCase(c) => {
-                self.case = c;
-                self.hits = self.ed.find(&self.find, self.case);
+                self.opts.case = c;
+                self.hits = self.run_find();
+            }
+            Message::FindWord(c) => {
+                self.opts.word = c;
+                self.hits = self.run_find();
+            }
+            Message::FindRegex(c) => {
+                self.opts.regex = c;
+                self.hits = self.run_find();
             }
             Message::FindNext(fwd) => return self.find_step(fwd),
             Message::ReplaceOne => {
-                let cur = self.ed.selected_text();
-                let matches = if self.case { cur == self.find } else { cur.to_lowercase() == self.find.to_lowercase() };
-                if matches && !self.find.is_empty() {
-                    let r = self.replace.clone();
-                    self.ed.insert_text(&r);
-                    self.relayout();
+                // Replace the match the selection is on (with $1… filled in), then go to the next.
+                if let Ok(re) = self.opts.regex(&self.find) {
+                    let sel = self.ed.sel.ordered();
+                    if let Some((_, r)) = self.ed.find_with(&re, Some(&self.replace)).into_iter().find(|(h, _)| h.ordered() == sel) {
+                        self.ed.insert_text(&r);
+                        self.relayout();
+                    }
                 }
                 return self.find_step(true);
             }
             Message::ReplaceAll => {
-                let n = self.ed.replace_all(&self.find.clone(), &self.replace.clone(), self.case);
-                self.status = trf("Replaced {}", &[&n.to_string()]);
+                match self.ed.replace_all(&self.find.clone(), &self.replace.clone(), self.opts) {
+                    Ok(n) => self.status = trf("Replaced {}", &[&n.to_string()]),
+                    Err(e) => self.status = trf("Invalid regular expression: {}", &[&e]),
+                }
                 return self.after_edit();
             }
             Message::Files(m) => {

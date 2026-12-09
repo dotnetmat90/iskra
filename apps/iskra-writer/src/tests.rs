@@ -148,9 +148,9 @@ fn comments_and_find_replace() {
     e.add_comment("Kto?");
     assert_eq!(e.doc.set.comments.len(), 1);
     assert_eq!(e.doc.body()[0].para().unwrap().runs[0].props.comment, 1);
-    assert_eq!(e.find("kot", false).len(), 2);
-    assert_eq!(e.find("ALĘ", false).len(), 1);
-    assert_eq!(e.replace_all("ma", "miała", true), 2);
+    assert_eq!(e.find("kot", FindOpts::default()).unwrap().len(), 2);
+    assert_eq!(e.find("ALĘ", FindOpts::default()).unwrap().len(), 1);
+    assert_eq!(e.replace_all("ma", "miała", FindOpts { case: true, ..Default::default() }), Ok(2));
     assert_eq!(body_text(&e), ["Ala miała kota, kot miała Alę."]);
     e.undo();
     assert_eq!(body_text(&e), ["Ala ma kota, kot ma Alę."]);
@@ -629,4 +629,33 @@ fn template_previews() {
         let pm = r.page(&mut fs, &d.media, &l.pages[0], 1.0).unwrap();
         pm.save_png(dir.join(format!("{}.png", t.id))).unwrap();
     }
+}
+
+#[test]
+fn regex_find_and_replace() {
+    let regex = FindOpts { regex: true, ..Default::default() };
+    let mut e = Editor::new(Document::new());
+    e.insert_text("Jan Kowalski, Anna Nowak");
+    e.enter();
+    e.insert_text("Ola Zielona");
+    // Groups in the replacement.
+    assert_eq!(e.replace_all(r"(\w+) (\w+)", "$2 $1", regex), Ok(3));
+    assert_eq!(body_text(&e), ["Kowalski Jan, Nowak Anna", "Zielona Ola"]);
+    // No match across a paragraph end: `a\sZ` would need the space of a line break.
+    assert!(e.find(r"Anna\s+Zielona", regex).unwrap().is_empty());
+    assert!(e.find(r"Anna$\n^Zielona", FindOpts { regex: true, ..Default::default() }).unwrap().is_empty());
+    // $ and ^ work per paragraph, and empty matches are ignored.
+    assert_eq!(e.find(r"^\w+", regex).unwrap().len(), 2);
+    assert_eq!(e.find(r"x*", regex).unwrap().len(), 0);
+    // Whole word, case, and a literal needle with regex characters.
+    let mut e = Editor::new(Document::new());
+    e.insert_text("kot Kot kotek a.b axb");
+    let word = FindOpts { word: true, ..Default::default() };
+    assert_eq!(e.find("kot", word).unwrap().len(), 2);
+    assert_eq!(e.find("kot", FindOpts { word: true, case: true, ..Default::default() }).unwrap().len(), 1);
+    assert_eq!(e.find("a.b", FindOpts::default()).unwrap().len(), 1);
+    assert_eq!(e.replace_all("a.b", "$1", FindOpts::default()), Ok(1));
+    assert_eq!(body_text(&e), ["kot Kot kotek $1 axb"]);
+    // A bad expression is an error, not a panic.
+    assert!(e.find("(", regex).is_err());
 }
