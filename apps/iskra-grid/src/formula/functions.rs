@@ -517,7 +517,7 @@ fn call_inner(ev: &Ev, name: &str, args: &[Expr], at: Site) -> R {
     let need = |lo: usize, hi: usize| if argc < lo || argc > hi { Err(ErrKind::Value) } else { Ok(()) };
     match name {
         // ---- math ----
-        "SUM" => n(a.numbers(0)?.iter().sum()),
+        "SUM" => n(a.numbers(0)?.iter().sum::<f64>() + 0.0), // + 0.0: an empty sum is 0, not -0
         "PRODUCT" => n(a.numbers(0)?.iter().product()),
         "AVERAGE" => {
             let x = a.numbers(0)?;
@@ -592,6 +592,29 @@ fn call_inner(ev: &Ev, name: &str, args: &[Expr], at: Site) -> R {
             if x < 0.0 { Err(ErrKind::Num) } else { n(x.sqrt()) }
         }
         "EXP" => n(a.num(0)?.exp()),
+        "SIN" => n(a.num(0)?.sin()),
+        "COS" => n(a.num(0)?.cos()),
+        "TAN" => n(a.num(0)?.tan()),
+        "ATAN" => n(a.num(0)?.atan()),
+        "SINH" => n(a.num(0)?.sinh()),
+        "COSH" => n(a.num(0)?.cosh()),
+        "TANH" => n(a.num(0)?.tanh()),
+        "ASINH" => n(a.num(0)?.asinh()),
+        "DEGREES" => n(a.num(0)?.to_degrees()),
+        "RADIANS" => n(a.num(0)?.to_radians()),
+        "ASIN" | "ACOS" => {
+            let x = a.num(0)?;
+            if !(-1.0..=1.0).contains(&x) { Err(ErrKind::Num) } else { n(if name == "ASIN" { x.asin() } else { x.acos() }) }
+        }
+        "ATAN2" => {
+            need(2, 2)?;
+            let (x, y) = (a.num(0)?, a.num(1)?);
+            if x == 0.0 && y == 0.0 { Err(ErrKind::Div0) } else { n(y.atan2(x)) }
+        }
+        "FACT" => {
+            let x = a.num(0)?.trunc();
+            if x < 0.0 || x > 170.0 { Err(ErrKind::Num) } else { n((1..=x as u64).fold(1.0, |p, k| p * k as f64)) }
+        }
         "LN" => {
             let x = a.num(0)?;
             if x <= 0.0 { Err(ErrKind::Num) } else { n(x.ln()) }

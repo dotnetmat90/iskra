@@ -16,3 +16,6 @@ cosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "93eb5d71aa748
 opt-level = 3
 lto = "thin"
 strip = true
+
+[dev-dependencies]
+calamine = { version = "0.40", default-features = false }

@@ -47,6 +47,7 @@ pub fn ymd_to_serial(y: i64, m: i64, d: i64) -> f64 {
 pub fn serial_to_ymd(serial: f64) -> (i64, i64, i64) {
     let n = serial.floor() as i64;
     match n {
+        0 => (1900, 1, 0),
         60 => (1900, 2, 29),
         n if n < 60 => civil_from_days(n + 1 + EPOCH),
         n => civil_from_days(n + EPOCH),
@@ -343,10 +344,19 @@ fn digits(v: f64, places: usize) -> (String, String) {
 
 fn fmt_date(v: f64, sec: &Section, loc: &Locale) -> String {
     let (y, mo, d) = serial_to_ymd(v);
-    let (h, mi, s) = serial_to_hms(v);
+    let (mut h, mut mi, mut s) = serial_to_hms(v);
     let wd = weekday(v) as usize;
+    // With fractional seconds shown, seconds are cut off, not rounded (the digits carry the rest).
+    let nfrac = sec.toks.iter().filter_map(|t| if let T::D(Dt::Frac(n)) = t { Some(*n) } else { None }).max();
+    let mut frac_digits = 0i64;
+    if let Some(n) = nfrac {
+        let scale = 10f64.powi(n as i32);
+        let scaled = ((v - v.floor()) * 86400.0 * scale).round() as i64;
+        let total = (scaled / scale as i64).min(86399);
+        frac_digits = scaled - total * scale as i64;
+        (h, mi, s) = (total / 3600, total / 60 % 60, total % 60);
+    }
     let ampm = sec.toks.iter().any(|t| matches!(t, T::Ampm(_)));
-    let frac_secs = v - v.floor();
     let mut out = String::new();
     for t in &sec.toks {
         match t {
@@ -378,9 +388,10 @@ fn fmt_date(v: f64, sec: &Section, loc: &Locale) -> String {
             T::D(Dt::Mi(n)) => out.push_str(&if *n >= 2 { format!("{mi:02}") } else { mi.to_string() }),
             T::D(Dt::S(n)) => out.push_str(&if *n >= 2 { format!("{s:02}") } else { s.to_string() }),
             T::D(Dt::Frac(n)) => {
-                let f = (frac_secs * 86400.0).fract();
-                let digits = format!("{:.*}", *n, f);
-                out.push_str(digits.trim_start_matches('0').trim_start_matches('.'));
+                let d = frac_digits.to_string();
+                let d = format!("{d:0>w$}", w = nfrac.unwrap_or(*n));
+                out.push('.');
+                out.push_str(&d[..(*n).min(d.len())]);
             }
             T::D(Dt::El(c)) => {
                 let total = match c {

@@ -11,4 +11,6 @@ pub mod parser;
 pub use parser::{Expr, parse};
 
 #[cfg(test)]
+mod golden;
+#[cfg(test)]
 mod tests;
