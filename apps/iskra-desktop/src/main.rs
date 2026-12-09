@@ -170,6 +170,10 @@ struct App {
     cpu_history: Vec<u8>,
     /// The Hub's recent work (from `iskra-history list`), and whether it shows all apps instead.
     recent: Vec<Recent>,
+    /// iskra-history's `paused` (None: no daemon), read from it every few seconds, and whether
+    /// the pointer is on the top bar's indicator.
+    history_paused: Option<bool>,
+    history_hover: bool,
     all_apps: bool,
     panel: Id,
     top: Id,
@@ -226,6 +230,8 @@ struct Icons {
     bell_off: svg::Handle,
     sun: svg::Handle,
     history: svg::Handle,
+    history_on: svg::Handle,
+    history_off: svg::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -255,6 +261,9 @@ enum Message {
     /// The Hub: all apps, or back to recent work.
     AllApps,
     Stats(Stats),
+    /// The top bar's History indicator: pause or resume recording.
+    HistoryToggle,
+    HistoryHover(bool),
     /// End these processes (SIGTERM).
     End(Vec<u32>),
     Toggle(Popup),
@@ -742,6 +751,25 @@ fn memory() -> Option<(u64, u64)> {
 }
 
 
+/// One call to iskra-history's daemon: its answer's `paused`, or None when it is not running.
+/// (The daemon alone writes the `paused` file.)
+fn history_call(tool: &str, params: &str) -> Option<bool> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let mut conn = UnixStream::connect(std::path::Path::new(&dir).join("iskra-history.sock")).ok()?;
+    let timeout = Some(Duration::from_millis(500));
+    conn.set_read_timeout(timeout).ok()?;
+    conn.set_write_timeout(timeout).ok()?;
+    writeln!(conn, r#"{{"tool":"{tool}","params":{params}}}"#).ok()?;
+    let mut line = String::new();
+    BufReader::new(conn).read_line(&mut line).ok()?;
+    serde_json::from_str::<serde_json::Value>(&line).ok()?["ok"]["paused"].as_bool()
+}
+
+/// Polish when the session's locale is.
+fn polish() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.starts_with("pl"))
+}
+
 /// What the top bar shows: CPU use (%), memory used and in all (tenths of a GiB), and the
 /// busiest processes.
 #[derive(Debug, Clone, PartialEq)]
@@ -820,6 +848,8 @@ impl App {
             stats: None,
             cpu_history: Vec::new(),
             recent: Vec::new(),
+            history_paused: history_call("history_state", "{}"),
+            history_hover: false,
             all_apps: false,
             panel,
             top,
@@ -869,6 +899,8 @@ impl App {
                 bell_off: load(icons::bell_off()),
                 sun: load(icons::sun()),
                 history: load(icons::history()),
+                history_on: load(icons::history_on()),
+                history_off: load(icons::history_off()),
             },
         };
         app.dock_h = app.config.size;
@@ -1183,6 +1215,7 @@ impl App {
                 (self.time, self.date) = clock();
                 self.listening = listening();
                 follow_day();
+                self.history_paused = history_call("history_state", "{}");
                 self.starting.retain(|(_, since)| since.elapsed() < STARTING);
             }
             Message::Tile(n) => return self.tile_clicked(n),
@@ -1257,6 +1290,13 @@ impl App {
                 self.request_each("minimize", &ids);
                 return Task::batch([self.close_card(), self.close_popup()]);
             }
+            Message::HistoryToggle => {
+                // The daemon owns the state; ask it, and show what it answers.
+                if let Some(p) = self.history_paused {
+                    self.history_paused = history_call("history_pause", &format!("{{\"on\":{}}}", !p)).or(self.history_paused);
+                }
+            }
+            Message::HistoryHover(on) => self.history_hover = on,
             Message::Stats(stats) => {
                 // 30 samples of 2 s.
                 self.cpu_history.push(stats.cpu);
@@ -1444,6 +1484,21 @@ impl App {
         }
 
         let mut right = row![].align_y(middle);
+        if let Some(paused) = self.history_paused {
+            // Ember while recording; grey with a slash while paused. The words show on hover.
+            let (handle, tip) = match (paused, polish()) {
+                (false, false) => (&self.icons.history_on, "History is recording. Click to pause."),
+                (true, false) => (&self.icons.history_off, "History is paused: nothing is recorded. Click to resume."),
+                (false, true) => (&self.icons.history_on, "Historia jest zapisywana. Kliknij, aby wstrzymać."),
+                (true, true) => (&self.icons.history_off, "Historia jest wstrzymana: nic nie jest zapisywane. Kliknij, aby wznowić."),
+            };
+            let button = button(container(icon(handle, 15.0)).center_x(30).center_y(TOP_H as f32)).padding(0).style(square(false)).on_press(Message::HistoryToggle);
+            let mut item = row![].align_y(middle).spacing(4);
+            if self.history_hover {
+                item = item.push(text(tip).size(12).color(white(0.8)));
+            }
+            right = right.push(mouse_area(item.push(button)).on_enter(Message::HistoryHover(true)).on_exit(Message::HistoryHover(false)));
+        }
         if let Some(st) = &self.stats {
             let graph = Row::with_children(self.cpu_history.iter().map(|&c| {
                 let h = (c as f32 / 100.0 * 16.0).max(1.0);

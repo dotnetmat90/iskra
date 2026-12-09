@@ -241,6 +241,12 @@ impl Ui {
                     .description("History keeps a picture and the state of each window you use, on this computer only.")
                     .toggler(!self.paused, |on| Msg::Pause(!on)),
             )
+            .add(settings::item::builder("Status").control(text::body(match (self.paused, polish()) {
+                (true, false) => "Paused",
+                (false, false) => "Recording",
+                (true, true) => "Wstrzymana",
+                (false, true) => "Zapisywana",
+            })))
             .add(
                 settings::item::builder("Delete the last hour")
                     .control(button::destructive("Delete").on_press(Msg::DeleteHour)),
@@ -452,4 +458,9 @@ mod tests {
         let o = o.unwrap();
         assert_eq!((o.name.as_str(), o.size, o.refresh.as_str(), s), ("Virtual-1", (2560, 1600), "60.000", Some(4)));
     }
+}
+
+/// Polish when the session's locale is.
+fn polish() -> bool {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.starts_with("pl"))
 }

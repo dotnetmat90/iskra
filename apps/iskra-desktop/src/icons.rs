@@ -23,6 +23,20 @@ fn symbol(svg: &str) -> Vec<u8> {
     svg.replace("currentColor", "#fff").replace(r#"stroke-width="2""#, r#"stroke-width="1.8""#).into_bytes()
 }
 
+/// A Lucide icon in one colour (the top bar's History indicator: ember while recording, grey
+/// with a slash while paused, so the state never rests on colour alone).
+fn colored(svg: &str, color: &str) -> Vec<u8> {
+    svg.replace("currentColor", color).replace(r#"stroke-width="2""#, r#"stroke-width="1.8""#).into_bytes()
+}
+
+pub fn history_on() -> Vec<u8> {
+    colored(include_str!("../icons/history.svg"), "#ff7a2f")
+}
+
+pub fn history_off() -> Vec<u8> {
+    colored(include_str!("../icons/history-off.svg"), "#a3a7b0")
+}
+
 /// What an app is, from its name, app id or window title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -131,4 +145,14 @@ symbols! {
     bell_off: "bell-off",
     sun: "sun",
     history: "history",
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn history_indicator_never_rests_on_colour_alone() {
+        let (on, off) = (String::from_utf8(super::history_on()).unwrap(), String::from_utf8(super::history_off()).unwrap());
+        assert!(on.contains("#ff7a2f") && !on.contains("M3 21 21 3"));
+        assert!(off.contains("#a3a7b0") && off.contains("M3 21 21 3"), "grey with a slash");
+    }
 }

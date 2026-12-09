@@ -97,6 +97,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("history_delete", "Remove one entry by id, or every entry seen between from and to (ms since epoch, e.g. Delete this hour), with thumbnails. Ask the user first for a range.",
             json!({"id": int("Entry id"), "from": int("Start of a time range"), "to": int("End of a time range")}), vec![]),
         ("history_pause", "Pause (on=true) or resume (on=false) recording; without on, says whether it is paused.", json!({"on": {"type": "boolean"}}), vec![]),
+        ("history_resume", "Resume History recording (the same as history_pause with on=false).", json!({}), vec![]),
+        ("history_state", "Whether History recording is paused: {\"paused\": bool}. Cheap.", json!({}), vec![]),
         ("windows_apps", "Windows programs installed with Iskra Run (Wine): id, name, entries, settings.", json!({}), vec![]),
         ("windows_app_install", "Install or run a Windows .exe/.msi. The user is shown the file and where it came from and must click Install; returns what was installed, or an error if they did not.", json!({"file": s("Path of the .exe or .msi")}), vec!["file"]),
         ("windows_app_run", "Start a Windows program from windows_apps.", json!({"id": s("App id"), "entry": int("Which shortcut, default 0")}), vec!["id"]),

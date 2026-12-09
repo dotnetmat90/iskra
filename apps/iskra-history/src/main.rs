@@ -116,6 +116,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("history_search", "Search the history: like history_list, with query matched against titles and app ids.", json!({"query": s("Words to find"), "since": int("Only entries seen since this time (ms since epoch)"), "limit": int("At most this many, default 50")}), vec!["query"]),
         ("history_delete", "Remove one entry by id, or every entry seen between from and to (ms since epoch), with thumbnails.", json!({"id": int("Entry id"), "from": int("Start of a time range"), "to": int("End of a time range")}), vec![]),
         ("history_pause", "Pause (on=true) or resume (on=false) recording; without on, says whether it is paused.", json!({"on": {"type": "boolean"}}), vec![]),
+        ("history_resume", "Resume recording (the same as history_pause with on=false).", json!({}), vec![]),
+        ("history_state", "Whether recording is paused: {\"paused\": bool}. Cheap; the daemon's paused file is the one source of truth.", json!({}), vec![]),
     ]
 }
 
@@ -430,9 +432,12 @@ impl Daemon {
                 self.flush();
                 Ok(json!({"deleted": id}))
             }
-            "history_pause" => {
+            "history_state" => Ok(json!({"paused": self.h.lock().unwrap().paused})),
+            // The daemon is the only writer of the `paused` file; everyone else calls this.
+            "history_pause" | "history_resume" => {
                 let mut h = self.h.lock().unwrap();
-                if let Some(on) = p.get("on").and_then(Value::as_bool) {
+                let on = if name == "history_resume" { Some(false) } else { p.get("on").and_then(Value::as_bool) };
+                if let Some(on) = on {
                     h.paused = on;
                     h.focus(now(), None);
                     let flag = state_dir().join("paused");
@@ -654,5 +659,48 @@ fn main() {
             eprintln!("iskra-history: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Paused: 100 focus changes add no entry, write no thumbnail and leave the log alone.
+    #[test]
+    fn paused_records_nothing() {
+        let dir = std::env::temp_dir().join(format!("iskra-history-paused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::env::set_var("XDG_STATE_HOME", &dir);
+        std::fs::create_dir_all(state_dir().join("thumbs")).unwrap();
+        std::fs::write(state_dir().join("paused"), "").unwrap();
+        let (entries, store) = Store::load(&state_dir());
+        let mut h = History::new(entries, MAX_ENTRIES);
+        h.paused = state_dir().join("paused").exists();
+        assert!(h.paused);
+        let d = Arc::new(Daemon {
+            wl: Arc::new(wl::Shared::default()),
+            h: Mutex::new(h),
+            launches: Mutex::new(vec![]),
+            store: Mutex::new(store),
+            thumbs: Mutex::new(HashMap::new()),
+            due: Mutex::new(vec![]),
+            dirty_at: AtomicU64::new(0),
+            wake: (Mutex::new(false), Condvar::new()),
+        });
+        let win = |n: usize, active: bool| wl::Win { identifier: format!("w{n}"), app_id: "app.x".into(), title: format!("t{n}"), active, ..Default::default() };
+        let mut old = vec![win(0, true), win(1, false)];
+        for i in 0..100 {
+            let new = vec![win(0, i % 2 == 1), win(1, i % 2 == 0)];
+            d.changed(&old, &new);
+            old = new;
+        }
+        d.h.lock().unwrap().tick(now() + 10_000);
+        d.flush();
+        assert!(d.h.lock().unwrap().entries.is_empty());
+        assert_eq!(std::fs::read_dir(state_dir().join("thumbs")).unwrap().count(), 0);
+        assert!(!state_dir().join("history.jsonl").exists(), "the log is untouched");
+        assert!(d.due.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
