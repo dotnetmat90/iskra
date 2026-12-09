@@ -18,6 +18,7 @@ fn md_inline(doc: &Document, p: &Para) -> String {
         let t = match &r.obj {
             Some(Inline::Image(img)) => format!("![{}]({})", img.descr.as_deref().unwrap_or(""), img.media),
             Some(Inline::Shape(sh)) => doc.shape_text(sh),
+            Some(Inline::Math(m)) => m.tree.linear(),
             Some(Inline::Note(n)) => format!("[^{n}]"),
             Some(Inline::Ref { name, page: false }) => doc.bookmark_text(name),
             Some(_) => String::new(),

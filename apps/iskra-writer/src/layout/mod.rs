@@ -4,6 +4,7 @@
 //! printed is what was on screen. Units are points.
 
 pub mod fonts;
+pub mod math;
 
 use crate::doc::*;
 use cosmic_text::{Attrs, AttrsList, CacheKeyFlags, Family, FontSystem, Metrics, ShapeGlyph, ShapeLine, Shaping, Style as FStyle, Weight};
@@ -423,6 +424,10 @@ impl Engine {
             }
         }
         let shaped = ShapeLine::new(fs, &text, &list, Shaping::Advanced, 4);
+        let mut mboxes: HashMap<usize, Arc<math::B>> = HashMap::new();
+        fn math_box(fs: &mut FontSystem, cache: &mut HashMap<usize, Arc<math::B>>, i: usize, st: &RunStyle, m: &MathRef) -> Arc<math::B> {
+            cache.entry(i).or_insert_with(|| Arc::new(math::layout(fs, &m.tree, &st.family, st.size, st.color))).clone()
+        }
 
         // Words, in logical order.
         struct W {
@@ -442,6 +447,9 @@ impl Engine {
                     let mut adv = g.width(st.size);
                     if let Some(Inline::Image(img)) = &st.obj {
                         adv = if img.float.is_some() { 0.0 } else { img.w };
+                    }
+                    if let Some(Inline::Math(m)) = &st.obj {
+                        adv = math_box(fs, &mut mboxes, g.metadata, st, m).w;
                     }
                     let s = &text[g.start..g.end];
                     if s.contains(PAGE_BREAK) {
@@ -701,6 +709,16 @@ impl Engine {
                             objs.push(Obj { x: xx, w: img.w, h: img.h, off: start, media: img.media.clone() });
                             asc = asc.max(img.h);
                         }
+                    } else if let Some(Inline::Math(m)) = &st.obj {
+                        let mb = math_box(fs, &mut mboxes, g.metadata, st, m);
+                        for mg in &mb.glyphs {
+                            glyphs.push(G { x: xx + mg.x, dy: st.dy + mg.dy, start: start as u32, end: to_para(g.end) as u32, ..mg.clone() });
+                        }
+                        for d in &mb.decos {
+                            decos.push(Deco { x: xx + d.x, y: st.dy + d.y, ..d.clone() });
+                        }
+                        asc = asc.max(mb.asc - st.dy.min(0.0));
+                        desc = desc.max(mb.desc + st.dy.max(0.0));
                     } else if !*blank && *adv > 0.0 {
                         glyphs.push(G { font: g.font_id, weight: g.font_weight, flags: g.cache_key_flags, id: g.glyph_id, size: st.size, x: xx + g.x_offset * st.size, dy: st.dy - g.y_offset * st.size, adv: *adv, color: st.color, start: start as u32, end: to_para(g.end) as u32, kind: 0 });
                     }

@@ -176,6 +176,8 @@ pub enum Inline {
     Image(ImageRef),
     /// A text box, rectangle or ellipse floating on the page.
     Shape(ShapeRef),
+    /// An equation (Office Math, OMML) in the line, or on a line of its own.
+    Math(MathRef),
     /// A footnote reference: the note's story.
     Note(usize),
     /// Page number / page count fields.
@@ -197,6 +199,63 @@ pub struct ImageRef {
     /// None: inline in the line. Some: floats with text wrapping around it.
     pub float: Option<Float>,
     pub descr: Option<String>,
+}
+
+/// An equation. The OMML it was read from is kept as it was and written back, so nothing a
+/// layout does not understand is lost; `tree` is what the layout draws.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MathRef {
+    pub tree: Math,
+    /// `m:oMathPara`: an equation on its own line, centred.
+    pub display: bool,
+    /// The `m:oMath` or `m:oMathPara` element as XML.
+    pub raw: Arc<str>,
+}
+
+/// The parts of an equation that the layout knows (src/layout/math.rs).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Math {
+    /// Text of an `m:r`; `plain`: upright (numbers, function names), else letters are italic.
+    Run { text: String, plain: bool },
+    Row(Vec<Math>),
+    Frac { num: Box<Math>, den: Box<Math>, bar: bool },
+    Sup { base: Box<Math>, sup: Box<Math> },
+    Sub { base: Box<Math>, sub: Box<Math> },
+    SubSup { base: Box<Math>, sub: Box<Math>, sup: Box<Math> },
+    /// A root; `deg` is the index (cube root).
+    Rad { deg: Option<Box<Math>>, e: Box<Math> },
+    /// Sum, product, integral…: `chr` with limits (`above`: over and under it, else at its side).
+    Nary { chr: char, sub: Option<Box<Math>>, sup: Option<Box<Math>>, e: Box<Math> },
+    /// Brackets around items, separated by `sep`.
+    Delim { open: Option<char>, close: Option<char>, sep: char, items: Vec<Math> },
+    Matrix { rows: Vec<Vec<Math>> },
+    /// A function name (sin, lim) and its argument.
+    Func { name: Box<Math>, e: Box<Math> },
+    /// A mark above: `chr` (hat, arrow…), or a bar.
+    Acc { chr: char, e: Box<Math> },
+    Bar { e: Box<Math>, top: bool },
+}
+
+impl Math {
+    /// The equation as a line of text (for formats without equations and for searching).
+    pub fn linear(&self) -> String {
+        let l = |m: &Math| m.linear();
+        match self {
+            Math::Run { text, .. } => text.clone(),
+            Math::Row(v) => v.iter().map(l).collect(),
+            Math::Frac { num, den, .. } => format!("({})/({})", l(num), l(den)),
+            Math::Sup { base, sup } => format!("{}^({})", l(base), l(sup)),
+            Math::Sub { base, sub } => format!("{}_({})", l(base), l(sub)),
+            Math::SubSup { base, sub, sup } => format!("{}_({})^({})", l(base), l(sub), l(sup)),
+            Math::Rad { deg: Some(d), e } => format!("root({})(({}))", l(d), l(e)),
+            Math::Rad { deg: None, e } => format!("√({})", l(e)),
+            Math::Nary { chr, sub, sup, e } => format!("{chr}{}{} {}", sub.as_ref().map(|s| format!("_({})", l(s))).unwrap_or_default(), sup.as_ref().map(|s| format!("^({})", l(s))).unwrap_or_default(), l(e)),
+            Math::Delim { open, close, sep, items } => format!("{}{}{}", open.unwrap_or(' '), items.iter().map(l).collect::<Vec<_>>().join(&sep.to_string()), close.unwrap_or(' ')).trim().to_string(),
+            Math::Matrix { rows } => format!("[{}]", rows.iter().map(|r| r.iter().map(l).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>().join("; ")),
+            Math::Func { name, e } => format!("{} {}", l(name), l(e)),
+            Math::Acc { e, .. } | Math::Bar { e, .. } => l(e),
+        }
+    }
 }
 
 /// A DrawingML shape (`wps:wsp`): a rectangle, an ellipse or a text box. Always floats.

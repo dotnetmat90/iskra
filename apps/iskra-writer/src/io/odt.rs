@@ -777,6 +777,7 @@ impl Writer<'_> {
                 }
                 // ponytail: .odt has no text boxes here yet: their text stays, in the line.
                 Some(Inline::Shape(sh)) => Self::text(&mut piece, &self.doc.shape_text(sh)),
+                Some(Inline::Math(m)) => Self::text(&mut piece, &m.tree.linear()),
                 Some(Inline::Note(s)) => {
                     let mut body = String::new();
                     let mut class = "footnote";

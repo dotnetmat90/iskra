@@ -846,6 +846,7 @@ impl Writer<'_> {
                     piece += "}}";
                 }
                 // ponytail: .rtf has no text boxes here yet: their text stays, in the line.
+                Some(Inline::Math(m)) => esc(&mut piece, &m.tree.linear()),
                 Some(Inline::Shape(sh)) => {
                     piece.push(' ');
                     let t = self.doc.shape_text(sh);

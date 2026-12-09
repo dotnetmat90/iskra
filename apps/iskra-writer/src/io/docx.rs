@@ -476,6 +476,7 @@ impl<'a> Rd<'a> {
                         self.inline(i, part, rl, p, st, wrap, extra);
                     }
                 }
+                "oMath" | "oMathPara" => push_obj(p, Inline::Math(super::omml::equation(e)), wrap.clone()),
                 "bookmarkStart" => {
                     if let Some(n) = e.attr("name").filter(|n| *n != "_GoBack") {
                         push_obj(p, Inline::Bookmark(n.into()), wrap.clone());
@@ -1363,6 +1364,8 @@ impl<'a> Wr<'a> {
             match &r.obj {
                 Some(Inline::Image(img)) => s += &format!("<w:r>{rp}{}</w:r>", self.image(img, rels)),
                 Some(Inline::Shape(sh)) => s += &format!("<w:r>{rp}{}</w:r>", self.shape(sh, rels)),
+                // The equation as it was read (OMML sits in the paragraph, not in a run).
+                Some(Inline::Math(m)) => s += &m.raw,
                 Some(Inline::PageNum) => s += &format!(r#"<w:fldSimple w:instr=" PAGE "><w:r>{rp}<w:t>1</w:t></w:r></w:fldSimple>"#),
                 Some(Inline::PageCount) => s += &format!(r#"<w:fldSimple w:instr=" NUMPAGES "><w:r>{rp}<w:t>1</w:t></w:r></w:fldSimple>"#),
                 Some(Inline::Bookmark(n)) => {

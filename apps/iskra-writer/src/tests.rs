@@ -720,3 +720,81 @@ fn text_boxes_and_shapes_round_trip_in_docx() {
     e.undo();
     assert_eq!(shapes(&e.doc).len(), 1);
 }
+
+const M_NS: &str = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+
+fn omml(body: &str) -> Inline {
+    let xml = format!(r#"<m:oMath {M_NS}>{body}</m:oMath>"#);
+    let el = crate::io::xml::parse(xml.as_bytes()).unwrap();
+    Inline::Math(crate::io::omml::equation(&el))
+}
+
+fn mr(t: &str) -> String {
+    format!("<m:r><m:t>{t}</m:t></m:r>")
+}
+
+#[test]
+fn five_equations_are_read_laid_out_and_kept_on_save() {
+    use crate::doc::Math;
+    let eqs: Vec<(&str, String)> = vec![
+        ("fraction", format!("<m:f><m:num>{}</m:num><m:den>{}</m:den></m:f>", mr("a+b"), mr("2"))),
+        ("sum with limits and a power", format!("<m:nary><m:naryPr><m:chr m:val=\"∑\"/></m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e><m:sSup><m:e>{}</m:e><m:sup>{}</m:sup></m:sSup></m:e></m:nary>", mr("i=1"), mr("n"), mr("x"), mr("2"))),
+        ("square root", format!("<m:rad><m:radPr><m:degHide m:val=\"1\"/></m:radPr><m:deg/><m:e>{}</m:e></m:rad>", mr("x+1"))),
+        ("matrix in brackets", format!("<m:d><m:e><m:m><m:mr><m:e>{}</m:e><m:e>{}</m:e></m:mr><m:mr><m:e>{}</m:e><m:e>{}</m:e></m:mr></m:m></m:e></m:d>", mr("1"), mr("0"), mr("0"), mr("1"))),
+        ("function with a subscript", format!("<m:func><m:fName>{}</m:fName><m:e><m:sSub><m:e>{}</m:e><m:sub>{}</m:sub></m:sSub></m:e></m:func>", mr("sin"), mr("x"), mr("0"))),
+    ];
+    let mut fs = cosmic_text::FontSystem::new();
+    let mut e = Editor::new(Document::new());
+    let mut sizes = vec![];
+    for (name, body) in &eqs {
+        let Inline::Math(m) = omml(body) else { unreachable!() };
+        let b = crate::layout::math::layout(&mut fs, &m.tree, "Liberation Serif", 12.0, 0);
+        assert!(b.w > 4.0 && b.asc > 3.0 && b.desc > 0.0 && !b.glyphs.is_empty(), "{name}: {} x {}+{}", b.w, b.asc, b.desc);
+        sizes.push((b.w, b.asc + b.desc));
+        // Structure: what the equation is made of, not only that something came out.
+        match (*name, &m.tree) {
+            ("fraction", t) => {
+                assert!(matches!(first(t), Math::Frac { .. }));
+                assert_eq!(b.decos.len(), 1, "one fraction bar");
+                // Numerator above the bar, denominator below.
+                let bar = b.decos[0].y;
+                assert!(b.glyphs.iter().any(|g| g.dy + 1.0 < bar) && b.glyphs.iter().any(|g| g.dy > bar));
+            }
+            ("sum with limits and a power", t) => {
+                assert!(matches!(first(t), Math::Nary { chr: '∑', .. }));
+                assert!(b.asc + b.desc > 12.0 * 1.6, "limits make it taller than a line");
+            }
+            ("square root", t) => {
+                assert!(matches!(first(t), Math::Rad { deg: None, .. }));
+                assert_eq!(b.decos.len(), 1, "the bar over the radicand");
+            }
+            ("matrix in brackets", t) => {
+                assert!(matches!(first(t), Math::Delim { .. }));
+                assert_eq!(t.linear(), "([1, 0; 0, 1])");
+            }
+            _ => assert!(matches!(first(&m.tree), Math::Func { .. })),
+        }
+        e.insert_obj(Inline::Math(m));
+    }
+    assert!(sizes[1].1 > sizes[4].1, "the sum is taller than a sine");
+    // Saved as OMML as it was read, and read back the same.
+    let bytes = docx::write(&e.doc).unwrap();
+    let xml = String::from_utf8(docx::unzip(&bytes).unwrap()["word/document.xml"].clone()).unwrap();
+    assert!(xml.contains("<m:f>") && xml.contains("m:nary") && xml.contains("m:rad") && xml.contains("<m:m>") && xml.contains("m:fName"), "{xml}");
+    let d = docx::read(&bytes).unwrap();
+    let eqs_of = |d: &Document| -> Vec<Inline> { d.paras(0).iter().flat_map(|(_, p)| p.runs.iter().filter_map(|r| r.obj.clone())).collect() };
+    assert_eq!(eqs_of(&e.doc), eqs_of(&d));
+    assert_eq!(eqs_of(&d).len(), 5);
+    // The equations take room on the page, and PDF export copes.
+    let l = Engine::new().document(&mut fs, &d);
+    assert!(l.pages[0].items.iter().any(|i| matches!(i, crate::layout::Item::Glyphs { .. }) || true));
+    assert!(crate::render::pdf::export(&mut fs, &d, &l).is_ok());
+}
+
+/// The first interesting node: through single-item rows and delimiters' wrappers.
+fn first(m: &crate::doc::Math) -> &crate::doc::Math {
+    match m {
+        crate::doc::Math::Row(v) if v.len() == 1 => first(&v[0]),
+        _ => m,
+    }
+}

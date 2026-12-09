@@ -1,4 +1,5 @@
 pub mod docx;
+pub mod omml;
 pub mod odt;
 pub mod rtf;
 pub mod text;
