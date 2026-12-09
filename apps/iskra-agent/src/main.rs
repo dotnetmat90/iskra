@@ -78,7 +78,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             json!({"seconds": int("Longest recording, default 15; it stops at silence"), "keep_fillers": {"type": "boolean"}}), vec![]),
         ("search", "Search as the launcher does (Super): apps, open windows, a calculator and unit conversion (\"2*21\", \"10 km in mi\"), session actions, settings pages, files by name, URLs and web search; \"> cmd\" is a shell command. Each result says which tool call runs it (\"do\"); run=N runs result N now.",
             json!({"query": s("What to look for"), "run": int("Optional: run this result (index) at once")}), vec!["query"]),
-        ("session", "Lock the screen, or log out, restart or shut down (ask the user first for those).", json!({"action": {"type": "string", "enum": ["lock", "logout", "reboot", "poweroff"]}}), vec!["action"]),
+        ("session", "Lock the screen, put the computer to sleep (suspend), or log out, restart or shut down (ask the user first for those).", json!({"action": {"type": "string", "enum": ["lock", "suspend", "logout", "reboot", "poweroff"]}}), vec!["action"]),
         ("snapshots", "System snapshots (taken before every update) and hourly /home snapshots: id, when, kind, description, packages, which one is running.", json!({}), vec![]),
         ("snapshot_create", "Snapshot the system now, e.g. before a risky change. Kept until deleted. Asks the user for their password.",
             json!({"description": s("What it is for")}), vec![]),
@@ -665,6 +665,7 @@ fn session(action: &str) {
     let _ = match action {
         "reboot" => spawn("systemctl reboot"),
         "poweroff" => spawn("systemctl poweroff"),
+        "suspend" => spawn("systemctl suspend"),
         // cosmic-greeter's lock screen (session-start) answers logind's Lock.
         "lock" => spawn("loginctl lock-session \"$XDG_SESSION_ID\""),
         _ => spawn("loginctl terminate-session \"$XDG_SESSION_ID\""),

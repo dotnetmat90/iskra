@@ -67,6 +67,7 @@ const USER_SETTINGS: &str = "cosmic-settings users";
 /// `shutdown` waits a minute; systemctl acts at once.
 const POWEROFF: &str = "systemctl poweroff";
 const REBOOT: &str = "systemctl reboot";
+const SUSPEND: &str = "systemctl suspend";
 /// cosmic-greeter's lock screen (session-start) answers logind's Lock.
 const LOCK: &str = "loginctl lock-session";
 const SCREENSHOT: &str = "iskra-agent screenshot save_to=~/Pictures/";
@@ -1203,7 +1204,7 @@ impl App {
             // Under the top bar's numbers.
             Popup::Processes => ("iskra-processes", Anchor::TOP | Anchor::RIGHT, (400, 110 + PROCS as u32 * (ROW_H + 4))),
             // The start button's other menu (its right click).
-            Popup::Power => ("iskra-power", Anchor::BOTTOM | Anchor::LEFT, (190, 16 + 4 * ROW_H)),
+            Popup::Power => ("iskra-power", Anchor::BOTTOM | Anchor::LEFT, (190, 16 + 5 * ROW_H)),
             Popup::Menu(n) => {
                 left = self.above_tile(n, MENU_W);
                 let rows = self.menu_items(n).len() as u32;
@@ -1926,6 +1927,7 @@ impl App {
         let body = column![];
         let body = body.push(item(&self.icons.lock, "Lock", Message::Launch(LOCK.into())));
         let body = body
+            .push(item(&self.icons.moon, if polish() { "Uśpij" } else { "Sleep" }, Message::Launch(SUSPEND.into())))
             .push(item(&self.icons.logout, "Log out", Message::LogOut))
             .push(item(&self.icons.restart, "Restart", Message::Launch(REBOOT.into())))
             .push(item(&self.icons.power, "Shut down", Message::Launch(POWEROFF.into())));
