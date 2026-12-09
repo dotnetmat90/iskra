@@ -53,6 +53,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             json!({"nvidia": {"type": "string", "enum": ["proprietary", "open"]}}), vec!["nvidia"]),
         ("ai_ask", "Ask the user's chosen AI (Settings › AI: any provider, or a model on this computer) one question, for apps: a prompt, optional text and image files; json asks for a JSON-only answer. Returns {text, json}. Error no_key: AI is not set up (no provider, or no key).",
             json!({"prompt": s("What to do"), "text": s("The text to work on (a selection or document)"), "images": {"type": "array", "items": {"type": "string"}, "description": "Image file paths (PNG, JPEG, WebP, GIF)"}, "json": {"type": "boolean"}}), vec!["prompt"]),
+        ("ai_settings", "The AI switches: European AI only (eu_only), cloud use, the chosen models and which providers are European. With eu_only=true|false it changes European AI only: ask the user before turning it off, because that lets requests go to non-European providers.",
+            json!({"eu_only": {"type": "boolean", "description": "Turn European AI only on or off"}}), vec![]),
         ("open", "Open a URL in the browser or a file/folder in its app (xdg-open).", json!({"target": s("URL or absolute path")}), vec!["target"]),
         ("screenshot", "Take a screenshot of the whole screen, or of one window by id. Returns the image.",
             json!({"window_id": int("Optional window id"), "save_to": s("Optional file to also save the PNG to, or a folder ending in / (~/ is the home folder)")}), vec![]),
@@ -510,6 +512,7 @@ impl Daemon {
             "windows_app_logs" => iskra_run(&["logs", need("id")?]),
             "windows_app_uninstall" => iskra_run(&["uninstall", need("id")?]),
             "ai_ask" => ai::ask(p),
+            "ai_settings" => ai::settings(p),
             "install_options" => install_cli(&["list", "--json"], None),
             "install_keyboard" => install_cli(&["keyboard", need("layout")?], None),
             "install_plan" => install_cli(&["--config-stdin", "--json"], Some(p)),
@@ -872,12 +875,22 @@ fn main() {
             let mut params = Map::new();
             for kv in &args[1..] {
                 let (k, v) = kv.split_once('=').unwrap_or((kv, "true"));
+                // k=@- : the value is all of stdin, as text (a piped file is not one argument).
+                if v == "@-" {
+                    let mut text = String::new();
+                    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+                    params.insert(k.to_string(), json!(text));
+                    continue;
+                }
                 let v = serde_json::from_str::<Value>(v).ok().filter(|v| !v.is_string()).unwrap_or_else(|| json!(v));
                 params.insert(k.to_string(), v);
             }
             match call(tool, Value::Object(params)) {
+                // The terminal `ai` command: the answer itself, not JSON.
+                Ok(v) if tool == "ai_ask" && v["json"].is_null() => println!("{}", v["text"].as_str().unwrap_or_default()),
                 Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap()),
                 Err(e) => {
+                    let e = if e == "no_key" { "AI is not set up. Open Settings › AI to choose a provider and add a key (or use a model on this computer).".to_string() } else { e };
                     eprintln!("iskra-agent: {e}");
                     std::process::exit(1);
                 }

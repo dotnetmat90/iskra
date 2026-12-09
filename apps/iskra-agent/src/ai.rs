@@ -10,7 +10,9 @@ use std::path::PathBuf;
 /// set up; otherwise a sentence for the app to show.
 pub fn ask(p: &Map<String, Value>) -> Result<Value, String> {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let prompt = p.get("prompt").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("missing prompt")?;
+    // From a shell, `text=42` or `text={...}` arrives parsed: take its text back.
+    let string = |k: &str| p.get(k).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string));
+    let prompt = string("prompt").filter(|s| !s.trim().is_empty()).ok_or("missing prompt")?;
     let images: Vec<PathBuf> = p
         .get("images")
         .and_then(Value::as_array)
@@ -19,8 +21,25 @@ pub fn ask(p: &Map<String, Value>) -> Result<Value, String> {
         .filter_map(Value::as_str)
         .map(|path| path.strip_prefix("~/").map_or_else(|| path.into(), |rest| home.join(rest)))
         .collect();
-    let text = p.get("text").and_then(Value::as_str);
+    let text = string("text");
     let want_json = p.get("json").and_then(Value::as_bool) == Some(true);
-    let a = iskra_ai::ask(Job::Quick, prompt, text, &images, want_json)?;
+    let a = iskra_ai::ask(Job::Quick, &prompt, text.as_deref(), &images, want_json)?;
     Ok(json!({"text": a.text, "json": a.json}))
+}
+
+/// `ai_settings`: the AI switches as they are now; with `eu_only=true|false`, changes European AI
+/// only (Settings › AI has the same switch). Nothing here holds or shows a key.
+pub fn settings(p: &Map<String, Value>) -> Result<Value, String> {
+    let mut cfg = iskra_ai::Config::load()?;
+    if let Some(on) = p.get("eu_only").and_then(Value::as_bool) {
+        cfg.use_.eu_only = on;
+        cfg.save()?;
+    }
+    Ok(json!({
+        "eu_only": cfg.use_.eu_only,
+        "cloud": cfg.use_.cloud,
+        "assistant": cfg.use_.chat,
+        "quick": cfg.use_.quick,
+        "providers": cfg.providers.iter().map(|p| json!({"id": p.id, "european": p.eu_ok(), "local": p.is_local()})).collect::<Vec<_>>(),
+    }))
 }
