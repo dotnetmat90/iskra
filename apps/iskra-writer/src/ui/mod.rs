@@ -4,6 +4,7 @@ mod chrome;
 mod i18n;
 use i18n::{tr, trf};
 mod files;
+pub mod ruler;
 #[path = "../../../iskra-photos/src/ai.rs"]
 mod ai;
 #[path = "../../../iskra-photos/src/ipc.rs"]
@@ -115,6 +116,7 @@ pub enum Action {
     Track,
     Spelling,
     Markup,
+    Ruler,
     Accept,
     Reject,
     AcceptAll,
@@ -213,6 +215,7 @@ pub enum Message {
     ReplaceText(String),
     FindCase(bool),
     FindWord(bool),
+    Ruler(ruler::Edit),
     FindRegex(bool),
     FindNext(bool),
     ReplaceOne,
@@ -341,6 +344,7 @@ pub struct App {
     ai_waiting: Option<ipc::Req>,
     /// Format painter: the formatting to put on the next selection.
     painter: Option<CharProps>,
+    ruler: bool,
     /// Template thumbnails, rendered when the gallery first opens (built-in by id, user ones by path).
     thumbs: HashMap<String, cosmic::widget::image::Handle>,
 }
@@ -1000,6 +1004,7 @@ impl App {
                 self.status = if on { tr("Tracking changes").into() } else { tr("Not tracking changes").into() };
             }
             Spelling => self.spell_on = !self.spell_on,
+            Ruler => self.ruler = !self.ruler,
             Markup => {
                 let on = !self.eng.markup();
                 self.eng.set_markup(on);
@@ -1342,6 +1347,7 @@ impl cosmic::Application for App {
             ai_sel: None,
             ai_waiting: None,
             painter: None,
+            ruler: true,
             thumbs: HashMap::new(),
         };
         app.cache.lock().unwrap().raster.paper = Some(style::PAPER_RGB);
@@ -1659,6 +1665,17 @@ impl cosmic::Application for App {
                 self.opts.case = c;
                 self.hits = self.run_find();
             }
+            Message::Ruler(e) => {
+                match e {
+                    ruler::Edit::Indents(i) => self.ed.set_para(|p| {
+                        p.indent_left = Some(i.left);
+                        p.indent_first = Some(i.first);
+                        p.indent_right = Some(i.right);
+                    }),
+                    ruler::Edit::Tabs(t) => self.ed.set_para(|p| p.tabs = Some(t.clone())),
+                }
+                return self.after_edit();
+            }
             Message::FindWord(c) => {
                 self.opts.word = c;
                 self.hits = self.run_find();
@@ -1893,7 +1910,7 @@ impl cosmic::Application for App {
     fn view(&self) -> Element<'_, Message> {
         let pages = PageView { layout: &self.layout, media: &self.ed.doc.media, cache: &self.cache, zoom: self.zoom, overlay: self.overlay(), hide: self.dialog.is_some(), on_input: Box::new(Message::Input), id: PAGE_ID.clone() };
         let area = widget::scrollable(Element::from(pages)).id(SCROLL_ID.clone()).on_scroll(Message::Scrolled).width(Length::Fill).height(Length::Fill);
-        let bg = container(area).width(Length::Fill).height(Length::Fill).class(style::surface(style::BG, 0.0, None));
+        let bg = container(widget::Column::new().push_maybe(self.ruler()).push(area)).width(Length::Fill).height(Length::Fill).class(style::surface(style::BG, 0.0, None));
         let body = widget::Row::new().push(bg).push_maybe(self.side_panel());
         widget::Column::new().push(self.toolbar()).push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::surface(style::LINE, 0.0, None))).push(body).into()
     }

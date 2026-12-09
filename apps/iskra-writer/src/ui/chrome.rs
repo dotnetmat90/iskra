@@ -83,6 +83,7 @@ const LABELS: &[(Action, &str)] = {
         (Track, "Track changes"),
         (Spelling, "Check spelling"),
         (Markup, "Show markup"),
+        (Ruler, "Ruler"),
         (Accept, "Accept"),
         (Reject, "Reject"),
         (AcceptAll, "Accept all"),
@@ -390,7 +391,7 @@ impl App {
             }
             _ => {
                 v.push(group(tr("Zoom"), row(vec![big(style::ZOOM_OUT, ZoomOut, false, true), big(style::FIT, ZoomReset, self.zoom == 1.0, true), big(style::ZOOM_IN, ZoomIn, false, true)])));
-                v.push(group(tr("Show"), row(vec![big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true), big(style::INFO, Info, panel_on(Panel::Info), true)])));
+                v.push(group(tr("Show"), row(vec![big(style::PANEL_RIGHT, Review, panel_on(Panel::Review), true), big(style::INFO, Info, panel_on(Panel::Info), true), big(style::RULER, Ruler, self.ruler, true)])));
             }
         }
         v
@@ -515,6 +516,26 @@ impl App {
             .push(small(format!("{:.0} %", self.zoom * 100.0), Message::Act(Action::ZoomReset)))
             .push(small("+".into(), Message::Act(Action::ZoomIn)));
         widget::Column::new().push(container(widget::space::horizontal().height(Length::Fixed(1.0))).width(Length::Fill).class(style::surface(style::LINE, 0.0, None))).push(container(row).width(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None))).into()
+    }
+
+    /// The ruler above the pages, for the paragraph at the caret and the page it is on.
+    pub(super) fn ruler(&self) -> Option<Element<'_, Message>> {
+        if !self.ruler || self.layout.pages.is_empty() {
+            return None;
+        }
+        let page = self.layout.caret(&self.ed.sel.focus).map(|c| c.0).unwrap_or_else(|| self.current_page()).min(self.layout.pages.len() - 1);
+        let s = &self.layout.pages[page].setup;
+        let pp = self.ed.doc.resolve_para(self.ed.para(&self.ed.sel.focus)).0;
+        let r = ruler::Ruler {
+            page_w: s.width,
+            margin_l: s.margin[3],
+            margin_r: s.margin[1],
+            zoom: self.zoom,
+            ind: ruler::Indents { left: pp.indent_left.unwrap_or(0.0), first: pp.indent_first.unwrap_or(0.0), right: pp.indent_right.unwrap_or(0.0) },
+            tabs: pp.tabs.unwrap_or_default(),
+            on_edit: Box::new(Message::Ruler),
+        };
+        Some(widget::Row::new().push(Element::from(r)).into())
     }
 
     /// The 340 px right side panel, when one is open.

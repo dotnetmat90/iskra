@@ -659,3 +659,25 @@ fn regex_find_and_replace() {
     // A bad expression is an error, not a panic.
     assert!(e.find("(", regex).is_err());
 }
+
+#[test]
+fn ruler_first_line_drag_of_one_cm_is_567_twips_in_the_docx() {
+    use crate::ui::ruler::{self, Geometry, Indents, Marker};
+    let g = Geometry { page_x: 120.0, scale: crate::ui::page::PX, margin_l: 70.9, text_w: 453.5 };
+    let from = g.x(0.0);
+    let to = from + ruler::CM * g.scale;
+    let ind = ruler::drag(Indents { left: 0.0, first: 0.0, right: 0.0 }, Marker::First, g.pt(to), g.text_w);
+    let mut e = Editor::new(Document::new());
+    e.insert_text("Akapit z wcięciem");
+    e.set_para(|p| {
+        p.indent_left = Some(ind.left);
+        p.indent_first = Some(ind.first);
+        p.indent_right = Some(ind.right);
+    });
+    let zip = docx::unzip(&docx::write(&e.doc).unwrap()).unwrap();
+    let xml = String::from_utf8(zip["word/document.xml"].clone()).unwrap();
+    assert!(xml.contains(r#"w:firstLine="567""#), "{xml}");
+    // One undo step undoes the whole drag.
+    e.undo();
+    assert!(e.doc.paras(0)[0].1.props.indent_first.is_none());
+}
