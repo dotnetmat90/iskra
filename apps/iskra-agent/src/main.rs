@@ -9,6 +9,7 @@
 //! See docs/LINUX-DESKTOP.md ("For AI agents").
 
 mod ai;
+mod brightness;
 mod capture;
 mod clip;
 mod keys;
@@ -22,7 +23,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -71,6 +72,8 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("wait_for_change", "Wait until the window list changes (or timeout); returns the new state and its generation.",
             json!({"gen": int("Generation you last saw"), "timeout_s": int("Seconds, at most 60")}), vec![]),
         ("volume", "Get the output volume, or set it (0-100).", json!({"set": int("New volume in percent")}), vec![]),
+        ("brightness", "Get the screen brightness (%), or change it by step (+5, -5) or set it with percent. Never below 1%.",
+            json!({"step": int("Percent to add or subtract, e.g. 5 or -5"), "percent": int("New brightness in percent (1-100)")}), vec![]),
         ("dictate", "Record speech from the microphone and return it as text (Whisper, on this machine).",
             json!({"seconds": int("Longest recording, default 15; it stops at silence"), "keep_fillers": {"type": "boolean"}}), vec![]),
         ("search", "Search as the launcher does (Super): apps, open windows, a calculator and unit conversion (\"2*21\", \"10 km in mi\"), session actions, settings pages, files by name, URLs and web search; \"> cmd\" is a shell command. Each result says which tool call runs it (\"do\"); run=N runs result N now.",
@@ -465,6 +468,7 @@ impl Daemon {
                 let v: f64 = out.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
                 Ok(json!({"volume": (v * 100.0).round(), "muted": out.contains("MUTED")}))
             }
+            "brightness" => brightness_tool(p),
             "dictate" => {
                 let secs = int("seconds").unwrap_or(15).clamp(1, 120).to_string();
                 let mut args = vec!["listen", "--seconds", &secs];
@@ -778,7 +782,17 @@ fn lines(conn: UnixStream, mut answer: impl FnMut(&str) -> String) {
 }
 
 /// One call to the daemon.
+/// `step=+5` reaches here as a string (only "-5" parses as a number).
+fn brightness_tool(p: &Map<String, Value>) -> Result<Value, String> {
+    let step = p.get("step").and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()));
+    brightness::call(Path::new("/sys/class/backlight"), step, p.get("percent").and_then(Value::as_i64))
+}
+
 fn call(tool: &str, params: Value) -> Result<Value, String> {
+    // The keys must work without the daemon: sysfs and logind need no Wayland.
+    if tool == "brightness" {
+        return brightness_tool(params.as_object().ok_or("bad params")?);
+    }
     let mut conn = UnixStream::connect(runtime().join("iskra-agent.sock")).map_err(|e| format!("iskra-agent daemon: {e}"))?;
     conn.write_all(format!("{}\n", json!({"tool": tool, "params": params})).as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
