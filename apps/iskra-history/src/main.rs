@@ -24,7 +24,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use history::{Entry, Focus, History, Plan};
@@ -103,9 +103,16 @@ struct Daemon {
     store: Mutex<Store>,
     /// When the oldest unsaved change was made (0: nothing waiting).
     dirty_at: AtomicU64,
+    /// Wakes the ticker when something it waits for may have changed.
+    wake: (Mutex<bool>, Condvar),
 }
 
 impl Daemon {
+    fn kick(&self) {
+        *self.wake.0.lock().unwrap() = true;
+        self.wake.1.notify_one();
+    }
+
     /// Appends what changed to the log (and compacts it when it is mostly stale lines).
     fn flush(&self) {
         let mut h = self.h.lock().unwrap();
@@ -157,6 +164,8 @@ impl Daemon {
             }
             e.thumb |= thumb;
         }
+        drop(h);
+        self.kick();
     }
 
     /// The window list changed (on the Wayland thread).
@@ -186,6 +195,7 @@ impl Daemon {
             drop(h);
             self.committed(done);
         }
+        self.kick();
     }
 
     /// A new window: is it one we relaunched? Then it takes the entry's place, workspace and state.
@@ -364,7 +374,7 @@ fn serve() {
     let mut h = History::new(entries, MAX_ENTRIES);
     h.deny = load_deny();
     h.paused = dir.join("paused").exists();
-    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]), store: Mutex::new(store), dirty_at: AtomicU64::new(0) });
+    let d = Arc::new(Daemon { wl: Arc::new(wl::Shared::default()), h: Mutex::new(h), launches: Mutex::new(vec![]), store: Mutex::new(store), dirty_at: AtomicU64::new(0), wake: (Mutex::new(false), Condvar::new()) });
     {
         let d2 = d.clone();
         let wl = d.wl.clone();
@@ -384,26 +394,45 @@ fn serve() {
             std::process::exit(0);
         });
     }
-    // The ticker: commits a focus once it has lasted a second; reloads the deny list when edited.
+    // The ticker: commits a focus once it has lasted a second, saves changes, reloads the deny
+    // list when edited. It sleeps until the next of those is due, or until a window change wakes it,
+    // so an idle desktop costs nothing.
     {
         let d = d.clone();
         std::thread::spawn(move || {
             let mtime = || std::fs::metadata(deny_file()).and_then(|m| m.modified()).ok();
             let mut seen = mtime();
             loop {
-                std::thread::sleep(Duration::from_millis(250));
+                let t = now();
+                let due = {
+                    let h = d.h.lock().unwrap();
+                    let mut due = h.next_commit();
+                    if h.dirty() {
+                        let first = match d.dirty_at.load(Ordering::Relaxed) {
+                            0 => {
+                                d.dirty_at.store(t, Ordering::Relaxed);
+                                t
+                            }
+                            first => first,
+                        };
+                        due = Some(due.map_or(first + SAVE_EVERY_MS, |c| c.min(first + SAVE_EVERY_MS)));
+                    }
+                    due
+                };
+                // Nothing due: sleep a day.
+                let wait = Duration::from_millis(due.map_or(86_400_000, |at| at.saturating_sub(t)));
+                let (mut woken, _) = d.wake.1.wait_timeout_while(d.wake.0.lock().unwrap(), wait, |woken| !*woken).unwrap();
+                *woken = false;
+                drop(woken);
                 if mtime() != seen {
                     seen = mtime();
                     d.h.lock().unwrap().deny = load_deny();
                 }
                 let done = d.h.lock().unwrap().tick(now());
                 d.committed(done);
-                if d.h.lock().unwrap().dirty() {
-                    let t = now();
-                    match d.dirty_at.compare_exchange(0, t, Ordering::Relaxed, Ordering::Relaxed) {
-                        Err(first) if t.saturating_sub(first) >= SAVE_EVERY_MS => d.flush(),
-                        _ => {}
-                    }
+                let first = d.dirty_at.load(Ordering::Relaxed);
+                if first != 0 && now().saturating_sub(first) >= SAVE_EVERY_MS {
+                    d.flush();
                 }
             }
         });

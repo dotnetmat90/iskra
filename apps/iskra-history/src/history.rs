@@ -148,6 +148,11 @@ impl History {
         done
     }
 
+    /// When the pending focus will have lasted FLICKER_MS (ms since the epoch), if there is one.
+    pub fn next_commit(&self) -> Option<u64> {
+        self.pending.as_ref().map(|(_, since)| since + FLICKER_MS)
+    }
+
     /// Commits the pending focus once it has lasted FLICKER_MS.
     pub fn tick(&mut self, now: u64) -> (Option<u64>, Vec<u64>) {
         let Some((f, since)) = self.pending.take_if(|(_, since)| now.saturating_sub(*since) >= FLICKER_MS) else {
