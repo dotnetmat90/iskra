@@ -2,7 +2,7 @@
 //! (flickers under FLICKER_MS don't), a Back/Forward cursor walks them, and `plan` decides how an
 //! entry comes back (activate the open window, or relaunch with its saved state).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -353,15 +353,17 @@ impl History {
         }
     }
 
-    /// Newest first, filtered: since (ms), app (substring of app_id), query (title or app).
-    pub fn list(&self, since: u64, app: &str, query: &str) -> Vec<&Entry> {
+    /// Newest first, filtered: since (ms), app (substring of app_id), query (title or app); only
+    /// entries before id `before`, at most `limit`. Stops reading as soon as it has them.
+    pub fn list(&self, since: u64, app: &str, query: &str, before: u64, limit: usize) -> Vec<&Entry> {
         let (app, q) = (app.to_lowercase(), query.to_lowercase());
         self.entries
             .iter()
             .rev()
-            .filter(|e| e.until >= since)
-            .filter(|e| e.app_id.to_lowercase().contains(&app))
+            .filter(|e| e.id < before && e.until >= since)
+            .filter(|e| app.is_empty() || e.app_id.to_lowercase().contains(&app))
             .filter(|e| q.is_empty() || e.title.to_lowercase().contains(&q) || e.app_id.to_lowercase().contains(&q))
+            .take(limit)
             .collect()
     }
 }
@@ -456,12 +458,15 @@ pub fn moments(entries: &[Entry]) -> Vec<Moment> {
 
 /// Closed windows, newest first, one per app and title. `open(window, app_id)` as for `plan`.
 pub fn closed(entries: &[Entry], open: impl Fn(&str, &str) -> bool) -> Vec<&Entry> {
+    // The (app, title) pairs that have a window open now: not "closed".
+    let live: HashSet<(&str, &str)> =
+        entries.iter().filter(|e| !e.window.is_empty() && open(&e.window, &e.app_id)).map(|e| (e.app_id.as_str(), e.title.as_str())).collect();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut out: Vec<&Entry> = vec![];
     for e in entries.iter().rev() {
+        let key = (e.app_id.as_str(), e.title.as_str());
         let gone = e.window.is_empty() || !open(&e.window, &e.app_id);
-        let seen = out.iter().any(|o| o.app_id == e.app_id && o.title == e.title)
-            || entries.iter().any(|o| o.app_id == e.app_id && o.title == e.title && !o.window.is_empty() && open(&o.window, &o.app_id));
-        if gone && !seen {
+        if gone && !live.contains(&key) && seen.insert(key) {
             out.push(e);
         }
     }
@@ -671,6 +676,18 @@ mod tests {
         assert_eq!(ms[0].windows, [1, 2]);
         assert_eq!((ms[1].start, ms[1].end), (33 * m, 55 * m));
         assert_eq!(ms[1].label, "Reading NLnet call");
+    }
+
+    #[test]
+    fn list_pages_newest_first() {
+        let es: Vec<Entry> = (1..=10).map(|i| at(i, if i % 2 == 0 { "even" } else { "odd" }, &format!("t{i}"), i * 10, i * 10 + 5)).collect();
+        let h = History::new(es, 100);
+        let ids = |v: Vec<&Entry>| v.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(h.list(0, "", "", u64::MAX, 3)), [10, 9, 8]);
+        assert_eq!(ids(h.list(0, "", "", 8, 3)), [7, 6, 5]);
+        assert_eq!(ids(h.list(0, "even", "", u64::MAX, 100)), [10, 8, 6, 4, 2]);
+        assert_eq!(ids(h.list(0, "", "T3", u64::MAX, 100)), [3]);
+        assert_eq!(ids(h.list(80, "", "", u64::MAX, 100)), [10, 9, 8]);
     }
 
     #[test]

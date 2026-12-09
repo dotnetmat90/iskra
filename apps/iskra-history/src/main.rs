@@ -109,7 +109,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
     let s = |d: &str| json!({"type": "string", "description": d});
     vec![
         ("history_list", "The user's window history, newest first: id, time and until (ms since epoch), app_id, title, workspace, open (still open), saved (pid, argv, cwd, file, url, command) and thumb (PNG path).",
-            json!({"since": int("Only entries seen since this time (ms since epoch)"), "app": s("Only this app (substring of app_id)"), "query": s("Search titles and app ids"), "limit": int("At most this many, default 50")}), vec![]),
+            json!({"since": int("Only entries seen since this time (ms since epoch)"), "app": s("Only this app (substring of app_id)"), "query": s("Search titles and app ids"), "limit": int("At most this many, default 50"), "before": int("Only entries older than this entry id (to page back through a long history)")}), vec![]),
         ("history_back", "Go back to the previous window in the history (activates it, or reopens it with its file, folder, URL or directory).", json!({}), vec![]),
         ("history_forward", "Go forward again after history_back.", json!({}), vec![]),
         ("history_restore", "Bring back one history entry by id (activate its window, or relaunch the app with its saved state), or every window of a moment.", json!({"id": int("Entry id from history_list"), "moment": int("Moment id (an entry's moment in history_list)")}), vec![]),
@@ -359,19 +359,21 @@ impl Daemon {
                 let h = self.h.lock().unwrap();
                 let windows = self.wl.windows.lock().unwrap().clone();
                 let is_open = |w: &str, a: &str| windows.iter().any(|x| x.identifier == w && x.app_id == a);
-                // Which moment each entry belongs to, and the closed windows (one per app and title).
-                let moments = history::moments(&h.entries);
-                let moment_of = |id: u64| moments.iter().find(|m| m.entries.contains(&id)).map(|m| m.id);
-                let closed: Vec<u64> = history::closed(&h.entries, is_open).into_iter().map(|e| e.id).collect();
-                let list: Vec<Value> = h
-                    .list(int("since").unwrap_or(0), st("app"), st("query"))
+                let page = h.list(int("since").unwrap_or(0), st("app"), st("query"), int("before").unwrap_or(u64::MAX), int("limit").unwrap_or(50) as usize);
+                // Moments and closed windows are worked out over the stretch of history the page
+                // covers (from its oldest entry to the newest), not over all of it.
+                let from = page.last().and_then(|e| h.entries.binary_search_by_key(&e.id, |x| x.id).ok());
+                let tail = from.map_or(&h.entries[..0], |from| &h.entries[from..]);
+                let moments = history::moments(tail);
+                let moment_of: HashMap<u64, u64> = moments.iter().flat_map(|m| m.entries.iter().map(|e| (*e, m.id))).collect();
+                let closed: Vec<u64> = history::closed(tail, is_open).into_iter().map(|e| e.id).collect();
+                let list: Vec<Value> = page
                     .into_iter()
-                    .take(int("limit").unwrap_or(50) as usize)
                     .map(|e| {
                         let open = is_open(&e.window, &e.app_id);
                         let mut v = json!({"id": e.id, "time": e.time, "until": e.until, "app_id": e.app_id, "title": e.title,
                                            "workspace": e.workspace, "maximized": e.maximized, "open": open, "saved": e.saved,
-                                           "category": history::category(&e.app_id), "moment": moment_of(e.id)});
+                                           "category": history::category(&e.app_id), "moment": moment_of.get(&e.id)});
                         if e.thumb {
                             v["thumb"] = json!(thumb_file(e.id));
                         }

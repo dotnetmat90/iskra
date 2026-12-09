@@ -121,6 +121,8 @@ struct Ui {
     summarizing: Option<mpsc::Receiver<String>>,
     /// Closed windows, newest first, one per app and title (history::closed).
     closed: Vec<u64>,
+    /// The older cards, loaded in the background once the newest page is on screen.
+    later: Option<mpsc::Receiver<Vec<Card>>>,
 }
 
 fn ease(t: f32) -> f32 {
@@ -233,12 +235,17 @@ fn app_name(app_id: &str) -> String {
 
 impl Ui {
     fn filter(&mut self) {
+        self.refilter();
+        self.sel = 0;
+        self.scroll_to = 0.0;
+    }
+
+    /// The cards that match the query, keeping the selection and scroll where they are.
+    fn refilter(&mut self) {
         let q = self.query.to_lowercase();
         self.shown = (0..self.cards.len())
             .filter(|&i| q.is_empty() || self.cards[i].title.to_lowercase().contains(&q) || self.cards[i].app.to_lowercase().contains(&q))
             .collect();
-        self.sel = 0;
-        self.scroll_to = 0.0;
     }
 
     /// The width left of the side column.
@@ -482,6 +489,11 @@ impl Ui {
     }
 
     fn draw(&mut self, pix: &mut Pixmap, clip: &Mask) {
+        if let Some(older) = self.later.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.later = None;
+            self.cards.extend(older);
+            self.refilter();
+        }
         let s = self.scale as f32;
         let ts = Transform::from_scale(s, s);
         let now = crate::now();
@@ -902,16 +914,11 @@ impl W {
     }
 }
 
-pub fn run() {
-    let bench = std::env::var_os("ISKRA_HISTORY_BENCH").map(|_| Instant::now());
-    let list = match crate::call("history_list", json!({"limit": 400})) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("iskra-history: {e}");
-            std::process::exit(1);
-        }
-    };
-    let cards: Vec<Card> = list["entries"]
+/// The newest entries come first; the rest of the history follows in the background.
+const FIRST_PAGE: usize = 500;
+
+fn cards_of(list: &Value) -> Vec<Card> {
+    list["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -926,7 +933,22 @@ pub fn run() {
             open: e["open"].as_bool().unwrap_or(false),
             thumb: e["thumb"].as_str().map(String::from),
         })
-        .collect();
+        .collect()
+}
+
+pub fn run() {
+    let bench = std::env::var_os("ISKRA_HISTORY_BENCH").map(|_| Instant::now());
+    let list = match crate::call("history_list", json!({"limit": FIRST_PAGE})) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("iskra-history: {e}");
+            std::process::exit(1);
+        }
+    };
+    let cards = cards_of(&list);
+    // A full first page means there may be more: fetch the rest while the first frames are drawn.
+    let rest = (cards.len() == FIRST_PAGE).then(|| cards.last().map_or(0, |c| c.id));
+    let (tx, rx) = mpsc::channel();
     let fonts = Fonts {
         regular: font("Inter:weight=80", 420.0).or_else(|| font("sans", 400.0)).expect("no font (fc-match)"),
         bold: font("Inter:weight=180", 620.0).or_else(|| font("sans:bold", 700.0)).expect("no font (fc-match)"),
@@ -955,6 +977,7 @@ pub fn run() {
         summary: None,
         summarizing: None,
         closed: list["closed"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect(),
+        later: rest.map(|_| rx),
     };
     ui.filter();
 
@@ -971,6 +994,17 @@ pub fn run() {
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(lsurf::KeyboardInteractivity::Exclusive);
     surface.commit();
+    if let Some(before) = rest {
+        // The reply wakes the event loop (a sync callback), which then draws the new cards.
+        let (conn, qh) = (conn.clone(), qh.clone());
+        std::thread::spawn(move || {
+            if let Ok(more) = crate::call("history_list", json!({"limit": 10_000_000, "before": before})) {
+                let _ = tx.send(cards_of(&more));
+                conn.display().sync(&qh, ());
+                let _ = conn.flush();
+            }
+        });
+    }
     let mut w = W { ui, keys: Keys::default(), surface, shm, seat_done: false, bufs: vec![], pix: None, clip: None, scratch: vec![], configured: false, frame_pending: false, closed: false, bench };
     while w.ui.quit == Quit::No && !w.closed {
         if queue.blocking_dispatch(&mut w).is_err() {
