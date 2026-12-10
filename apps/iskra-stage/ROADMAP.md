@@ -212,3 +212,9 @@ Limits of what is built so far, to remove before v1 (the task that does it in br
 - Paste takes the clipboard's tab-separated text (what Grid copies) or semicolon-separated text; HTML tables on the clipboard are not read. Tables are capped at 20 x 8 cells.
 - Charts: bar (column), line and pie, values written into the chart part (no embedded workbook, so PowerPoint shows them but cannot edit their data). Other chart types in a deck stay as they are and show as a grey box.
 - Undoing a chart insert leaves its (unused) chart part and relationship in the package until the slide is deleted.
+
+## T6.7 notes
+
+- "Draft slides" asks iskra-agent's `ai_ask` with `json=true`; slides are only made from the JSON (`[{layout, title, bullets[], notes}]`, or an object with `slides`). Free text gives the message "The AI did not answer with slides." The European-AI-only switch and the provider choice are applied by the agent, not by Stage; its refusal text is shown as it comes.
+- Source text: the clipboard (copy in Writer), else the deck's own text as an outline. No direct read of a Writer file yet.
+- Tested with a stub answer in `draft::tests` (the same shape a stub provider returns); on the test VM the real path reaches the agent and stops at "Could not reach Ollama" (no provider set up there).

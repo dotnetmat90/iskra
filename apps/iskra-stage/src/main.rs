@@ -1,5 +1,8 @@
 //! Iskra Stage: presentations. `iskra-stage [FILE.pptx]`. AI agents drive it through
 //! $XDG_RUNTIME_DIR/iskra-stage.sock (ipc.rs), which iskra-agent's stage_* tools will use.
+#[path = "../../iskra-photos/src/ai.rs"]
+#[allow(dead_code)]
+mod ai;
 #[path = "../../iskra-photos/src/ipc.rs"]
 mod ipc;
 #[path = "../../iskra-photos/src/style.rs"]
@@ -8,6 +11,7 @@ mod style;
 
 mod anim;
 mod chart;
+mod draft;
 mod fonts;
 mod i18n;
 mod io;

@@ -34,6 +34,13 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 pub const PL: &[(&str, &str)] = &[
     ("Open", "Otwórz"),
     ("Save", "Zapisz"),
+    ("AI", "AI"),
+    ("Draft slides", "Szkic slajdów"),
+    ("Makes slides from the text you copied (for example in Writer), or from this deck's text.", "Tworzy slajdy ze skopiowanego tekstu (np. z Writera) albo z tekstu tej prezentacji."),
+    ("There is no text to make slides from.", "Nie ma tekstu, z którego można zrobić slajdy."),
+    ("Asking the AI…", "Pytam AI…"),
+    ("{} slides added.", "Dodano slajdów: {}."),
+    ("Add your AI key in Settings › AI", "Dodaj klucz AI w Ustawienia › AI"),
     ("From Grid", "Z Grida"),
     ("Copy a range in Grid, then choose what to make.", "Skopiuj zakres w Gridzie, potem wybierz, co wstawić."),
     ("Table", "Tabela"),

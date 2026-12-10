@@ -103,6 +103,9 @@ pub enum Msg {
     NotesAction(text_editor::Action),
     DeleteShape,
     Z(bool),
+    DraftAsk,
+    DraftText(Option<String>),
+    Drafted(Result<Vec<crate::draft::DraftSlide>, String>),
     Paste(Paste),
     Pasted(Paste, Option<String>),
     SetTrans(Option<anim::TKind>),
@@ -140,6 +143,7 @@ pub struct App {
     show: Option<Running>,
     picking: bool,
     new_dlg: bool,
+    drafting: bool,
     new_theme: usize,
     fps: Option<crate::present::Fps>,
 }
@@ -371,6 +375,7 @@ impl Application for App {
             show: None,
             picking: false,
             new_dlg: false,
+            drafting: false,
             new_theme: 0,
             fps: present::fps_wanted().then(Default::default),
             status: String::new(),
@@ -447,6 +452,39 @@ impl Application for App {
                 self.path = None;
                 self.go(0);
                 return self.retitle();
+            }
+            Msg::DraftAsk => {
+                if !self.drafting {
+                    return cosmic::iced::clipboard::read().map(|t| cosmic::Action::App(Msg::DraftText(t)));
+                }
+            }
+            Msg::DraftText(t) => {
+                self.commit();
+                let src = t.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| crate::draft::outline(&self.deck));
+                if src.trim().is_empty() {
+                    self.status = tr("There is no text to make slides from.").to_string();
+                    return Task::none();
+                }
+                self.drafting = true;
+                self.status = tr("Asking the AI…").to_string();
+                return cosmic::task::future(async move { Msg::Drafted(ipc::blocking(move || crate::draft::run(&src, |p, t| crate::ai::ask(p, Some(t), &[], true))).await) });
+            }
+            Msg::Drafted(r) => {
+                self.drafting = false;
+                match r {
+                    Ok(drafts) => {
+                        self.commit();
+                        let mut at = self.cur + 1;
+                        for d in &drafts {
+                            let p = crate::draft::page(&mut self.deck, d);
+                            self.deck.apply(Op::InsertSlide { i: at, slide: Box::new(p) });
+                            at += 1;
+                        }
+                        self.go(self.cur + 1);
+                        self.status = trf("{} slides added.", &[&drafts.len().to_string()]);
+                    }
+                    Err(e) => self.status = if e == crate::ai::NO_KEY { tr("Add your AI key in Settings › AI").to_string() } else { e },
+                }
             }
             Msg::Paste(k) => return cosmic::iced::clipboard::read().map(move |t| cosmic::Action::App(Msg::Pasted(k, t))),
             Msg::Pasted(k, t) => {
@@ -957,6 +995,9 @@ impl App {
         g1 = g1.push(style::chip(tr("Bar chart"), Kind::Outline, Some(Msg::Paste(Paste::Chart(crate::chart::CKind::Bar)))));
         let g2 = Row::new().spacing(6).push(style::chip(tr("Line chart"), Kind::Outline, Some(Msg::Paste(Paste::Chart(crate::chart::CKind::Line))))).push(style::chip(tr("Pie chart"), Kind::Outline, Some(Msg::Paste(Paste::Chart(crate::chart::CKind::Pie)))));
         col = col.push(Column::new().spacing(6).push(g1).push(g2));
+        col = col.push(style::heading(tr("AI")));
+        col = col.push(style::meta(tr("Makes slides from the text you copied (for example in Writer), or from this deck's text.")));
+        col = col.push(style::chip(tr("Draft slides"), Kind::Outline, (!self.drafting).then_some(Msg::DraftAsk)));
         col = col.push(style::heading(tr("Text")));
         let has_text = self.sel.and_then(|i| self.page().shapes.get(i)).is_some_and(|s| s.text.is_some());
         if has_text {
