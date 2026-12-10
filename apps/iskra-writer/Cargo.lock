@@ -2924,6 +2924,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iskra-office-core"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "krilla",
+ "quick-xml 0.42.0",
+]
+
+[[package]]
 name = "iskra-writer"
 version = "0.1.0"
 dependencies = [
@@ -2931,6 +2940,7 @@ dependencies = [
  "hayro",
  "hypher",
  "image",
+ "iskra-office-core",
  "krilla",
  "libcosmic",
  "lopdf",

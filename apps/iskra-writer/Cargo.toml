@@ -6,6 +6,7 @@ description = "Iskra Writer: a word processor and PDF editor in Rust (Iskra Suit
 license = "MIT"
 
 [dependencies]
+iskra-office-core = { path = "../iskra-office-core" }
 cosmic-text = "0.19"
 tiny-skia = "0.11"
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }

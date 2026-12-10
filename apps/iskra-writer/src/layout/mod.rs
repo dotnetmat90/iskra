@@ -3,7 +3,7 @@
 //! boxes, boxes into pages. Screen, PDF and the agent API all use this one layout, so what is
 //! printed is what was on screen. Units are points.
 
-pub mod fonts;
+pub use iskra_office_core::fonts;
 pub mod math;
 
 use crate::doc::*;

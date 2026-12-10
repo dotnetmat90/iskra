@@ -1,0 +1,11 @@
+[package]
+name = "iskra-office-core"
+version = "0.1.0"
+edition = "2024"
+description = "What Iskra Writer, Grid and Stage share: XML tree, font lookup, PDF helpers, recovery files, user templates"
+license = "MIT"
+
+[dependencies]
+cosmic-text = "0.19"
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+quick-xml = "0.42"

@@ -40,20 +40,12 @@ pub fn all() -> &'static [Template] {
 
 /// `~/Templates/Iskra`.
 pub fn user_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Templates/Iskra")
+    iskra_office_core::files::user_templates_dir()
 }
 
 /// User templates: *.dotx and *.docx in [`user_dir`] (empty if it is missing), as (name, path), sorted.
 pub fn user() -> Vec<(String, PathBuf)> {
-    let Ok(rd) = std::fs::read_dir(user_dir()) else { return Vec::new() };
-    let mut v: Vec<_> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("dotx" | "docx")))
-        .filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p)))
-        .collect();
-    v.sort();
-    v
+    iskra_office_core::files::user_templates(&["dotx", "docx"])
 }
 
 // ---- helpers ----
