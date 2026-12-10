@@ -288,6 +288,8 @@ pub struct Sheet {
     pub cf: Vec<crate::cf::Block>,
     /// Charts drawn over the cells (T5.8).
     pub charts: Vec<crate::chart::Chart>,
+    /// Page setup for printing and PDF export (T5.9).
+    pub page: crate::print::PageSetup,
     pub cf_cache: crate::cf::Cache,
     /// The right-most column ever filled: an upper bound, never lowered.
     max_col: u32,
@@ -295,7 +297,7 @@ pub struct Sheet {
 
 impl Sheet {
     pub fn new(name: impl Into<String>) -> Sheet {
-        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, cf: vec![], cf_cache: Default::default(), charts: vec![], max_col: 0 }
+        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, cf: vec![], cf_cache: Default::default(), charts: vec![], page: Default::default(), max_col: 0 }
     }
 
     pub fn get(&self, p: Pos) -> Option<&Cell> {

@@ -271,3 +271,29 @@ pub fn roundtrip(files: &[String]) -> Result<(), String> {
     println!("{lossy} of {} files lose or fail", files.len());
     Ok(())
 }
+
+/// `iskra-grid pdf IN OUT.pdf`: every sheet of a workbook as a PDF (A4, fit to width).
+pub fn pdf(args: &[String]) -> Result<(), String> {
+    let (Some(i), Some(o)) = (args.first(), args.get(1)) else { return Err("usage: iskra-grid pdf IN OUT.pdf".into()) };
+    let wb = crate::io::open(std::path::Path::new(i))?;
+    let mut fs = cosmic_text::FontSystem::new();
+    let bytes = crate::print::pdf(&wb, &Locale::from_env(), &mut fs)?;
+    iskra_office_core::files::write_atomic(std::path::Path::new(o), &bytes)?;
+    eprintln!("wrote {o}");
+    Ok(())
+}
+
+/// `iskra-grid template ID OUT`: a new workbook from a template, as a file (or a PDF of it).
+pub fn template(args: &[String]) -> Result<(), String> {
+    let (Some(id), Some(o)) = (args.first(), args.get(1)) else { return Err("usage: iskra-grid template budget|invoice|timesheet|gradebook OUT".into()) };
+    let wb = crate::templates::build(id).ok_or("no such template")?;
+    if o.ends_with(".pdf") {
+        let mut fs = cosmic_text::FontSystem::new();
+        let bytes = crate::print::pdf(&wb, &Locale::from_env(), &mut fs)?;
+        iskra_office_core::files::write_atomic(std::path::Path::new(o), &bytes)?;
+    } else {
+        crate::io::save(&wb, std::path::Path::new(o))?;
+    }
+    eprintln!("wrote {o}");
+    Ok(())
+}

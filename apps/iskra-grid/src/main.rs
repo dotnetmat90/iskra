@@ -7,6 +7,12 @@
 
 mod cf;
 mod chart;
+mod print;
+mod templates;
+#[cfg(test)]
+#[path = "../../iskra-pdf/src/render.rs"]
+#[allow(dead_code)]
+mod pdfread;
 mod cli;
 mod data;
 mod clipboard;
@@ -59,8 +65,10 @@ fn main() -> cosmic::iced::Result {
         Some("bench-scroll") => done(cli::bench_scroll(&args[1..])),
         Some("convert") => done(cli::convert(&args[1..])),
         Some("roundtrip") => done(cli::roundtrip(&args[1..])),
+        Some("pdf") => done(cli::pdf(&args[1..])),
+        Some("template") => done(cli::template(&args[1..])),
         Some("-h" | "--help") => {
-            eprintln!("usage: iskra-grid [FILE]\n       iskra-grid shot OUT.png [rows N] [row R] [size WxH]\n       iskra-grid bench-scroll [rows N] [frames N]\n       iskra-grid demo [ROWS]\n       iskra-grid convert IN OUT\n       iskra-grid roundtrip FILE.xlsx...");
+            eprintln!("usage: iskra-grid [FILE]\n       iskra-grid shot OUT.png [rows N] [row R] [size WxH]\n       iskra-grid bench-scroll [rows N] [frames N]\n       iskra-grid demo [ROWS]\n       iskra-grid convert IN OUT\n       iskra-grid roundtrip FILE.xlsx...\n       iskra-grid pdf IN OUT.pdf\n       iskra-grid template budget|invoice|timesheet|gradebook OUT.(xlsx|ods|csv|pdf)");
             Ok(())
         }
         _ => {

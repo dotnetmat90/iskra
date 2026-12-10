@@ -15,6 +15,11 @@ tiny-skia = "0.11"
 # The same libcosmic as the other apps (every Cargo.lock is at 93eb5d71).
 cosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "93eb5d71aa748795465b2ec2e8f3f2f845c967ae", package = "libcosmic", default-features = false, features = ["winit", "tokio", "wgpu", "wayland"] }
 
+[dev-dependencies]
+# The PDF reader of iskra-pdf (src/render.rs is compiled into the tests, as `pdfread`), to read
+# back the text of the PDFs Grid makes.
+hayro = "0.9"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

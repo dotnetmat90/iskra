@@ -1,5 +1,6 @@
 //! particular document model or about the UI.
 
+pub use krilla;
 pub use quick_xml;
 pub use zip;
 
