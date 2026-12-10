@@ -286,6 +286,8 @@ pub struct Sheet {
     pub filter: Option<crate::data::AutoFilter>,
     /// Conditional formatting (T5.7).
     pub cf: Vec<crate::cf::Block>,
+    /// Charts drawn over the cells (T5.8).
+    pub charts: Vec<crate::chart::Chart>,
     pub cf_cache: crate::cf::Cache,
     /// The right-most column ever filled: an upper bound, never lowered.
     max_col: u32,
@@ -293,7 +295,7 @@ pub struct Sheet {
 
 impl Sheet {
     pub fn new(name: impl Into<String>) -> Sheet {
-        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, cf: vec![], cf_cache: Default::default(), max_col: 0 }
+        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, cf: vec![], cf_cache: Default::default(), charts: vec![], max_col: 0 }
     }
 
     pub fn get(&self, p: Pos) -> Option<&Cell> {
@@ -535,6 +537,7 @@ impl Doc {
             touched.extend(self.wb.apply(op, true));
         }
         if !ops.is_empty() {
+            crate::chart::refresh_all(&mut self.wb);
             self.undo.push(ops);
             self.redo.clear();
             self.dirty = true;
@@ -545,6 +548,7 @@ impl Doc {
     pub fn undo(&mut self) -> Option<Vec<(usize, Pos)>> {
         let g = self.undo.pop()?;
         let touched = g.iter().rev().flat_map(|op| self.wb.apply(op, false)).collect();
+        crate::chart::refresh_all(&mut self.wb);
         self.redo.push(g);
         self.dirty = true;
         Some(touched)
@@ -553,6 +557,7 @@ impl Doc {
     pub fn redo(&mut self) -> Option<Vec<(usize, Pos)>> {
         let g = self.redo.pop()?;
         let touched = g.iter().flat_map(|op| self.wb.apply(op, true)).collect();
+        crate::chart::refresh_all(&mut self.wb);
         self.undo.push(g);
         self.dirty = true;
         Some(touched)

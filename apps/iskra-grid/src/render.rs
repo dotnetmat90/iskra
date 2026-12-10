@@ -73,7 +73,7 @@ pub struct View<'a> {
     pub edit: Option<EditView<'a>>,
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::from_rgb(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t)
 }
 
@@ -261,7 +261,20 @@ pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) ->
     if fw > 0.0 && fh > 0.0 {
         panes.push((Rc::new(area.x, area.y, fwf, fhf), (0.0, 0.0)));
     }
+    let main = panes[0].0;
     let mut layers: Vec<Layer> = panes.into_iter().map(|(clip, ps)| Layer { clip, prims: pane(v, clip, ps, measure) }).collect();
+    // Charts float over the cells, in a layer of their own so no cell text shows through (they
+    // scroll with the main pane and are not drawn on a sheet with frozen panes).
+    if s.freeze == (0, 0) {
+        for ch in &s.charts {
+            let (x, y) = ((HEADER_W as f64 + s.cols.pos(ch.from.col) - v.scroll.0) as f32, (HEADER_H as f64 + s.rows.pos(ch.from.row) - v.scroll.1) as f32);
+            let (cw, chh) = ((s.cols.pos(ch.to.col) - s.cols.pos(ch.from.col)) as f32, (s.rows.pos(ch.to.row) - s.rows.pos(ch.from.row)) as f32);
+            let r = Rc::new(x, y, cw, chh);
+            if cw > 40.0 && chh > 40.0 && r.intersect(main).is_some() {
+                layers.push(Layer { clip: main, prims: crate::chart::draw(ch, r, crate::i18n::tr("Chart not shown"), measure) });
+            }
+        }
+    }
 
     // Headers, over the cells: the frozen band and the scrolling band of each axis.
     let mut head = vec![Prim::Rect { r: Rc::new(0.0, 0.0, w, HEADER_H), c: style::SURFACE_3 }, Prim::Rect { r: Rc::new(0.0, 0.0, HEADER_W, h), c: style::SURFACE_3 }];

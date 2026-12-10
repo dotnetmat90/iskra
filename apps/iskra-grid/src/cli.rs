@@ -19,13 +19,13 @@ pub fn demo(wb: &mut Workbook, sheet: usize, rows: u32, cols: u32) {
     }));
 }
 
-/// `iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter] [cf]`: the demo sheet scrolled to row R.
+/// `iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter] [cf] [chart bar|hbar|stack|line|pie]`: the demo sheet scrolled to row R.
 pub fn shot(args: &[String]) -> Result<(), String> {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
     let rows: u32 = get("rows").and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
     let row: u32 = get("row").and_then(|v| v.parse().ok()).unwrap_or(1);
     let (w, h) = get("size").and_then(|v| v.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((1100u32, 640u32));
-    let out = args.first().ok_or("usage: iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter] [cf]")?;
+    let out = args.first().ok_or("usage: iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter] [cf] [chart bar|hbar|stack|line|pie]")?;
     let mut wb = Workbook::new();
     let t = std::time::Instant::now();
     demo(&mut wb, 0, rows, 10);
@@ -53,6 +53,22 @@ pub fn shot(args: &[String]) -> Result<(), String> {
             Block { ranges: vec![r("D")], rules: vec![Rule { prio: 3, kind: Kind::Cell { cmp: Cmp::Greater, a: Operand::Num(6.0), b: None, fmt: hi } }] },
             Block { ranges: vec![r("A")], rules: vec![Rule { prio: 4, kind: Kind::Text { op: TextOp::Contains, text: "7".into(), fmt: Dxf { color: Some(0x1F6FEB), bold: true, ..Dxf::default() } } }] },
         ];
+    }
+    // `chart bar|hbar|stack|line|pie`: a chart of A1:C8 beside the data.
+    if let Some(k) = args.iter().position(|a| a == "chart").and_then(|i| args.get(i + 1)) {
+        use crate::chart::Kind;
+        let kind = match k.as_str() {
+            "hbar" => Kind::Bar { horizontal: true, stacked: false },
+            "stack" => Kind::Bar { horizontal: false, stacked: true },
+            "line" => Kind::Line,
+            "pie" => Kind::Pie,
+            _ => Kind::Bar { horizontal: false, stacked: false },
+        };
+        let mut c = crate::chart::from_selection(&wb, 0, Range::parse("A1:C8").unwrap(), kind).ok_or("no data for a chart")?;
+        c.title = Some("Sales by item".into());
+        c.from = Pos::new(1, 4);
+        c.to = Pos::new(16, 10);
+        wb.sheets[0].charts.push(c);
     }
     let s = &wb.sheets[0];
     let scroll = (0.0, s.rows.pos(row.saturating_sub(1)));
@@ -159,6 +175,10 @@ fn differences(a: &Workbook, b: &Workbook) -> Vec<String> {
         }
         if x.freeze != y.freeze {
             d.push(format!("{}: freeze {:?} -> {:?}", x.name, x.freeze, y.freeze));
+        }
+        let key = |s: &crate::model::Sheet| s.charts.iter().map(|c| (c.kind.clone(), c.title.clone(), c.series.clone(), c.from, c.to)).collect::<Vec<_>>();
+        if key(x) != key(y) {
+            d.push(format!("{}: charts", x.name));
         }
         if x.cf != y.cf {
             d.push(format!("{}: conditional formats", x.name));

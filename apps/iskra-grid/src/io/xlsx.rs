@@ -10,6 +10,7 @@
 
 use super::{FileCell, fill};
 use crate::cf::{self, Dxf};
+use crate::chart::{self, Chart};
 use crate::data::{AutoFilter, Rule};
 use crate::formula::lexer::Tok;
 use crate::formula::parser::cell_ref;
@@ -65,6 +66,8 @@ struct SheetInfo {
     freeze: (u32, u32),
     filter: Option<AutoFilter>,
     cf_key: String,
+    /// The drawing part the sheet points at, when it has one.
+    drawing: Option<String>,
     /// Per row: the attributes we do not model (outline level, ...), kept on rewrite.
     row_attrs: BTreeMap<u32, Vec<(String, String)>>,
 }
@@ -129,6 +132,7 @@ fn hash_sheet(s: &Sheet) -> u64 {
     }
     s.freeze.hash(&mut h);
     format!("{:?}", s.cf).hash(&mut h);
+    s.charts.iter().filter(|c| c.part.is_empty()).count().hash(&mut h);
     filter_key(&s.filter).hash(&mut h);
     h.finish()
 }
@@ -351,12 +355,14 @@ struct StyleWriter<'a> {
     new_text: Vec<Arc<String>>,
     new_ids: HashMap<Arc<String>, u32>,
     text_ids: HashMap<usize, u32>,
+    /// The `<drawing r:id>` a sheet being written gets (it had no drawing and now has charts).
+    drawing_rid: Option<String>,
 }
 
 impl<'a> StyleWriter<'a> {
     fn new(root: El, pack: &'a Pack) -> Self {
         let default_font = default_font(&root);
-        StyleWriter { root, pack, added: HashMap::new(), pieces: HashMap::new(), default_font, dirty: false, new_text: vec![], new_ids: HashMap::new(), text_ids: HashMap::new() }
+        StyleWriter { root, pack, added: HashMap::new(), pieces: HashMap::new(), default_font, dirty: false, new_text: vec![], new_ids: HashMap::new(), text_ids: HashMap::new(), drawing_rid: None }
     }
 
     /// Appends `x` to the section `tag` (made if missing) and returns its index; identical
@@ -879,6 +885,30 @@ fn row_heights(rows: &BTreeMap<u32, Vec<(String, String)>>) -> Vec<(u32, f64)> {
         .collect()
 }
 
+/// The charts a sheet's drawing places, and the drawing's part name. Anchors of other kinds
+/// (pictures, shapes, one-cell charts) stay in the file untouched and are not shown.
+fn read_charts(z: &mut Archive, sheet_part: &str) -> (Option<String>, Vec<Chart>) {
+    let Ok(rels) = part_tree(z, &rels_of(sheet_part)) else { return (None, vec![]) };
+    let Some(drawing) = rels.children("Relationship").find(|r| r.attr("Type").is_some_and(|t| t.ends_with("/drawing"))).and_then(|r| r.attr("Target")).map(|t| resolve(dir_of(sheet_part), t)) else { return (None, vec![]) };
+    let Ok(dx) = part_tree(z, &drawing) else { return (Some(drawing), vec![]) };
+    let drels = part_tree(z, &rels_of(&drawing)).ok();
+    let mut out = vec![];
+    for a in dx.children("twoCellAnchor").take(200) {
+        let pt = |t: &str| {
+            let f = a.child(t)?;
+            Some(Pos::new(f.child("row")?.text().trim().parse().ok()?, f.child("col")?.text().trim().parse().ok()?))
+        };
+        let (Some(from), Some(to)) = (pt("from"), pt("to")) else { continue };
+        let Some(id) = a.find("chart").and_then(|c| c.attr("id")) else { continue };
+        let Some(target) = drels.as_ref().and_then(|r| r.children("Relationship").find(|x| x.attr("Id") == Some(id))).and_then(|x| x.attr("Target")).map(|t| resolve(dir_of(&drawing), t)) else { continue };
+        let Ok(cx) = part_tree(z, &target) else { continue };
+        if let Some(c) = chart::parse_part(&cx, from, to, &target) {
+            out.push(c);
+        }
+    }
+    (Some(drawing), out)
+}
+
 fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
     let mut z = open_zip(&bytes)?;
     let root_rels = part_tree(&mut z, "_rels/.rels").ok();
@@ -942,7 +972,9 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
         sheet.freeze = parsed.freeze;
         sheet.filter = parsed.filter.clone();
         sheet.cf = parsed.cf;
-        infos.push(SheetInfo { name: name.to_string(), part, hash: hash_sheet(&sheet), cols: parsed.cols, col_attrs: parsed.col_attrs, merges: parsed.merges, freeze: parsed.freeze, filter: parsed.filter, cf_key: format!("{:?}", sheet.cf), row_attrs: parsed.rows });
+        let (drawing, charts) = read_charts(&mut z, &part);
+        sheet.charts = charts;
+        infos.push(SheetInfo { drawing, name: name.to_string(), part, hash: hash_sheet(&sheet), cols: parsed.cols, col_attrs: parsed.col_attrs, merges: parsed.merges, freeze: parsed.freeze, filter: parsed.filter, cf_key: format!("{:?}", sheet.cf), row_attrs: parsed.rows });
         wb.sheets.push(sheet);
     }
     let mut names = HashMap::new();
@@ -955,6 +987,7 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
     if wb.sheets.is_empty() && !infos.is_empty() {
         wb.sheets.push(Sheet::new("Sheet1"));
     }
+    chart::refresh_all(&mut wb);
     Ok((Pack { bytes, workbook, workbook_rels, styles_part, xfs, dxfs, sst_part, sst, sst_len: shared.len() as u32, sheets: infos, by_style, names }, wb))
 }
 
@@ -1082,6 +1115,9 @@ const AFTER_CF: [&[u8]; 16] = [
     b"dataValidations", b"hyperlinks", b"printOptions", b"pageMargins", b"pageSetup", b"headerFooter", b"rowBreaks", b"colBreaks", b"customProperties", b"cellWatches", b"ignoredErrors", b"smartTags", b"drawing", b"legacyDrawing", b"legacyDrawingHF", b"tableParts",
 ];
 
+/// The children of `<worksheet>` the schema puts after `<drawing>`.
+const AFTER_DRAWING: [&[u8]; 8] = [b"legacyDrawing", b"legacyDrawingHF", b"picture", b"oleObjects", b"controls", b"webPublishItems", b"tableParts", b"extLst"];
+
 /// `orig` (a sheet's XML) with sheetData regenerated from the model, and cols and mergeCells
 /// when they changed; everything else passes through event by event.
 fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &mut StyleWriter, force: bool) -> Result<Vec<u8>, String> {
@@ -1091,6 +1127,8 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
     let filter_changed = force || info.is_none_or(|i| filter_key(&i.filter) != filter_key(&s.filter));
     let cf_changed = force || info.is_none_or(|i| i.cf_key != format!("{:?}", s.cf));
     let mut cf_pending = cf_changed;
+    let drawing_xml = sw.drawing_rid.as_ref().map(|r| format!("<drawing xmlns:r=\"{NS_REL}\" r:id=\"{r}\"/>"));
+    let mut drawing_pending = drawing_xml.is_some();
     let (mut views_pending, mut filter_pending) = (freeze_changed, filter_changed);
     let cf_xml = |s: &Sheet, sw: &mut StyleWriter| s.cf.iter().filter(|b| !b.ranges.is_empty()).map(|b| cf::block_el(b, &mut |d| sw.dxf_id(d)).to_xml()).collect::<String>();
     let filter_xml = |s: &Sheet| s.filter.as_ref().map(|f| filter_el(f).to_xml()).unwrap_or_default();
@@ -1191,6 +1229,10 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
                     }
                     _ => {}
                 }
+                if drawing_pending && AFTER_DRAWING.contains(&name.as_slice()) {
+                    raw(&mut w, drawing_xml.as_deref().unwrap_or_default());
+                    drawing_pending = false;
+                }
                 if replace {
                     if is_start {
                         skip_to = Some(1);
@@ -1220,6 +1262,10 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
                 if depth == 0 && cf_pending {
                     raw(&mut w, &cf_xml(s, sw));
                     cf_pending = false;
+                }
+                if depth == 0 && drawing_pending {
+                    raw(&mut w, drawing_xml.as_deref().unwrap_or_default());
+                    drawing_pending = false;
                 }
                 w.write_event(ev.clone()).map_err(|e| e.to_string())?;
             }
@@ -1263,6 +1309,59 @@ pub fn write_all_sheets(wb: &Workbook) -> Result<Vec<u8>, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(wb, true))).unwrap_or_else(|_| Err("the workbook could not be saved (internal error)".into()))
 }
 
+const CT_CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+const CT_DRAWING: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
+const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// Writes the charts made in Grid (those with no part yet): chart parts, and either anchors
+/// added to the sheet's drawing or a new drawing. Returns the relationship id the sheet needs
+/// for a new `<drawing>` element. Charts already in the file are not touched.
+fn add_charts(z: &mut Archive, s: &Sheet, part: &str, drawing: Option<&str>, existing: &HashSet<String>, replaced: &mut HashMap<String, Vec<u8>>, ctypes: &mut El) -> Result<Option<String>, String> {
+    let fresh: Vec<&Chart> = s.charts.iter().filter(|c| c.part.is_empty()).collect();
+    if fresh.is_empty() {
+        return Ok(None);
+    }
+    fn free(existing: &HashSet<String>, replaced: &HashMap<String, Vec<u8>>, dir: &str, stem: &str) -> String {
+        (1..).map(|n| format!("{dir}/{stem}{n}.xml")).find(|p| !existing.contains(p) && !replaced.contains_key(p)).unwrap()
+    }
+    let rels_el = || el("Relationships", &[("xmlns", "http://schemas.openxmlformats.org/package/2006/relationships")], vec![]);
+    let (dpart, new_drawing) = match drawing {
+        Some(d) => (d.to_string(), false),
+        None => (free(existing, replaced, "xl/drawings", "drawing"), true),
+    };
+    let mut drels = if new_drawing { rels_el() } else { part_tree(z, &rels_of(&dpart)).unwrap_or_else(|_| rels_el()) };
+    let mut anchors = String::new();
+    for (i, c) in fresh.iter().enumerate() {
+        let cpart = free(existing, replaced, "xl/charts", "chart");
+        replaced.insert(cpart.clone(), chart::part_xml(c).into_bytes());
+        ctypes.kids.push(Node::El(el("Override", &[("PartName", &format!("/{cpart}")), ("ContentType", CT_CHART)], vec![])));
+        let rid = format!("rIdIskraChart{}", drels.kids.len() + 1);
+        drels.kids.push(Node::El(el("Relationship", &[("Id", &rid), ("Type", &format!("{REL_BASE}/chart")), ("Target", &format!("/{cpart}"))], vec![])));
+        let pt = |tag: &str, p: Pos| format!("<xdr:{tag}><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>", p.col, p.row);
+        anchors.push_str(&format!(
+            "<xdr:twoCellAnchor xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{NS_REL}\">{}{}<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{}\" name=\"Chart {}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
+            pt("from", c.from), pt("to", c.to), 1000 + i, i + 1
+        ));
+    }
+    replaced.insert(rels_of(&dpart), with_decl(&drels));
+    if new_drawing {
+        let d = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\">{anchors}</xdr:wsDr>");
+        replaced.insert(dpart.clone(), d.into_bytes());
+        ctypes.kids.push(Node::El(el("Override", &[("PartName", &format!("/{dpart}")), ("ContentType", CT_DRAWING)], vec![])));
+        let mut srels = part_tree(z, &rels_of(part)).unwrap_or_else(|_| rels_el());
+        srels.kids.push(Node::El(el("Relationship", &[("Id", "rIdIskraDrawing"), ("Type", &format!("{REL_BASE}/drawing")), ("Target", &format!("/{dpart}"))], vec![])));
+        replaced.insert(rels_of(part), with_decl(&srels));
+        Ok(Some("rIdIskraDrawing".into()))
+    } else {
+        let mut raw = read_part(z, &dpart, u64::MAX / 2)?;
+        let end = raw.windows(5).rposition(|w| w == b"wsDr>").ok_or("drawing: no end tag")?;
+        let at = raw[..end].iter().rposition(|b| *b == b'<').ok_or("drawing: no end tag")?;
+        raw.splice(at..at, anchors.into_bytes());
+        replaced.insert(dpart, raw);
+        Ok(None)
+    }
+}
+
 fn save(wb: &Workbook, force: bool) -> Result<Vec<u8>, String> {
     let empty;
     let pack: &Pack = match &wb.carrier {
@@ -1303,7 +1402,9 @@ fn save(wb: &Workbook, force: bool) -> Result<Vec<u8>, String> {
                 if force || hash_sheet(s) != info.hash {
                     any_edit = true;
                     let orig = read_part(&mut z, &info.part, u64::MAX / 2)?;
+                    sw.drawing_rid = add_charts(&mut z, s, &info.part, info.drawing.as_deref(), &existing, &mut replaced, &mut ctypes)?;
                     replaced.insert(info.part.clone(), regen(&orig, s, wb, Some(info), &mut sw, force)?);
+                    sw.drawing_rid = None;
                 }
                 if let Some(e) = old_elems.get(&s.name) {
                     kids.push(Node::El(e.clone()));
@@ -1317,7 +1418,9 @@ fn save(wb: &Workbook, force: bool) -> Result<Vec<u8>, String> {
                     n += 1;
                 }
                 let part = format!("xl/worksheets/sheet{n}.xml");
+                sw.drawing_rid = add_charts(&mut z, s, &part, None, &existing, &mut replaced, &mut ctypes)?;
                 added.push((part.clone(), regen(skeleton_sheet.as_bytes(), s, wb, None, &mut sw, force)?));
+                sw.drawing_rid = None;
                 max_id += 1;
                 let rid = format!("rIdSheet{max_id}");
                 let target = part.strip_prefix(&format!("{dir}/")).unwrap_or(&part).to_string();
@@ -1572,6 +1675,44 @@ mod tests {
         back.sheets[0].cf[0].rules.remove(0);
         let fewer = read(&write(&back).unwrap()).unwrap();
         assert_eq!(fewer.sheets[0].cf[0].rules.len(), 2);
+    }
+
+    #[test]
+    fn a_chart_is_written_once_and_then_left_alone() {
+        use crate::chart::{Kind, from_selection};
+        let mut wb = Workbook::new();
+        let cells = [("Q1", 10.0), ("Q2", 14.0), ("Q3", 8.0)];
+        let mut v = vec![(Pos::new(0, 1), Cell { value: Value::text("Sales"), style: 0 })];
+        for (i, (q, n)) in cells.iter().enumerate() {
+            v.push((Pos::new(i as u32 + 1, 0), Cell { value: Value::text(*q), style: 0 }));
+            v.push((Pos::new(i as u32 + 1, 1), Cell { value: Value::Num(*n), style: 0 }));
+        }
+        wb.sheets[0].load(v);
+        for k in [Kind::Bar { horizontal: false, stacked: false }, Kind::Line, Kind::Pie] {
+            let c = from_selection(&wb, 0, Range::parse("A1:B4").unwrap(), k).unwrap();
+            wb.sheets[0].charts.push(c);
+        }
+        let bytes = write(&wb).unwrap();
+        let mut back = read(&bytes).unwrap();
+        assert_eq!(back.sheets[0].charts.len(), 3);
+        assert_eq!(back.sheets[0].charts[1].kind, Kind::Line);
+        assert_eq!(back.sheets[0].charts[2].data.series[0].1, vec![10.0, 14.0, 8.0]);
+        let parts = |b: &[u8]| -> Vec<(String, String)> { (1..=3).map(|n| (format!("xl/charts/chart{n}.xml"), part(b, &format!("xl/charts/chart{n}.xml")))).collect() };
+        let first = parts(&bytes);
+        // An edit to the cells rewrites the sheet, not the charts; the chart follows the cells.
+        back.sheets[0].load([(Pos::new(1, 1), Cell { value: Value::Num(99.0), style: 0 })]);
+        chart::refresh_all(&mut back);
+        let again = write(&back).unwrap();
+        assert_eq!(parts(&again), first);
+        let third = read(&again).unwrap();
+        assert_eq!(third.sheets[0].charts.len(), 3);
+        assert_eq!(third.sheets[0].charts[0].data.series[0].1[0], 99.0);
+        // A second chart on a sheet that has a drawing goes into it.
+        let mut more = third;
+        let c = from_selection(&more, 0, Range::parse("A1:B4").unwrap(), Kind::Pie).unwrap();
+        more.sheets[0].charts.push(c);
+        let out = read(&write(&more).unwrap()).unwrap();
+        assert_eq!(out.sheets[0].charts.len(), 4);
     }
 
     #[test]

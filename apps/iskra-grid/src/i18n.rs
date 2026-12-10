@@ -31,6 +31,7 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 }
 
 pub const PL: &[(&str, &str)] = &[
+    ("Chart not shown", "Wykres nie jest wyświetlany"),
     ("Iskra Grid", "Iskra Grid"),
     ("Undo", "Cofnij"),
     ("Redo", "Ponów"),
