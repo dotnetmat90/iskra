@@ -1,5 +1,5 @@
 //! Showing values: the locale (decimal separator from `LANG`) and General number display.
-//! Number-format codes (`0.00`, `#,##0`, dates) are added by T5.4.
+//! Number-format codes (`0.00`, `#,##0`, dates, `[Red]`, conditions) are in `numfmt`.
 
 use crate::model::{Style, Value};
 
@@ -62,50 +62,16 @@ fn with_decimal(s: String, loc: &Locale) -> String {
     if loc.decimal == '.' { s } else { s.replace('.', &loc.decimal.to_string()) }
 }
 
-/// Digits with the thousands separator: 1234567.891 with 2 decimals → "1,234,567.89".
-fn grouped(n: f64, dec: usize, loc: &Locale) -> String {
-    let s = format!("{:.*}", dec, n.abs());
-    let (int, frac) = s.split_once('.').map_or((s.as_str(), ""), |(a, b)| (a, b));
-    let mut out = String::new();
-    for (i, ch) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
-            out.push(loc.thousands);
-        }
-        out.push(ch);
-    }
-    if !frac.is_empty() {
-        out.push(loc.decimal);
-        out.push_str(frac);
-    }
-    if n < 0.0 && out.chars().any(|c| c.is_ascii_digit() && c != '0') { format!("-{out}") } else { out }
-}
-
-/// The few codes understood before T5.4's full engine; None means General.
-fn simple_code(n: f64, code: &str, loc: &Locale) -> Option<String> {
-    let dec = |c: &str| c.split_once('.').map_or(0, |(_, d)| d.chars().take_while(|c| *c == '0').count());
-    match code {
-        "0" => Some(grouped(n, 0, &Locale { thousands: '\0', ..*loc }).replace('\0', "")),
-        c if c.ends_with('%') => Some(format!("{}%", grouped(n * 100.0, dec(c.trim_end_matches('%')), &Locale { thousands: '\0', ..*loc }).replace('\0', ""))),
-        c if c.starts_with("0.") && c.chars().skip(2).all(|x| x == '0') => Some(grouped(n, dec(c), &Locale { thousands: '\0', ..*loc }).replace('\0', "")),
-        c if c.starts_with("#,##0") => Some(grouped(n, dec(c), loc)),
-        _ => None,
-    }
-}
-
 /// The text a cell shows.
 pub fn display(v: &Value, st: &Style, loc: &Locale) -> String {
     match v {
         Value::Empty => String::new(),
-        Value::Text(t) => t.to_string(),
+        Value::Text(t) if st.numfmt.is_empty() => t.to_string(),
+        Value::Text(t) => crate::numfmt::format_text(t, &st.numfmt),
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         Value::Err(e) => e.as_str().into(),
         Value::Num(n) => {
-            if !st.numfmt.is_empty() {
-                if let Some(s) = simple_code(*n, &st.numfmt, loc) {
-                    return s;
-                }
-            }
-            with_decimal(general(*n, 11), loc)
+            if st.numfmt.is_empty() { with_decimal(general(*n, 11), loc) } else { crate::numfmt::format_number(*n, &st.numfmt, loc) }
         }
     }
 }

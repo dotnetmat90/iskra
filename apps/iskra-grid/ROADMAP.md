@@ -71,7 +71,32 @@ three.
 | `rust_xlsxwriter` 0.105 | Write xlsx only (very complete: formats, charts, conditional formatting, tables) | MIT/Apache-2.0 | 2026-11-29 | 3 open issues, pushed 12-08 | yes | 28 |
 | `umya-spreadsheet` 3.1 (4.0 beta) | **Read and write** xlsx, keeping styles, merges, conditional formats and charts | MIT | 3.1.1 stable; 4.0.0-beta.1 2026-10-26 | 89 open issues, pushed 12-07, 1.8M downloads | yes | 87 |
 
-**Decision:**
+**Revised 2026-12-10 after the T5.4 gate (Opus): umya is dropped.**
+- **The gate result:** umya 3.1.1 alone (read, then write, no Grid model) lost data on 6 of 20
+  public xlsx files, and the limit was 2. It lost:
+  - `xl/externalLinks`;
+  - drawings;
+  - `<pane>` freeze;
+  - `<pageSetup>`.
+
+  It also panicked on one file and used more than 8 GB on another.
+- **New decision: our own xlsx package code, the pattern of Writer's docx** (206 of 208 corpus
+  files round-trip unchanged) and Stage's pptx:
+  - `zip` and `quick-xml` through `iskra-office-core`.
+  - Every part Grid doesn't model is copied byte for byte.
+  - A sheet that wasn't edited is written back byte for byte.
+  - An edited sheet is reserialised: we parse what we model (`sheetData` cells, formulas,
+    shared strings, `cols`, `mergeCells`, `sheetViews`/`pane`, `conditionalFormatting`,
+    `autoFilter`), and keep every other child element of `<worksheet>` verbatim, in order.
+  - `styles.xml`: we read `numFmts`, `fonts`, `fills`, `borders` and `cellXfs`. New styles are
+    appended, and nothing is rewritten.
+  - Streaming parse, so there is no DOM of a whole sheet: poc-shared-strings must open in bounded
+    memory.
+- **calamine stays:** ods reading; `.xls`/`.xlsb` read-only; the values-only fallback.
+- **rust_xlsxwriter is not used.**
+- **The gate stays: at most 2 of the 20 files may lose data, and there must be no panic.**
+
+The original decision, kept for the record:
 - **xlsx: read and write with `umya-spreadsheet` 3.1.x**, pinned and not the 4.0 beta.
   - "No data lost on round trip" is the v1 goal. Only umya reads *and* writes the same workbook
     object, so parts that Grid does not model (data validation, defined names, print setup,

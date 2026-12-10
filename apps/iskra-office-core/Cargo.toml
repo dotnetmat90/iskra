@@ -9,3 +9,4 @@ license = "MIT"
 cosmic-text = "0.19"
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }

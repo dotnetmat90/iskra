@@ -76,3 +76,134 @@ pub fn bench_scroll(args: &[String]) -> Result<(), String> {
     println!("{rows} rows, {frames} PageDown frames of {w}x{h}: layout median {:.3} ms, p99 {:.3} ms; layout+software raster median {:.2} ms, p99 {:.2} ms ({:.0} fps worst)", p(&frame_ms, 0.5), p(&frame_ms, 0.99), p(&paint_ms, 0.5), p(&paint_ms, 0.99), 1000.0 / p(&paint_ms, 1.0));
     Ok(())
 }
+
+/// `iskra-grid convert IN OUT`: any supported format to any other, by extension.
+pub fn convert(args: &[String]) -> Result<(), String> {
+    let (i, o) = (args.first().ok_or("usage: iskra-grid convert IN OUT")?, args.get(1).ok_or("usage: iskra-grid convert IN OUT")?);
+    let wb = crate::io::open(std::path::Path::new(i))?;
+    crate::io::save(&wb, std::path::Path::new(o))
+}
+
+/// What a workbook holds that Grid does not model, counted in the zip: charts, images, pivot
+/// tables, comments and the like (parts), and sheet-level features (elements in sheet XML).
+fn features(bytes: &[u8]) -> std::collections::BTreeMap<String, usize> {
+    use std::io::Read;
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return out };
+    const PARTS: [&str; 9] = ["xl/charts/chart", "xl/drawings/drawing", "xl/media/", "xl/pivotTables/", "xl/comments", "xl/tables/", "xl/embeddings/", "xl/vbaProject", "xl/externalLinks/"];
+    const TAGS: [&str; 8] = ["<conditionalFormatting", "<dataValidation ", "<hyperlink ", "<autoFilter", "<pageSetup", "<sheetProtection", "<pane ", "<legacyDrawing"];
+    for i in 0..z.len() {
+        let Ok(mut f) = z.by_index(i) else { continue };
+        let name = f.name().map(|n| n.to_string()).unwrap_or_default();
+        for p in PARTS {
+            if name.starts_with(p) && !name.ends_with(".rels") {
+                *out.entry(p.trim_end_matches('/').to_string()).or_default() += 1;
+            }
+        }
+        if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+            let mut s = String::new();
+            let _ = f.read_to_string(&mut s);
+            for t in TAGS {
+                let n = s.matches(t).count();
+                if n > 0 {
+                    *out.entry(t.trim_start_matches('<').trim().to_string()).or_default() += n;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn style_diff(a: &Style, b: &Style) -> String {
+    let mut d = vec![];
+    macro_rules! f {
+        ($($n:ident),*) => { $( if a.$n != b.$n { d.push(format!("{} {:?}->{:?}", stringify!($n), a.$n, b.$n)); } )* };
+    }
+    f!(bold, italic, underline, strike, color, fill, halign, wrap, numfmt, font, size, borders);
+    d.join(", ")
+}
+
+/// Differences between a workbook and the same one after a trip through a file.
+fn differences(a: &Workbook, b: &Workbook) -> Vec<String> {
+    let mut d = vec![];
+    if a.sheets.iter().map(|s| &s.name).ne(b.sheets.iter().map(|s| &s.name)) {
+        d.push("sheet names or order".into());
+    }
+    for (x, y) in a.sheets.iter().zip(&b.sheets) {
+        if x.len() != y.len() {
+            d.push(format!("{}: {} cells became {}", x.name, x.len(), y.len()));
+        }
+        let mut bad = 0;
+        for (p, c) in x.iter() {
+            let same_value = match (&c.value, y.value(p)) {
+                (Value::Num(m), Value::Num(n)) => (m - n).abs() <= 1e-12 * m.abs().max(1.0),
+                (m, n) => m == n,
+            };
+            let same_formula = x.formula(p).map(|f| &f.src) == y.formula(p).map(|f| &f.src);
+            let same_style = a.styles.get(c.style) == b.styles.get(y.get(p).map_or(0, |c| c.style));
+            if !(same_value && same_formula && same_style) {
+                bad += 1;
+                if bad <= 2 {
+                    d.push(format!("{}!{}: {}", x.name, p.a1(), if !same_value { format!("value {:?} -> {:?}", c.value, y.value(p)) } else if !same_formula { "formula".into() } else { format!("style {}", style_diff(a.styles.get(c.style), b.styles.get(y.get(p).map_or(0, |c| c.style)))) }));
+                }
+            }
+        }
+        if bad > 2 {
+            d.push(format!("{}: {bad} cells differ", x.name));
+        }
+        let (cx, cy): (Vec<_>, Vec<_>) = (x.cols.overrides().collect(), y.cols.overrides().collect());
+        if cx.len() != cy.len() || cx.iter().zip(&cy).any(|(p, q)| p.0 != q.0 || (p.1 - q.1).abs() > 1.0) {
+            d.push(format!("{}: column widths {:?} -> {:?}", x.name, cx.iter().take(4).collect::<Vec<_>>(), cy.iter().take(4).collect::<Vec<_>>()));
+        }
+        let (rx, ry): (Vec<_>, Vec<_>) = (x.rows.overrides().collect(), y.rows.overrides().collect());
+        if rx.len() != ry.len() || rx.iter().zip(&ry).any(|(p, q)| p.0 != q.0 || (p.1 - q.1).abs() > 1.0) {
+            d.push(format!("{}: row heights", x.name));
+        }
+        if x.merges != y.merges {
+            d.push(format!("{}: merged cells", x.name));
+        }
+    }
+    if a.names != b.names {
+        d.push("defined names".into());
+    }
+    d
+}
+
+/// `iskra-grid roundtrip FILE.xlsx...`: read, save, read again; reports what changed and which
+/// parts of the file were dropped. The T5.4 gate counts the files with any loss.
+pub fn roundtrip(files: &[String]) -> Result<(), String> {
+    let mut lossy = 0;
+    for f in files {
+        let name = std::path::Path::new(f).file_name().map_or(f.clone(), |n| n.to_string_lossy().to_string());
+        let r = (|| -> Result<(usize, Vec<String>), String> {
+            let bytes = std::fs::read(f).map_err(|e| e.to_string())?;
+            let fa = features(&bytes);
+            let mut d: Vec<String> = vec![];
+            let a = crate::io::xlsx::read(&bytes)?;
+            let out = crate::io::xlsx::write_all_sheets(&a)?;
+            let b = crate::io::xlsx::read(&out)?;
+            d.extend(differences(&a, &b));
+            let fb = features(&out);
+            for (k, n) in &fa {
+                let m = fb.get(k).copied().unwrap_or(0);
+                if m < *n {
+                    d.push(format!("lost {k}: {n} -> {m}"));
+                }
+            }
+            Ok((a.sheets.iter().map(|s| s.len()).sum(), d))
+        })();
+        match r {
+            Ok((cells, d)) if d.is_empty() => println!("OK    {name}\t{cells} cells"),
+            Ok((cells, d)) => {
+                lossy += 1;
+                println!("LOSS  {name}\t{cells} cells\t{}", d.join("; "));
+            }
+            Err(e) => {
+                lossy += 1;
+                println!("FAIL  {name}\t{e}");
+            }
+        }
+    }
+    println!("{lossy} of {} files lose or fail", files.len());
+    Ok(())
+}

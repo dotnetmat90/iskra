@@ -24,7 +24,7 @@ impl Pos {
     pub const fn new(row: u32, col: u32) -> Pos {
         Pos { row, col }
     }
-    const fn key(self) -> u64 {
+    pub const fn key(self) -> u64 {
         (self.row as u64) << 14 | self.col as u64
     }
     const fn from_key(k: u64) -> Pos {
@@ -405,6 +405,9 @@ pub struct Workbook {
     pub calc: crate::formula::graph::Calc,
     /// A fixed clock for TODAY and NOW (tests); None is the system clock.
     pub now: Option<f64>,
+    /// The package the workbook was read from, kept to carry what Grid does not model (charts, validation,
+    /// print setup) through a save.
+    pub carrier: Option<crate::io::xlsx::Carrier>,
 }
 
 impl Workbook {

@@ -7,6 +7,7 @@
 
 mod cli;
 mod format;
+mod io;
 mod formula;
 mod i18n;
 #[path = "../../iskra-photos/src/ipc.rs"]
@@ -47,8 +48,10 @@ fn main() -> cosmic::iced::Result {
     match args.first().map(String::as_str) {
         Some("shot") => done(cli::shot(&args[1..])),
         Some("bench-scroll") => done(cli::bench_scroll(&args[1..])),
+        Some("convert") => done(cli::convert(&args[1..])),
+        Some("roundtrip") => done(cli::roundtrip(&args[1..])),
         Some("-h" | "--help") => {
-            eprintln!("usage: iskra-grid [FILE]\n       iskra-grid shot OUT.png [rows N] [row R] [size WxH]\n       iskra-grid bench-scroll [rows N] [frames N]\n       iskra-grid demo [ROWS]");
+            eprintln!("usage: iskra-grid [FILE]\n       iskra-grid shot OUT.png [rows N] [row R] [size WxH]\n       iskra-grid bench-scroll [rows N] [frames N]\n       iskra-grid demo [ROWS]\n       iskra-grid convert IN OUT\n       iskra-grid roundtrip FILE.xlsx...");
             Ok(())
         }
         _ => {

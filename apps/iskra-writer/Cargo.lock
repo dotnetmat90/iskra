@@ -2930,6 +2930,7 @@ dependencies = [
  "cosmic-text",
  "krilla",
  "quick-xml 0.42.0",
+ "zip",
 ]
 
 [[package]]

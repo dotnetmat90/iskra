@@ -144,7 +144,7 @@ pub fn parse(bytes: &[u8]) -> Result<El, String> {
     let start = |e: &quick_xml::events::BytesStart| -> El {
         El {
             name: e.name().as_ref().to_string(),
-            attrs: e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.unescape_value().map(|v| v.into_owned()).unwrap_or_default())).collect(),
+            attrs: e.attributes().flatten().map(|a| (a.key.as_ref().to_string(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.into_owned()).unwrap_or_default())).collect(),
             kids: Vec::new(),
         }
     };
