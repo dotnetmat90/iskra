@@ -31,6 +31,13 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 }
 
 pub const PL: &[(&str, &str)] = &[
+    ("Up", "W górę"),
+    ("Home folder", "Folder domowy"),
+    ("File name", "Nazwa pliku"),
+    ("Save", "Zapisz"),
+    ("Cancel", "Anuluj"),
+    ("Open", "Otwórz"),
+    ("Save as", "Zapisz jako"),
     ("Household budget", "Budżet domowy"),
     ("Invoice", "Faktura"),
     ("Timesheet", "Karta czasu pracy"),

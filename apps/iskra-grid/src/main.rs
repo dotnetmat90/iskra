@@ -18,6 +18,9 @@ mod data;
 mod clipboard;
 mod format;
 mod io;
+#[allow(dead_code)]
+#[path = "../../iskra-writer/src/ui/files.rs"]
+mod files;
 mod formula;
 mod i18n;
 #[path = "../../iskra-photos/src/ipc.rs"]
@@ -139,6 +142,8 @@ struct App {
     filter_input: String,
     /// The file the document came from or was last saved to.
     path: Option<std::path::PathBuf>,
+    /// The Open / Save as chooser (Writer's, shared).
+    dialog: Option<files::Browser>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,6 +157,7 @@ enum Msg {
     FreezeCol,
     Grid(Event),
     Agent(ipc::Req),
+    Files(files::Msg),
     Undo,
     Redo,
     Bold,
@@ -442,12 +448,14 @@ impl App {
                 ("a", _) => {
                     self.select(Pos::default(), Pos::new(MAX_ROWS - 1, MAX_COLS - 1));
                 }
-                ("s", _) => {
+                ("s", false) => {
                     if let Err(e) = self.save() {
                         eprintln!("iskra-grid: {e}");
                     }
                     return self.set_title();
                 }
+                ("s", true) => self.choose(files::Purpose::SaveSheet),
+                ("o", _) => self.choose(files::Purpose::OpenSheet),
                 _ => {}
             },
             _ => {}
@@ -561,6 +569,18 @@ impl App {
         self.reset_views();
         self.path = None;
         Ok(())
+    }
+
+    /// Shows the Open or Save as chooser.
+    fn choose(&mut self, purpose: files::Purpose) {
+        self.commit();
+        let dir = self.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let name = match (&self.path, purpose) {
+            (Some(p), files::Purpose::SaveSheet) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            (None, files::Purpose::SaveSheet) => format!("{}.xlsx", self.doc.wb.sheets[0].name),
+            _ => String::new(),
+        };
+        self.dialog = Some(files::Browser::new(purpose, dir, name));
     }
 
     fn reset_views(&mut self) {
@@ -769,7 +789,7 @@ impl Application for App {
     }
 
     fn init(core: Core, flags: Flags) -> (Self, Task<Msg>) {
-        let mut app = App { core, doc: Doc::new(), sheet: 0, views: vec![SheetView::new()], size: (0.0, 0.0), edit: None, loc: Locale::from_env(), resizing: None, rename: None, goto: None, names: vec![], filter_input: String::new(), path: None };
+        let mut app = App { core, doc: Doc::new(), sheet: 0, views: vec![SheetView::new()], size: (0.0, 0.0), edit: None, loc: Locale::from_env(), resizing: None, rename: None, goto: None, names: vec![], filter_input: String::new(), path: None, dialog: None };
         if let Some(rows) = flags.demo {
             cli::demo(&mut app.doc.wb, 0, rows.min(MAX_ROWS), 10);
         }
@@ -788,7 +808,14 @@ impl Application for App {
         (app, Task::batch([t, widget::text_input::focus(GRID_ID.clone())]))
     }
 
+    fn dialog(&self) -> Option<Element<'_, Msg>> {
+        self.dialog.as_ref().map(|b| b.view(Msg::Files))
+    }
+
     fn on_escape(&mut self) -> Task<Msg> {
+        if self.dialog.take().is_some() {
+            return widget::text_input::focus(GRID_ID.clone());
+        }
         if self.edit.take().is_some() || self.rename.take().is_some() || self.goto.take().is_some() {
             return widget::text_input::focus(GRID_ID.clone());
         }
@@ -803,6 +830,27 @@ impl Application for App {
         match msg {
             Msg::Grid(e) => return self.grid(e),
             Msg::Agent(r) => return self.agent(r),
+            Msg::Files(m) => {
+                let Some(b) = &mut self.dialog else { return Task::none() };
+                let purpose = b.purpose;
+                match b.update(m) {
+                    files::Outcome::None => {}
+                    files::Outcome::Cancel => self.dialog = None,
+                    files::Outcome::Chosen(p) => {
+                        self.dialog = None;
+                        let done = if purpose == files::Purpose::OpenSheet {
+                            self.open_path(&p)
+                        } else {
+                            let old = self.path.replace(p);
+                            self.save().map(|_| ()).inspect_err(|_| self.path = old)
+                        };
+                        if let Err(e) = done {
+                            eprintln!("iskra-grid: {e}");
+                        }
+                        return Task::batch([self.set_title(), widget::text_input::focus(GRID_ID.clone())]);
+                    }
+                }
+            }
             Msg::Undo => self.undo(false),
             Msg::Redo => self.undo(true),
             Msg::Bold => self.toggle(|s| s.bold, |s, v| s.bold = v),

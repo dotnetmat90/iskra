@@ -16,11 +16,14 @@ pub enum Purpose {
     Image,
     OpenPdf,
     SavePdf,
+    /// Iskra Grid (it includes this file): spreadsheets.
+    OpenSheet,
+    SaveSheet,
 }
 
 impl Purpose {
     pub fn saving(self) -> bool {
-        matches!(self, Purpose::SaveAs | Purpose::ExportPdf | Purpose::ExportMd | Purpose::ExportTxt | Purpose::SavePdf)
+        matches!(self, Purpose::SaveAs | Purpose::ExportPdf | Purpose::ExportMd | Purpose::ExportTxt | Purpose::SavePdf | Purpose::SaveSheet)
     }
     /// Extensions listed (lowercase); empty: all.
     fn filter(self) -> &'static [&'static str] {
@@ -31,12 +34,14 @@ impl Purpose {
             Purpose::ExportMd => &["md"],
             Purpose::ExportTxt => &["txt"],
             Purpose::Image => &["png", "jpg", "jpeg", "gif", "bmp"],
+            Purpose::OpenSheet => &["xlsx", "xlsm", "xls", "ods", "csv", "tsv"],
+            Purpose::SaveSheet => &["xlsx", "ods", "csv"],
         }
     }
     fn title(self) -> &'static str {
         match self {
-            Purpose::Open => tr("Open"),
-            Purpose::SaveAs => tr("Save as"),
+            Purpose::Open | Purpose::OpenSheet => tr("Open"),
+            Purpose::SaveAs | Purpose::SaveSheet => tr("Save as"),
             Purpose::ExportPdf => tr("Export as PDF"),
             Purpose::ExportMd => tr("Export as Markdown"),
             Purpose::ExportTxt => tr("Export as plain text"),
