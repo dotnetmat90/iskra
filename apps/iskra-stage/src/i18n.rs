@@ -34,6 +34,13 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 pub const PL: &[(&str, &str)] = &[
     ("Open", "Otwórz"),
     ("Save", "Zapisz"),
+    ("Present", "Pokaż"),
+    ("Present on", "Pokaż na ekranie"),
+    ("Screen", "Ekran"),
+    ("No screen to present on.", "Brak ekranu do pokazu."),
+    ("End of the presentation", "Koniec prezentacji"),
+    ("Next", "Następny"),
+    ("No notes for this slide.", "Brak notatek do tego slajdu."),
     ("Export PDF", "Eksportuj do PDF"),
     ("Saved {}", "Zapisano {}"),
     ("Could not save: {}", "Nie udało się zapisać: {}"),
@@ -126,7 +133,7 @@ mod tests {
     #[test]
     fn every_ui_string_has_a_polish_entry() {
         let mut want = Vec::new();
-        for src in [include_str!("ui/mod.rs"), include_str!("render.rs")] {
+        for src in [include_str!("ui/mod.rs"), include_str!("ui/present.rs"), include_str!("render.rs")] {
             want.extend(keys(src));
         }
         want.extend(crate::themes::layout_names().iter().map(|s| s.to_string()));

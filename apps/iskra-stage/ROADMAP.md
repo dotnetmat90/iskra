@@ -193,3 +193,9 @@ Limits of what is built so far, to remove before v1 (the task that does it in br
 - Save and Export PDF write beside the opened file (or to ~/Documents/Untitled.*): there is no
   Save As dialog yet because the shared kit has an open chooser only (T6.7, with the ribbon).
 - odp is read only; text, shapes, pictures and notes come across, tables and styles do not.
+- Presenting uses two layer-shell surfaces (audience on the chosen output, presenter view on
+  another), not `set_mode(Fullscreen)`, which cannot name an output. Both surfaces take the
+  keyboard exclusively: cosmic-comp gave it only to the surface on the screen the pointer was
+  on. The slide is drawn once per size and cached; no transitions or laser pointer yet (T6.5).
+- In the QEMU TCG VM the frame log (`ISKRA_FPS=1`) reads 0.2 to 0.6 fps: software GL on emulated
+  CPUs. It shows the log works; the 60 fps check is the user's, on the Vivobook (S2).

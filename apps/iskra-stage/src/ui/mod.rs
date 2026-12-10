@@ -18,13 +18,16 @@ use std::path::PathBuf;
 
 #[path = "../../../iskra-photos/src/chooser.rs"]
 mod chooser;
+mod present;
 use chooser::{Chooser, Pick};
+use present::{Out, Running};
 
 macro_rules! icon {
     ($name:ident, $body:literal) => {
         const $name: &str = concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##, $body, "</svg>");
     };
 }
+icon!(PLAY, r#"<polygon points="6 3 20 12 6 21 6 3"/>"#);
 icon!(SAVE, r#"<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>"#);
 icon!(PDF, r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/>"#);
 icon!(RECT, r#"<rect x="3" y="5" width="18" height="14" rx="1"/>"#);
@@ -66,6 +69,12 @@ pub enum Msg {
     ShowOpen,
     Save,
     ExportPdf,
+    Present,
+    StartOn(usize),
+    ShowAct(crate::present::Act),
+    Output(cosmic::iced::event::wayland::OutputEvent, cosmic::cctk::sctk::reexports::client::protocol::wl_output::WlOutput),
+    Frame(std::time::Instant),
+    Tick,
     Pick(Pick),
     Select(usize),
     AddSlide(usize),
@@ -113,6 +122,10 @@ pub struct App {
     sort_to: Option<usize>,
     chooser: Option<Chooser>,
     status: String,
+    outputs: Vec<Out>,
+    show: Option<Running>,
+    picking: bool,
+    fps: Option<crate::present::Fps>,
 }
 
 pub fn run(arg: Option<PathBuf>) -> cosmic::iced::Result {
@@ -331,6 +344,10 @@ impl Application for App {
             sort_from: None,
             sort_to: None,
             chooser: None,
+            outputs: Vec::new(),
+            show: None,
+            picking: false,
+            fps: present::fps_wanted().then(Default::default),
             status: String::new(),
         };
         let t = match arg {
@@ -340,12 +357,24 @@ impl Application for App {
         (app, t)
     }
 
+    fn view_window(&self, id: cosmic::iced::window::Id) -> Element<'_, Msg> {
+        self.show_view(id)
+    }
+
     fn dialog(&self) -> Option<Element<'_, Msg>> {
+        if self.picking {
+            return Some(self.output_picker());
+        }
         self.chooser.as_ref().map(|c| c.view(tr("Open a presentation"), Msg::Pick))
     }
 
     fn on_escape(&mut self) -> Task<Msg> {
-        if self.chooser.is_some() {
+        if self.show.is_some() {
+            return self.stop_show();
+        }
+        if self.picking {
+            self.picking = false;
+        } else if self.chooser.is_some() {
             self.chooser = None;
         } else if self.tool.is_some() {
             self.tool = None;
@@ -361,14 +390,21 @@ impl Application for App {
         use cosmic::iced::event::{self, Event, Status};
         use cosmic::iced::keyboard::Event as K;
         use cosmic::iced::mouse;
-        Subscription::batch([
+        let mut subs = vec![
             ipc::serve("iskra-stage").map(Msg::Agent),
-            event::listen_with(|e, status, _| match e {
+            event::listen_with(|e, status, _| if let Some(m) = present::output_event(&e) { return Some(m) } else { match e {
                 Event::Keyboard(K::KeyPressed { key, modifiers, .. }) if status == Status::Ignored => Some(Msg::Key(key, modifiers)),
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Msg::Release),
                 _ => None,
-            }),
-        ])
+            } }),
+        ];
+        if self.show.is_some() {
+            subs.push(cosmic::iced::time::every(std::time::Duration::from_secs(1)).map(|_| Msg::Tick));
+            if self.fps.is_some() {
+                subs.push(cosmic::iced::window::frames().map(|(_, at)| Msg::Frame(at)));
+            }
+        }
+        Subscription::batch(subs)
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
@@ -395,7 +431,16 @@ impl Application for App {
                     }
                 }
             }
-            Msg::CloseDialog => self.chooser = None,
+            Msg::CloseDialog => {
+                self.chooser = None;
+                self.picking = false;
+            }
+            Msg::Present => return self.present(),
+            Msg::StartOn(i) => return self.start_on(i),
+            Msg::ShowAct(a) => return self.show_act(a),
+            Msg::Output(e, wl) => self.on_output(e, wl),
+            Msg::Frame(at) => self.frame(at),
+            Msg::Tick => {}
             Msg::Save => {
                 self.commit();
                 let to = self.target("pptx");
@@ -641,6 +686,12 @@ impl Application for App {
                 }
             }
             Msg::Key(key, m) => {
+                if self.show.is_some() {
+                    return match crate::present::act(&key) {
+                        Some(a) => self.show_act(a),
+                        None => Task::none(),
+                    };
+                }
                 use cosmic::iced::keyboard::Key;
                 use cosmic::iced::keyboard::key::Named;
                 let ctrl = m.control();
@@ -650,6 +701,7 @@ impl Application for App {
                     Key::Character("y") if ctrl => return self.update(Msg::Redo),
                     Key::Character("o") if ctrl => return self.update(Msg::ShowOpen),
                     Key::Character("s") if ctrl => return self.update(Msg::Save),
+                    Key::Named(Named::F5) => return self.update(Msg::Present),
                     Key::Character("n") if ctrl => return self.update(Msg::New),
                     Key::Named(Named::Delete) if self.sel.is_some() => return self.update(Msg::DeleteShape),
                     Key::Named(Named::PageDown) | Key::Named(Named::ArrowDown) if self.sel.is_none() => self.go(self.cur + 1),
@@ -682,6 +734,7 @@ impl Application for App {
             style::tool(style::FOLDER, tr("Open"), "Ctrl+O", Kind::Quiet, Some(Msg::ShowOpen)),
             style::tool(SAVE, "", tr("Save"), Kind::Quiet, Some(Msg::Save)),
             style::tool(PDF, "", tr("Export PDF"), Kind::Quiet, Some(Msg::ExportPdf)),
+            style::tool(PLAY, tr("Present"), "F5", Kind::Quiet, Some(Msg::Present)),
             style::tool(style::UNDO, "", tr("Undo"), Kind::Quiet, self.deck.can_undo().then_some(Msg::Undo)),
             style::tool(style::REDO, "", tr("Redo"), Kind::Quiet, self.deck.can_redo().then_some(Msg::Redo)),
             vsep(),

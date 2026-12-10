@@ -12,6 +12,7 @@ mod io;
 mod layout;
 mod model;
 mod pdf;
+mod present;
 mod render;
 mod themes;
 mod ui;
