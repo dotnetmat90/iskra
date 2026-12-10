@@ -165,3 +165,31 @@ for the T6.2 gate and record them in `tests/SOURCES.md`.
 7. ungroup;
 8. SmartArt editing;
 9. a shared live document.
+
+## 9. Debt (kept by the developer, 2026-12-09)
+
+Copies from Writer, made because `iskra-office-core` belongs to P5 until ☑ G1. Each moves into
+office-core, and Stage then uses it from there:
+
+| Copy | From | Notes |
+|---|---|---|
+| `src/xml.rs` | `iskra-writer/src/io/xml.rs` | the XML tree, unchanged |
+| `src/fonts.rs` | `iskra-writer/src/layout/fonts.rs` | font name to installed family |
+| `src/i18n.rs` (the `tr` / `trf` code and test) | `iskra-writer/src/ui/i18n.rs` | the Polish table is Stage's own |
+| zip reading (`io/pptx.rs::read_zip`) and writing (`io/write.rs`) | Writer's docx code | with a size guard |
+
+Used through `#[path]`, not copied: Photos' `style.rs`, `ipc.rs` and `chooser.rs`.
+
+Limits of what is built so far, to remove before v1 (the task that does it in brackets):
+- PDF pages are pictures (1920 px wide), so the text can't be selected (move to office-core's
+  vector PDF helpers after ☑ G1).
+- Text is drawn without underline, strike, hyperlinks, `spAutoFit` growth and the computed
+  shrink of `normAutofit` (only a stored `fontScale` is applied) (T6.4).
+- Text editing in the side panel is plain text per shape: formatting of the first run is kept for
+  all of it. Per-run formatting comes with the ribbon (T6.4).
+- Charts and SmartArt are drawn as a grey box (T6.6).
+- Notes on a slide without a notes page get one on Save (a notes master is added when the
+  package has none); the notes page's own layout is a plain body placeholder.
+- Save and Export PDF write beside the opened file (or to ~/Documents/Untitled.*): there is no
+  Save As dialog yet because the shared kit has an open chooser only (T6.7, with the ribbon).
+- odp is read only; text, shapes, pictures and notes come across, tables and styles do not.

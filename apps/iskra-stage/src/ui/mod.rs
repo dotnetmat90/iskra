@@ -25,6 +25,8 @@ macro_rules! icon {
         const $name: &str = concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##, $body, "</svg>");
     };
 }
+icon!(SAVE, r#"<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>"#);
+icon!(PDF, r#"<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/>"#);
 icon!(RECT, r#"<rect x="3" y="5" width="18" height="14" rx="1"/>"#);
 icon!(ROUND, r#"<rect x="3" y="5" width="18" height="14" rx="5"/>"#);
 icon!(ELLIPSE, r#"<ellipse cx="12" cy="12" rx="9" ry="7"/>"#);
@@ -62,6 +64,8 @@ enum Pending {
 pub enum Msg {
     New,
     ShowOpen,
+    Save,
+    ExportPdf,
     Pick(Pick),
     Select(usize),
     AddSlide(usize),
@@ -122,6 +126,20 @@ impl App {
         match self.core.main_window_id() {
             Some(id) => self.set_window_title(t, id),
             None => Task::none(),
+        }
+    }
+
+    /// Where Save and Export go: beside the opened file, else ~/Documents/Untitled.
+    /// ponytail: no Save As dialog yet (the kit has an open chooser only); ROADMAP §9.
+    fn target(&self, ext: &str) -> PathBuf {
+        match &self.path {
+            Some(p) => p.with_extension(ext),
+            None => {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/tmp".into());
+                let dir = home.join("Documents");
+                let _ = std::fs::create_dir_all(&dir);
+                dir.join(format!("{}.{ext}", tr("Untitled")))
+            }
         }
     }
 
@@ -266,7 +284,7 @@ impl App {
 }
 
 /// Straight RGBA from a premultiplied pixmap.
-fn rgba(pm: &tiny_skia::Pixmap) -> Vec<u8> {
+pub(crate) fn rgba(pm: &tiny_skia::Pixmap) -> Vec<u8> {
     let mut v = pm.data().to_vec();
     for px in v.chunks_exact_mut(4) {
         let a = px[3] as u32;
@@ -378,6 +396,29 @@ impl Application for App {
                 }
             }
             Msg::CloseDialog => self.chooser = None,
+            Msg::Save => {
+                self.commit();
+                let to = self.target("pptx");
+                match crate::io::save(&self.deck, &to) {
+                    Ok(()) => {
+                        self.deck.mark_saved();
+                        self.status = trf("Saved {}", &[&to.display().to_string()]);
+                        self.path = Some(to);
+                    }
+                    Err(e) => self.status = trf("Could not save: {}", &[&e]),
+                }
+                return self.retitle();
+            }
+            Msg::ExportPdf => {
+                self.commit();
+                let to = self.target("pdf");
+                let title = to.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let r = crate::pdf::export(&mut self.r.borrow_mut(), &self.deck, &title).and_then(|b| crate::io::write_atomic(&to, &b));
+                self.status = match r {
+                    Ok(()) => trf("Exported {}", &[&to.display().to_string()]),
+                    Err(e) => trf("Could not export: {}", &[&e]),
+                };
+            }
             Msg::Select(i) => self.go(i),
             Msg::AddSlide(layout) => {
                 self.commit();
@@ -608,6 +649,7 @@ impl Application for App {
                     Key::Character("z") if ctrl => return self.update(Msg::Undo),
                     Key::Character("y") if ctrl => return self.update(Msg::Redo),
                     Key::Character("o") if ctrl => return self.update(Msg::ShowOpen),
+                    Key::Character("s") if ctrl => return self.update(Msg::Save),
                     Key::Character("n") if ctrl => return self.update(Msg::New),
                     Key::Named(Named::Delete) if self.sel.is_some() => return self.update(Msg::DeleteShape),
                     Key::Named(Named::PageDown) | Key::Named(Named::ArrowDown) if self.sel.is_none() => self.go(self.cur + 1),
@@ -638,6 +680,8 @@ impl Application for App {
         let edit = self.view == View::Edit;
         let tools = vec![
             style::tool(style::FOLDER, tr("Open"), "Ctrl+O", Kind::Quiet, Some(Msg::ShowOpen)),
+            style::tool(SAVE, "", tr("Save"), Kind::Quiet, Some(Msg::Save)),
+            style::tool(PDF, "", tr("Export PDF"), Kind::Quiet, Some(Msg::ExportPdf)),
             style::tool(style::UNDO, "", tr("Undo"), Kind::Quiet, self.deck.can_undo().then_some(Msg::Undo)),
             style::tool(style::REDO, "", tr("Redo"), Kind::Quiet, self.deck.can_redo().then_some(Msg::Redo)),
             vsep(),

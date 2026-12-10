@@ -33,6 +33,12 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 
 pub const PL: &[(&str, &str)] = &[
     ("Open", "Otwórz"),
+    ("Save", "Zapisz"),
+    ("Export PDF", "Eksportuj do PDF"),
+    ("Saved {}", "Zapisano {}"),
+    ("Could not save: {}", "Nie udało się zapisać: {}"),
+    ("Exported {}", "Wyeksportowano {}"),
+    ("Could not export: {}", "Nie udało się wyeksportować: {}"),
     ("New", "Nowa"),
     ("Undo", "Cofnij"),
     ("Redo", "Ponów"),

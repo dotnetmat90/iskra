@@ -1,4 +1,8 @@
+pub mod odp;
 pub mod pptx;
+pub mod write;
+#[cfg(test)]
+mod tests;
 
 use crate::model::Deck;
 use std::path::Path;
@@ -12,6 +16,23 @@ pub fn open(path: &Path) -> Result<Deck, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     match ext(path).as_str() {
         "pptx" | "pptm" | "potx" | "ppsx" => pptx::open(&bytes),
+        "odp" | "otp" => odp::open(&bytes),
         e => Err(format!("cannot open .{e} files yet")),
     }
+}
+
+/// Writes `bytes` to `path` through a temporary file in the same folder, so a crash or a full
+/// disk never leaves half a file where the user's deck was.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("iskra-tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Saves the deck as .pptx at `path`.
+pub fn save(deck: &Deck, path: &Path) -> Result<(), String> {
+    write_atomic(path, &write::save(deck)?)
 }

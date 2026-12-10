@@ -11,6 +11,7 @@ mod i18n;
 mod io;
 mod layout;
 mod model;
+mod pdf;
 mod render;
 mod themes;
 mod ui;
