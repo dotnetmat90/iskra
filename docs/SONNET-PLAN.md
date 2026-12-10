@@ -962,13 +962,13 @@ P7 is independent of P3–P6 and of P8–P9. It can run any time after ☑ B.
 
 | Measure (one scripted hour) | Baseline (T7.1, 2026-12-09) | After T7.2 |
 |---|---|---|
-| CPU seconds | 55.5 (TCG, 69 steps) | |
-| Idle CPU, 10 min, no window changes | 0.93 s = 0.15 % | |
-| Peak / final PSS | 13.5 MB / 13.5 MB | |
-| Bytes written | 5.16 MB (65 entries) | |
-| fsync calls | 0 fsync; 14 `renameat` in 10 min of use (strace -c) | |
-| `history.json` + `thumbs/` size | 20 KB + 997 KB (65 thumbs) | |
-| Timeline open, 1 year of data (54,750 entries) | first frame 12.0 s, 8.4 s, 7.0 s (wall 14.3, 10.0, 8.8 s) | |
+| CPU seconds | 55.5 (TCG, 69 steps) | 24.2 (86 steps) |
+| Idle CPU, 10 min, no window changes | 0.93 s = 0.15 % | 0.00 s = 0.00 % |
+| Peak / final PSS | 13.5 MB / 13.5 MB | 7.7 MB / 7.7 MB |
+| Bytes written | 5.16 MB (65 entries) | 2.03 MB (88 entries) |
+| fsync calls | 0 fsync; 14 `renameat` in 10 min of use (strace -c) | 0 fsync, 0 rename (append-only log) |
+| `history.json` + `thumbs/` size | 20 KB + 997 KB (65 thumbs) | log ~1 row per entry + 300 KB JPEG (88 thumbs) |
+| Timeline open, 1 year of data (54,750 entries) | first frame 12.0 s, 8.4 s, 7.0 s (wall 14.3, 10.0, 8.8 s) | first frame 10.4, 10.1, 9.2 s (wall 13.7, 13.4, 12.3 s). NOT < 500 ms: list 0.3-0.5 s and flat in data size, fonts 1 s, the ~8 s draw is an emulated-CPU software-rendering floor (an empty history also needs 7-9 s) |
 
 **Method (T7.3 and the after run repeat it with `tools/vm/history-bench.sh VM BINARY 60 LABEL`):**
 arm64 test VM `history` (TCG, 4 vCPUs, 3 GB) on the 2026-12-04 image; binary built by `app.sh build iskra-history`.
