@@ -284,13 +284,16 @@ pub struct Sheet {
     pub freeze: (u32, u32),
     /// The AutoFilter (T5.6).
     pub filter: Option<crate::data::AutoFilter>,
+    /// Conditional formatting (T5.7).
+    pub cf: Vec<crate::cf::Block>,
+    pub cf_cache: crate::cf::Cache,
     /// The right-most column ever filled: an upper bound, never lowered.
     max_col: u32,
 }
 
 impl Sheet {
     pub fn new(name: impl Into<String>) -> Sheet {
-        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, max_col: 0 }
+        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, cf: vec![], cf_cache: Default::default(), max_col: 0 }
     }
 
     pub fn get(&self, p: Pos) -> Option<&Cell> {
@@ -315,6 +318,9 @@ impl Sheet {
     pub fn set_cached(&mut self, p: Pos, v: Value) {
         if let Some(c) = self.cells.get_mut(&p.key()) {
             c.value = v;
+            if !self.cf.is_empty() {
+                self.cf_cache.clear();
+            }
         }
     }
 
@@ -325,6 +331,7 @@ impl Sheet {
     /// Puts a snapshot at `p` (an empty one removes the cell).
     pub fn restore(&mut self, p: Pos, s: &Snap) {
         let k = p.key();
+        self.cf_cache.clear();
         match &s.cell {
             Some(c) => {
                 self.cells.insert(k, c.clone());
@@ -346,6 +353,7 @@ impl Sheet {
 
     /// Loads cells fast. Anything in row-major order is appended at the right edge of the tree.
     pub fn load(&mut self, cells: impl IntoIterator<Item = (Pos, Cell)>) {
+        self.cf_cache.clear();
         let mut max_col = self.max_col;
         let it = cells.into_iter().map(|(p, c)| {
             max_col = max_col.max(p.col);

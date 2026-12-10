@@ -19,13 +19,13 @@ pub fn demo(wb: &mut Workbook, sheet: usize, rows: u32, cols: u32) {
     }));
 }
 
-/// `iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter]`: the demo sheet scrolled to row R.
+/// `iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter] [cf]`: the demo sheet scrolled to row R.
 pub fn shot(args: &[String]) -> Result<(), String> {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
     let rows: u32 = get("rows").and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
     let row: u32 = get("row").and_then(|v| v.parse().ok()).unwrap_or(1);
     let (w, h) = get("size").and_then(|v| v.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((1100u32, 640u32));
-    let out = args.first().ok_or("usage: iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter]")?;
+    let out = args.first().ok_or("usage: iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter] [cf]")?;
     let mut wb = Workbook::new();
     let t = std::time::Instant::now();
     demo(&mut wb, 0, rows, 10);
@@ -39,6 +39,20 @@ pub fn shot(args: &[String]) -> Result<(), String> {
         let last = wb.sheets[0].used().unwrap_or_default();
         crate::data::set_filter(&mut wb, 0, Some(Range::new(Pos::new(0, 0), last)), &loc);
         crate::data::set_rule(&mut wb, 0, 0, Some(crate::data::Rule::Contains("5".into())), &loc);
+    }
+    // `cf`: a data bar on column B, a 3-colour scale on C, a "greater than" rule on D and a
+    // "text contains" rule on A.
+    if args.iter().any(|a| a == "cf") {
+        use crate::cf::{Block, Cmp, Dxf, Kind, Operand, Rule, TextOp, Vo};
+        let last = (rows.min(2000) - 1).to_string();
+        let r = |c: &str| Range::parse(&format!("{c}2:{c}{last}")).unwrap();
+        let hi = Dxf { fill: Some(0xF4C7C3), color: Some(0x9C0006), bold: true, ..Dxf::default() };
+        wb.sheets[0].cf = vec![
+            Block { ranges: vec![r("B")], rules: vec![Rule { prio: 1, kind: Kind::Bar { color: 0x638EC6, min: Vo::Min, max: Vo::Max } }] },
+            Block { ranges: vec![r("C")], rules: vec![Rule { prio: 2, kind: Kind::Scale { stops: vec![(Vo::Min, 0xF8696B), (Vo::Percent(50.0), 0xFFEB84), (Vo::Max, 0x63BE7B)] } }] },
+            Block { ranges: vec![r("D")], rules: vec![Rule { prio: 3, kind: Kind::Cell { cmp: Cmp::Greater, a: Operand::Num(6.0), b: None, fmt: hi } }] },
+            Block { ranges: vec![r("A")], rules: vec![Rule { prio: 4, kind: Kind::Text { op: TextOp::Contains, text: "7".into(), fmt: Dxf { color: Some(0x1F6FEB), bold: true, ..Dxf::default() } } }] },
+        ];
     }
     let s = &wb.sheets[0];
     let scroll = (0.0, s.rows.pos(row.saturating_sub(1)));
@@ -146,6 +160,9 @@ fn differences(a: &Workbook, b: &Workbook) -> Vec<String> {
         if x.freeze != y.freeze {
             d.push(format!("{}: freeze {:?} -> {:?}", x.name, x.freeze, y.freeze));
         }
+        if x.cf != y.cf {
+            d.push(format!("{}: conditional formats", x.name));
+        }
         if x.filter.as_ref().map(|f| (f.range, &f.rules)) != y.filter.as_ref().map(|f| (f.range, &f.rules)) {
             d.push(format!("{}: autofilter", x.name));
         }
@@ -169,7 +186,8 @@ fn differences(a: &Workbook, b: &Workbook) -> Vec<String> {
         }
         let (cx, cy): (Vec<_>, Vec<_>) = (x.cols.overrides().collect(), y.cols.overrides().collect());
         if cx.len() != cy.len() || cx.iter().zip(&cy).any(|(p, q)| p.0 != q.0 || (p.1 - q.1).abs() > 1.0) {
-            d.push(format!("{}: column widths {:?} -> {:?}", x.name, cx.iter().take(4).collect::<Vec<_>>(), cy.iter().take(4).collect::<Vec<_>>()));
+            let first = cx.iter().zip(&cy).find(|(p, q)| p.0 != q.0 || (p.1 - q.1).abs() > 1.0);
+            d.push(format!("{}: column widths {} -> {}, first difference {:?}", x.name, cx.len(), cy.len(), first));
         }
         let (rx, ry): (Vec<_>, Vec<_>) = (x.rows.overrides().collect(), y.rows.overrides().collect());
         if rx.len() != ry.len() || rx.iter().zip(&ry).any(|(p, q)| p.0 != q.0 || (p.1 - q.1).abs() > 1.0) {

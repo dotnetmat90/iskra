@@ -9,6 +9,7 @@
 //! - Sheets are parsed as a stream, shared strings are bounded, nothing builds a DOM of a sheet.
 
 use super::{FileCell, fill};
+use crate::cf::{self, Dxf};
 use crate::data::{AutoFilter, Rule};
 use crate::formula::lexer::Tok;
 use crate::formula::parser::cell_ref;
@@ -38,7 +39,8 @@ fn col_px(w: f64) -> f64 {
     (w * 7.0 + 5.0).round()
 }
 fn px_col(px: f64) -> f64 {
-    ((px - 5.0) / 7.0 * 100.0).round() / 100.0
+    // Never 0: a width of 0 is read back as "no width".
+    (((px - 5.0) / 7.0 * 100.0).round() / 100.0).max(0.01)
 }
 /// Row heights are in points.
 fn row_px(pt: f64) -> f64 {
@@ -57,9 +59,12 @@ struct SheetInfo {
     /// time means the sheet was edited.
     hash: u64,
     cols: Vec<(u32, f64)>,
+    /// Per column: the `<col>` attributes Grid does not model (style, outline level, ...).
+    col_attrs: BTreeMap<u32, Vec<(String, String)>>,
     merges: Vec<Range>,
     freeze: (u32, u32),
     filter: Option<AutoFilter>,
+    cf_key: String,
     /// Per row: the attributes we do not model (outline level, ...), kept on rewrite.
     row_attrs: BTreeMap<u32, Vec<(String, String)>>,
 }
@@ -76,6 +81,7 @@ pub struct Pack {
     sheets: Vec<SheetInfo>,
     /// The `cellXfs` entries as read (with `xf` unset), to tell a style that changed.
     xfs: Vec<Style>,
+    dxfs: Vec<Dxf>,
     /// The first `cellXfs` index of each distinct style content.
     by_style: HashMap<Style, u32>,
     names: HashMap<String, String>,
@@ -122,6 +128,7 @@ fn hash_sheet(s: &Sheet) -> u64 {
         (m.a.key(), m.b.key()).hash(&mut h);
     }
     s.freeze.hash(&mut h);
+    format!("{:?}", s.cf).hash(&mut h);
     filter_key(&s.filter).hash(&mut h);
     h.finish()
 }
@@ -360,7 +367,11 @@ impl<'a> StyleWriter<'a> {
             return i;
         }
         if self.root.child(tag).is_none() {
-            let at = if tag == "numFmts" { 0 } else { self.root.kids.len().min(3) };
+            let at = match tag {
+                "numFmts" => 0,
+                "dxfs" => self.root.kids.iter().position(|n| matches!(n, Node::El(e) if matches!(e.tag(), "tableStyles" | "colors" | "extLst"))).unwrap_or(self.root.kids.len()),
+                _ => self.root.kids.len().min(3),
+            };
             self.root.kids.insert(at, Node::El(el(tag, &[("count", "0")], vec![])));
         }
         let sec = child_mut(&mut self.root, tag).unwrap();
@@ -374,6 +385,14 @@ impl<'a> StyleWriter<'a> {
         self.pieces.insert(key, i);
         self.dirty = true;
         i
+    }
+
+    /// The `dxfs` entry for a conditional format, added when the file has none like it.
+    fn dxf_id(&mut self, d: &Dxf) -> u32 {
+        match self.pack.dxfs.iter().position(|x| x == d) {
+            Some(i) => i as u32,
+            None => self.push("dxfs", cf::dxf_el(d)),
+        }
     }
 
     /// The shared-strings index of a text; a text the file lacks is appended.
@@ -577,10 +596,12 @@ fn parse_shared_strings(r: impl BufRead) -> Result<Vec<Arc<String>>, String> {
 struct Parsed {
     cells: Vec<FileCell>,
     cols: Vec<(u32, f64)>,
+    col_attrs: BTreeMap<u32, Vec<(String, String)>>,
     merges: Vec<Range>,
     rows: BTreeMap<u32, Vec<(String, String)>>,
     freeze: (u32, u32),
     filter: Option<AutoFilter>,
+    cf: Vec<cf::Block>,
 }
 
 fn value_of(t: &str, v: &str, is: &str, shared: &[Arc<String>]) -> Value {
@@ -605,7 +626,7 @@ enum Field {
     T,
 }
 
-fn parse_sheet(r: impl BufRead, shared: &[Arc<String>], styles: &[Style]) -> Result<Parsed, String> {
+fn parse_sheet(r: impl BufRead, shared: &[Arc<String>], styles: &[Style], dxfs: &[Dxf]) -> Result<Parsed, String> {
     let mut rd = Reader::from_reader(r);
     let (mut buf, mut out) = (Vec::new(), Parsed::default());
     let mut field = Field::None;
@@ -682,13 +703,22 @@ fn parse_sheet(r: impl BufRead, shared: &[Arc<String>], styles: &[Style]) -> Res
                             let hidden = matches!(attr(&a, "hidden"), Some("1" | "true"));
                             let w = attr(&a, "width").and_then(|w| w.parse::<f64>().ok()).filter(|w| *w > 0.0);
                             let px = if hidden { Some(0.0) } else { w.map(col_px).filter(|px| (px - 64.0).abs() >= 0.5) };
-                            if let Some(px) = px {
-                                // A hostile file can claim 16k columns per element: that is all of them.
-                                for c in min.max(1)..=max.min(crate::model::MAX_COLS) {
+                            // What the model does not hold stays with the column.
+                            let kept: Vec<(String, String)> = a.iter().filter(|(k, _)| !matches!(k.as_str(), "min" | "max" | "hidden") && !(px.is_some() && matches!(k.as_str(), "width" | "customWidth"))).cloned().collect();
+                            // A hostile file can claim 16k columns per element: that is all of them.
+                            for c in min.max(1)..=max.min(crate::model::MAX_COLS) {
+                                if let Some(px) = px {
                                     out.cols.push((c - 1, px));
+                                }
+                                if !kept.is_empty() {
+                                    out.col_attrs.insert(c - 1, kept.clone());
                                 }
                             }
                         }
+                    }
+                    b"conditionalFormatting" => {
+                        let el = capture(&mut rd, &ev)?;
+                        out.cf.extend(cf::parse_block(&el, dxfs));
                     }
                     b"autoFilter" => {
                         let el = capture(&mut rd, &ev)?;
@@ -812,6 +842,11 @@ fn filter_el(f: &AutoFilter) -> El {
 /// Sets the frozen pane of a `<sheetViews>` element (and drops selections of the old panes).
 fn set_pane(views: &mut El, freeze: (u32, u32)) {
     let Some(view) = child_mut(views, "sheetView") else { return };
+    // A split that is not frozen is not modelled: leave it as it is unless a freeze replaces it.
+    let split = view.child("pane").is_some_and(|p| !p.attr("state").is_some_and(|s| s.starts_with("frozen")));
+    if split && freeze == (0, 0) {
+        return;
+    }
     view.kids.retain(|n| !matches!(n, Node::El(e) if e.tag() == "pane" || (e.tag() == "selection" && e.attr("pane").is_some())));
     if freeze != (0, 0) {
         let (rows, cols) = (freeze.0.to_string(), freeze.1.to_string());
@@ -871,9 +906,12 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
         sst.entry(t.clone()).or_insert(i as u32);
     }
     let styles_part = by_type("/styles").filter(|p| names(&z).contains(p));
-    let styles = match &styles_part {
-        Some(p) => parse_styles(&part_tree(&mut z, p)?),
-        None => vec![Style::default()],
+    let (styles, dxfs) = match &styles_part {
+        Some(p) => {
+            let root = part_tree(&mut z, p)?;
+            (parse_styles(&root), cf::parse_dxfs(&root))
+        }
+        None => (vec![Style::default()], vec![]),
     };
     let xfs: Vec<Style> = styles.iter().map(|s| Style { xf: None, ..s.clone() }).collect();
     let mut by_style: HashMap<Style, u32> = HashMap::new();
@@ -891,7 +929,7 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
             continue;
         }
         let f = z.by_name(&part).map_err(|e| format!("{part}: {e}"))?;
-        let parsed = parse_sheet(BufReader::new(f), &shared, &styles).map_err(|e| format!("{name}: {e}"))?;
+        let parsed = parse_sheet(BufReader::new(f), &shared, &styles, &dxfs).map_err(|e| format!("{name}: {e}"))?;
         let mut sheet = Sheet::new(name);
         fill(&mut wb, &mut sheet, parsed.cells);
         for (c, px) in &parsed.cols {
@@ -903,7 +941,8 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
         sheet.merges = parsed.merges.clone();
         sheet.freeze = parsed.freeze;
         sheet.filter = parsed.filter.clone();
-        infos.push(SheetInfo { name: name.to_string(), part, hash: hash_sheet(&sheet), cols: parsed.cols, merges: parsed.merges, freeze: parsed.freeze, filter: parsed.filter, row_attrs: parsed.rows });
+        sheet.cf = parsed.cf;
+        infos.push(SheetInfo { name: name.to_string(), part, hash: hash_sheet(&sheet), cols: parsed.cols, col_attrs: parsed.col_attrs, merges: parsed.merges, freeze: parsed.freeze, filter: parsed.filter, cf_key: format!("{:?}", sheet.cf), row_attrs: parsed.rows });
         wb.sheets.push(sheet);
     }
     let mut names = HashMap::new();
@@ -916,7 +955,7 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
     if wb.sheets.is_empty() && !infos.is_empty() {
         wb.sheets.push(Sheet::new("Sheet1"));
     }
-    Ok((Pack { bytes, workbook, workbook_rels, styles_part, xfs, sst_part, sst, sst_len: shared.len() as u32, sheets: infos, by_style, names }, wb))
+    Ok((Pack { bytes, workbook, workbook_rels, styles_part, xfs, dxfs, sst_part, sst, sst_len: shared.len() as u32, sheets: infos, by_style, names }, wb))
 }
 
 /// Opens an .xlsx or .xlsm; a damaged file is an error, never a panic.
@@ -986,18 +1025,36 @@ fn sheet_data(s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &mut Style
     out
 }
 
-fn cols_xml(s: &Sheet) -> String {
-    let list: Vec<(u32, f64)> = s.cols.overrides().collect();
-    if list.is_empty() {
+fn cols_xml(s: &Sheet, kept: Option<&BTreeMap<u32, Vec<(String, String)>>>) -> String {
+    let widths: BTreeMap<u32, f64> = s.cols.overrides().collect();
+    let mut idx: Vec<u32> = widths.keys().copied().collect();
+    if let Some(k) = kept {
+        idx.extend(k.keys().copied());
+    }
+    idx.sort_unstable();
+    idx.dedup();
+    if idx.is_empty() {
         return String::new();
     }
     let mut out = String::from("<cols>");
-    for (i, w) in list {
-        if w == 0.0 {
-            out.push_str(&format!("<col min=\"{0}\" max=\"{0}\" width=\"8.43\" hidden=\"1\" customWidth=\"1\"/>", i + 1));
-        } else {
-            out.push_str(&format!("<col min=\"{0}\" max=\"{0}\" width=\"{1}\" customWidth=\"1\"/>", i + 1, px_col(w)));
+    for i in idx {
+        out.push_str(&format!("<col min=\"{0}\" max=\"{0}\"", i + 1));
+        let mut kept_attrs = kept.and_then(|k| k.get(&i)).cloned().unwrap_or_default();
+        match widths.get(&i) {
+            Some(&w) if w == 0.0 => {
+                kept_attrs.retain(|(k, _)| !matches!(k.as_str(), "width" | "customWidth"));
+                out.push_str(" width=\"8.43\" hidden=\"1\" customWidth=\"1\"");
+            }
+            Some(&w) => {
+                kept_attrs.retain(|(k, _)| !matches!(k.as_str(), "width" | "customWidth"));
+                out.push_str(&format!(" width=\"{}\" customWidth=\"1\"", px_col(w)));
+            }
+            None => {}
         }
+        for (k, v) in kept_attrs {
+            out.push_str(&format!(" {k}=\"{}\"", esc(&v)));
+        }
+        out.push_str("/>");
     }
     out.push_str("</cols>");
     out
@@ -1020,14 +1077,22 @@ const AFTER_MERGE: [&[u8]; 20] = [
     b"phoneticPr", b"conditionalFormatting", b"dataValidations", b"hyperlinks", b"printOptions", b"pageMargins", b"pageSetup", b"headerFooter", b"rowBreaks", b"colBreaks", b"customProperties", b"cellWatches", b"ignoredErrors", b"smartTags", b"drawing", b"legacyDrawing", b"legacyDrawingHF", b"picture", b"tableParts", b"extLst",
 ];
 
+/// The children of `<worksheet>` the schema puts after `<conditionalFormatting>`.
+const AFTER_CF: [&[u8]; 16] = [
+    b"dataValidations", b"hyperlinks", b"printOptions", b"pageMargins", b"pageSetup", b"headerFooter", b"rowBreaks", b"colBreaks", b"customProperties", b"cellWatches", b"ignoredErrors", b"smartTags", b"drawing", b"legacyDrawing", b"legacyDrawingHF", b"tableParts",
+];
+
 /// `orig` (a sheet's XML) with sheetData regenerated from the model, and cols and mergeCells
 /// when they changed; everything else passes through event by event.
-fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &mut StyleWriter) -> Result<Vec<u8>, String> {
-    let cols_changed = info.is_none_or(|i| i.cols != s.cols.overrides().collect::<Vec<_>>());
-    let merges_changed = info.is_none_or(|i| i.merges != s.merges);
-    let freeze_changed = info.is_none_or(|i| i.freeze != s.freeze);
-    let filter_changed = info.is_none_or(|i| filter_key(&i.filter) != filter_key(&s.filter));
+fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &mut StyleWriter, force: bool) -> Result<Vec<u8>, String> {
+    let cols_changed = force || info.is_none_or(|i| i.cols != s.cols.overrides().collect::<Vec<_>>());
+    let merges_changed = force || info.is_none_or(|i| i.merges != s.merges);
+    let freeze_changed = force || info.is_none_or(|i| i.freeze != s.freeze);
+    let filter_changed = force || info.is_none_or(|i| filter_key(&i.filter) != filter_key(&s.filter));
+    let cf_changed = force || info.is_none_or(|i| i.cf_key != format!("{:?}", s.cf));
+    let mut cf_pending = cf_changed;
     let (mut views_pending, mut filter_pending) = (freeze_changed, filter_changed);
+    let cf_xml = |s: &Sheet, sw: &mut StyleWriter| s.cf.iter().filter(|b| !b.ranges.is_empty()).map(|b| cf::block_el(b, &mut |d| sw.dxf_id(d)).to_xml()).collect::<String>();
     let filter_xml = |s: &Sheet| s.filter.as_ref().map(|f| filter_el(f).to_xml()).unwrap_or_default();
     let mut rd = Reader::from_reader(orig);
     let mut w = Writer::new(Vec::new());
@@ -1068,6 +1133,21 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
                     raw(&mut w, &filter_xml(s));
                     filter_pending = false;
                 }
+                if cf_changed {
+                    let is_cf = name.as_slice() == b"conditionalFormatting";
+                    if is_cf || (cf_pending && AFTER_CF.contains(&name.as_slice())) {
+                        // Merged cells come before conditional formats in the schema.
+                        if !merges_done {
+                            raw(&mut w, &merges_xml(s));
+                            merges_done = true;
+                        }
+                        if cf_pending {
+                            raw(&mut w, &cf_xml(s, sw));
+                            cf_pending = false;
+                        }
+                        replace = is_cf;
+                    }
+                }
                 match name.as_slice() {
                     b"sheetViews" if freeze_changed => {
                         let mut v = capture(&mut rd, &ev)?;
@@ -1084,14 +1164,14 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
                     }
                     b"sheetData" => {
                         if !cols_done {
-                            raw(&mut w, &cols_xml(s));
+                            raw(&mut w, &cols_xml(s, info.map(|i| &i.col_attrs)));
                             cols_done = true;
                         }
                         raw(&mut w, &sheet_data(s, wb, info, sw));
                         replace = true;
                     }
                     b"cols" if !cols_done => {
-                        raw(&mut w, &cols_xml(s));
+                        raw(&mut w, &cols_xml(s, info.map(|i| &i.col_attrs)));
                         cols_done = true;
                         replace = true;
                     }
@@ -1136,6 +1216,10 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
                 if depth == 0 && !merges_done {
                     raw(&mut w, &merges_xml(s));
                     merges_done = true;
+                }
+                if depth == 0 && cf_pending {
+                    raw(&mut w, &cf_xml(s, sw));
+                    cf_pending = false;
                 }
                 w.write_event(ev.clone()).map_err(|e| e.to_string())?;
             }
@@ -1219,7 +1303,7 @@ fn save(wb: &Workbook, force: bool) -> Result<Vec<u8>, String> {
                 if force || hash_sheet(s) != info.hash {
                     any_edit = true;
                     let orig = read_part(&mut z, &info.part, u64::MAX / 2)?;
-                    replaced.insert(info.part.clone(), regen(&orig, s, wb, Some(info), &mut sw)?);
+                    replaced.insert(info.part.clone(), regen(&orig, s, wb, Some(info), &mut sw, force)?);
                 }
                 if let Some(e) = old_elems.get(&s.name) {
                     kids.push(Node::El(e.clone()));
@@ -1233,7 +1317,7 @@ fn save(wb: &Workbook, force: bool) -> Result<Vec<u8>, String> {
                     n += 1;
                 }
                 let part = format!("xl/worksheets/sheet{n}.xml");
-                added.push((part.clone(), regen(skeleton_sheet.as_bytes(), s, wb, None, &mut sw)?));
+                added.push((part.clone(), regen(skeleton_sheet.as_bytes(), s, wb, None, &mut sw, force)?));
                 max_id += 1;
                 let rid = format!("rIdSheet{max_id}");
                 let target = part.strip_prefix(&format!("{dir}/")).unwrap_or(&part).to_string();
@@ -1461,6 +1545,33 @@ mod tests {
         (wb.sheets[0].filter, wb.sheets[0].freeze) = (None, (0, 0));
         let back = read(&write(&wb).unwrap()).unwrap();
         assert!(back.sheets[0].filter.is_none() && back.sheets[0].freeze == (0, 0));
+    }
+
+    #[test]
+    fn conditional_formats_are_saved_and_read_back() {
+        use crate::cf::{Block, Cmp, Dxf, Kind, Operand, Rule as R, Vo};
+        let mut wb = sample();
+        let red = Dxf { fill: Some(0xFFC7CE), color: Some(0x9C0006), bold: true, ..Dxf::default() };
+        let block = Block {
+            ranges: vec![Range::parse("A1:B5").unwrap()],
+            rules: vec![
+                R { prio: 1, kind: Kind::Cell { cmp: Cmp::Greater, a: Operand::Num(10.0), b: None, fmt: red.clone() } },
+                R { prio: 2, kind: Kind::Scale { stops: vec![(Vo::Min, 0xF8696B), (Vo::Max, 0x63BE7B)] } },
+                R { prio: 3, kind: Kind::Bar { color: 0x638EC6, min: Vo::Min, max: Vo::Max } },
+            ],
+        };
+        wb.sheets[0].cf.push(block.clone());
+        let bytes = write(&wb).unwrap();
+        assert!(part(&bytes, "xl/styles.xml").contains("<dxfs count=\"1\">"));
+        let mut back = read(&bytes).unwrap();
+        assert_eq!(back.sheets[0].cf, vec![block.clone()]);
+        // Unrelated edit: the formats are not rewritten, and a changed one is.
+        back.sheets[0].load([(Pos::new(8, 8), Cell { value: Value::Num(1.0), style: 0 })]);
+        let same = read(&write(&back).unwrap()).unwrap();
+        assert_eq!(same.sheets[0].cf, vec![block]);
+        back.sheets[0].cf[0].rules.remove(0);
+        let fewer = read(&write(&back).unwrap()).unwrap();
+        assert_eq!(fewer.sheets[0].cf[0].rules.len(), 2);
     }
 
     #[test]

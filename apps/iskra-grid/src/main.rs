@@ -5,6 +5,7 @@
 //!   iskra-grid bench-scroll [rows N] [frames N]           PageDown through a big sheet
 //!   iskra-grid demo [ROWS]                                the window, with ROWS rows of numbers
 
+mod cf;
 mod cli;
 mod data;
 mod clipboard;

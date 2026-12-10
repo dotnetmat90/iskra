@@ -147,10 +147,18 @@ fn pane(v: &View, clip: Rc, ps: (f64, f64), measure: &mut dyn FnMut(&str, f32, b
     let mut cells = vec![Prim::Rect { r: clip, c: style::PAPER }];
 
     // Fills first, then the grid, the selection tint, and the texts.
+    let conditional = !s.cf.is_empty();
     for (p, cell) in s.range(vis) {
         let st = v.styles.get(cell.style);
-        if let Some(f) = st.fill {
-            cells.push(Prim::Rect { r: Rc::new(colx(p.col), rowy(p.row), s.cols.size(p.col) as f32, s.rows.size(p.row) as f32), c: rgb(f) });
+        let eff = if conditional { s.cf_effect(p, &cell.value) } else { None };
+        let (x, y, cw, ch) = (colx(p.col), rowy(p.row), s.cols.size(p.col) as f32, s.rows.size(p.row) as f32);
+        if let Some(f) = eff.as_ref().and_then(|e| e.fill).or(st.fill) {
+            cells.push(Prim::Rect { r: Rc::new(x, y, cw, ch), c: rgb(f) });
+        }
+        if let Some((frac, c)) = eff.and_then(|e| e.bar) {
+            if cw > 6.0 && ch > 6.0 {
+                cells.push(Prim::Rect { r: Rc::new(x + 2.0, y + 3.0, (cw - 4.0) * frac, ch - 6.0), c: Color { a: 0.7, ..rgb(c) } });
+            }
         }
     }
     let line = grid_line();
@@ -172,6 +180,8 @@ fn pane(v: &View, clip: Rc, ps: (f64, f64), measure: &mut dyn FnMut(&str, f32, b
         if cw <= 0.0 || ch <= 0.0 {
             continue;
         }
+        let eff = if conditional { s.cf_effect(p, &cell.value) } else { None };
+        let (bold, italic) = (st.bold || eff.as_ref().is_some_and(|e| e.bold), st.italic || eff.as_ref().is_some_and(|e| e.italic));
         let size = if st.size == 0 { FONT_PX } else { st.size as f32 / 10.0 * 96.0 / 72.0 };
         let mut text = format::display(&cell.value, st, v.loc);
         let al = match (st.halign, &cell.value) {
@@ -198,10 +208,10 @@ fn pane(v: &View, clip: Rc, ps: (f64, f64), measure: &mut dyn FnMut(&str, f32, b
         }
         let r = Rc::new(x + 4.0, y, clip_w - 8.0, ch);
         let Some(cl) = Rc::new(x, y, clip_w, ch).intersect(clip) else { continue };
-        let color = st.color.map_or(style::INK, rgb);
-        cells.push(Prim::Text { r, clip: cl, s: text.clone(), c: color, bold: st.bold, italic: st.italic, size, al });
+        let color = eff.as_ref().and_then(|e| e.color).or(st.color).map_or(style::INK, rgb);
+        cells.push(Prim::Text { r, clip: cl, s: text.clone(), c: color, bold, italic, size, al });
         if st.underline || st.strike {
-            let tw = measure(&text, size, st.bold, st.italic).min(r.w);
+            let tw = measure(&text, size, bold, italic).min(r.w);
             let tx = match al {
                 Al::Left => r.x,
                 Al::Right => r.x + r.w - tw,
