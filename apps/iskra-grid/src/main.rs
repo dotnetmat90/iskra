@@ -6,6 +6,7 @@
 //!   iskra-grid demo [ROWS]                                the window, with ROWS rows of numbers
 
 mod cli;
+mod clipboard;
 mod format;
 mod io;
 mod formula;
