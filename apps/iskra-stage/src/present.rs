@@ -30,43 +30,80 @@ pub fn act(key: &Key) -> Option<Act> {
     }
 }
 
+/// What a key did to the show, for the windows to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    /// The show is over.
+    Over,
+    /// Nothing to animate: draw the new state.
+    Cut,
+    /// Click effect number `n` (0-based) of the current slide came in.
+    Reveal(usize),
+    /// A move to another slide; `play` when its transition should run (forward moves only).
+    Slide { from: usize, to: usize, play: bool },
+}
+
 #[derive(Clone, Debug)]
 pub struct Show {
     pub idx: usize,
     pub n: usize,
+    /// Click effects of each slide, and how many of the current slide's have come in.
+    pub counts: Vec<usize>,
+    pub step: usize,
     pub black: bool,
     pub started: Instant,
 }
 
 impl Show {
-    pub fn new(idx: usize, n: usize) -> Show {
-        Show { idx, n, black: false, started: Instant::now() }
+    pub fn new(idx: usize, counts: Vec<usize>) -> Show {
+        Show { idx, n: counts.len(), counts, step: 0, black: false, started: Instant::now() }
     }
 
-    /// Applies a key; false when the show is over.
-    pub fn apply(&mut self, a: Act) -> bool {
+    /// Applies a key. Next shows the slide's next click effect before moving on; Back goes to
+    /// the previous slide with all of its effects shown. Past the last slide the show stays on
+    /// it (PowerPoint shows an end screen; Stage does not).
+    pub fn apply(&mut self, a: Act) -> Go {
+        let was = self.idx;
         match a {
+            Act::Exit => return Go::Over,
+            Act::Black => {
+                self.black = !self.black;
+                return Go::Cut;
+            }
+            _ => self.black = false,
+        }
+        match a {
+            Act::Exit | Act::Black => Go::Cut,
+            Act::Next if self.step < self.counts[self.idx] => {
+                self.step += 1;
+                Go::Reveal(self.step - 1)
+            }
+            Act::Next if self.idx + 1 >= self.n => Go::Cut,
             Act::Next => {
-                self.black = false;
-                // Past the last slide the show stays on it (PowerPoint shows an end screen; Stage does not).
-                self.idx = (self.idx + 1).min(self.n - 1);
+                self.idx += 1;
+                self.step = 0;
+                Go::Slide { from: was, to: self.idx, play: true }
+            }
+            Act::Prev if self.step > 0 => {
+                self.step -= 1;
+                Go::Cut
             }
             Act::Prev => {
-                self.black = false;
                 self.idx = self.idx.saturating_sub(1);
+                self.step = self.counts[self.idx];
+                Go::Slide { from: was, to: self.idx, play: false }
             }
             Act::First => {
-                self.black = false;
                 self.idx = 0;
+                self.step = 0;
+                Go::Slide { from: was, to: 0, play: false }
             }
             Act::Last => {
-                self.black = false;
                 self.idx = self.n - 1;
+                self.step = self.counts[self.idx];
+                Go::Slide { from: was, to: self.idx, play: false }
             }
-            Act::Black => self.black = !self.black,
-            Act::Exit => return false,
         }
-        true
     }
 
     pub fn next(&self) -> Option<usize> {
@@ -133,8 +170,8 @@ mod tests {
 
     #[test]
     fn the_show_stops_at_the_ends_and_black_clears_on_move() {
-        let mut s = Show::new(0, 3);
-        assert!(s.apply(Act::Prev));
+        let mut s = Show::new(0, vec![0, 0, 0]);
+        s.apply(Act::Prev);
         assert_eq!(s.idx, 0);
         s.apply(Act::Black);
         assert!(s.black);
@@ -143,7 +180,25 @@ mod tests {
         s.apply(Act::Next);
         s.apply(Act::Next);
         assert_eq!((s.idx, s.next()), (2, None));
-        assert!(!s.apply(Act::Exit));
+        assert_eq!(s.apply(Act::Exit), Go::Over);
+    }
+
+    #[test]
+    fn click_effects_come_before_the_next_slide() {
+        let mut s = Show::new(0, vec![2, 0, 1]);
+        assert_eq!(s.apply(Act::Next), Go::Reveal(0));
+        assert_eq!(s.apply(Act::Next), Go::Reveal(1));
+        assert_eq!(s.apply(Act::Next), Go::Slide { from: 0, to: 1, play: true });
+        // Back lands on the earlier slide with its effects all shown, and plays no transition.
+        assert_eq!(s.apply(Act::Prev), Go::Slide { from: 1, to: 0, play: false });
+        assert_eq!(s.step, 2);
+        assert_eq!(s.apply(Act::Prev), Go::Cut);
+        assert_eq!(s.step, 1);
+        s.apply(Act::Last);
+        assert_eq!((s.idx, s.step), (2, 1));
+        // On the last slide with nothing left, Next stays.
+        assert_eq!(s.apply(Act::Next), Go::Cut);
+        assert_eq!(s.step, 1);
     }
 
     #[test]

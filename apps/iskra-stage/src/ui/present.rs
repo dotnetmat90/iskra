@@ -8,7 +8,8 @@
 
 use super::{App, Msg, rgba};
 use crate::i18n::{tr, trf};
-use crate::present::{self, Act, Fps, Show};
+use crate::anim::{self, Eff, TKind, Trans};
+use crate::present::{self, Act, Fps, Go, Show};
 use crate::render::Opts;
 use crate::style::{self, Kind};
 use cosmic::app::Task;
@@ -25,6 +26,8 @@ use cosmic::widget::{self, button};
 use cosmic::{Action, Element};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A screen the compositor told us about.
@@ -44,9 +47,41 @@ pub struct Running {
     pub show: Show,
     pub audience: Id,
     pub presenter: Option<Id>,
-    /// Rendered slides by (slide, page revision, pixel width).
-    imgs: RefCell<HashMap<(usize, u64, u32), Handle>>,
+    /// Rendered slides by (slide, click effects shown, pixel width), as pictures for the screen
+    /// and as pixmaps for the transitions.
+    imgs: RefCell<HashMap<(usize, usize, u32), Handle>>,
+    pix: RefCell<HashMap<(usize, usize, u32), Rc<tiny_skia::Pixmap>>>,
+    steps: Vec<Vec<anim::Step>>,
+    trans: Vec<Option<Trans>>,
+    play: Option<Play>,
     pub tz: String,
+}
+
+/// A transition or a fade-in that is running: from the state `a` to `b`, each (slide, effects shown).
+struct Play {
+    start: Instant,
+    ms: u32,
+    kind: TKind,
+    a: (usize, usize),
+    b: (usize, usize),
+}
+
+impl Running {
+    pub fn playing(&self) -> bool {
+        self.play.is_some()
+    }
+
+    /// Ends a transition that has run its time.
+    pub fn tick(&mut self, now: Instant) {
+        if self.play.as_ref().is_some_and(|p| now.duration_since(p.start).as_millis() as u32 >= p.ms) {
+            self.play = None;
+        }
+    }
+
+    /// The shapes a click effect has yet to show on slide `idx` with `step` effects in.
+    fn hidden(&self, idx: usize, step: usize) -> Vec<u32> {
+        self.steps[idx].iter().skip(step).flatten().map(|(id, _)| *id).collect()
+    }
 }
 
 pub fn fps_wanted() -> bool {
@@ -116,7 +151,10 @@ impl App {
         if let (Some(id), Some(o)) = (presenter, other) {
             tasks.push(surface(id, o.wl, KeyboardInteractivity::Exclusive, "iskra-stage-presenter"));
         }
-        self.show = Some(Running { show: Show::new(self.cur, self.deck.slides.len()), audience, presenter, imgs: RefCell::new(HashMap::new()), tz: local_offset() });
+        let steps: Vec<Vec<anim::Step>> = self.deck.slides.iter().map(|s| anim::read_steps(&s.root)).collect();
+        let trans = self.deck.slides.iter().map(|s| anim::read_transition(&s.root)).collect();
+        let counts = steps.iter().map(|s| s.len()).collect();
+        self.show = Some(Running { show: Show::new(self.cur, counts), audience, presenter, imgs: RefCell::new(HashMap::new()), pix: RefCell::new(HashMap::new()), steps, trans, play: None, tz: local_offset() });
         Task::batch(tasks)
     }
 
@@ -132,10 +170,23 @@ impl App {
 
     pub(super) fn show_act(&mut self, a: Act) -> Task<Msg> {
         let Some(r) = &mut self.show else { return Task::none() };
-        if r.show.apply(a) { Task::none() } else { self.stop_show() }
+        let now = Instant::now();
+        r.play = match r.show.apply(a) {
+            Go::Over => return self.stop_show(),
+            Go::Cut => None,
+            Go::Reveal(n) => {
+                let (idx, step) = (r.show.idx, r.show.step);
+                r.steps[idx][n].iter().any(|(_, e)| *e == Eff::Fade).then_some(Play { start: now, ms: anim::FADE_MS, kind: TKind::Fade, a: (idx, step - 1), b: (idx, step) })
+            }
+            Go::Slide { from, to, play } => r.trans[to].filter(|_| play).map(|t| Play { start: now, ms: t.ms, kind: t.kind, a: (from, r.show.counts[from]), b: (to, 0) }),
+        };
+        Task::none()
     }
 
     pub(super) fn frame(&mut self, at: std::time::Instant) {
+        if let Some(r) = &mut self.show {
+            r.tick(Instant::now());
+        }
         if let Some(l) = self.fps.as_mut().and_then(|f: &mut Fps| f.frame(at)) {
             eprintln!("{l}");
         }
@@ -149,24 +200,52 @@ impl App {
         widget::dialog().title(tr("Present on")).control(col).secondary_action(button::standard(tr("Cancel")).on_press(Msg::CloseDialog)).into()
     }
 
-    /// A slide as an image fitted into `size` (logical px), rendered once per size and revision.
-    fn fitted<'a>(&'a self, r: &'a Running, idx: usize, size: cosmic::iced::Size) -> Element<'a, Msg> {
+    fn fit(&self, size: cosmic::iced::Size) -> (f32, f32, u32) {
         let aspect = self.deck.size.0 as f32 / self.deck.size.1 as f32;
         let (aw, ah) = (size.width.max(8.), size.height.max(8.));
         let (w, h) = if aw / ah > aspect { (ah * aspect, ah) } else { (aw, aw / aspect) };
-        let pw = (w * self.core.scale_factor()).round().max(8.) as u32;
-        let key = (idx, self.deck.slides[idx].rev, pw);
-        let hit = r.imgs.borrow().get(&key).cloned();
-        let handle = hit.unwrap_or_else(|| {
-            let pm = self.r.borrow_mut().slide(&self.deck, idx, pw, &Opts::default());
-            let h = Handle::from_rgba(pm.width(), pm.height(), rgba(&pm));
-            let mut m = r.imgs.borrow_mut();
-            if m.len() > 12 {
+        (w, h, (w * self.core.scale_factor()).round().max(8.) as u32)
+    }
+
+    /// A slide in a state (effects shown), drawn once per size.
+    fn pixmap(&self, r: &Running, idx: usize, step: usize, pw: u32) -> Rc<tiny_skia::Pixmap> {
+        let hit = r.pix.borrow().get(&(idx, step, pw)).cloned();
+        hit.unwrap_or_else(|| {
+            let o = Opts { hidden: r.hidden(idx, step), ..Opts::default() };
+            let pm = Rc::new(self.r.borrow_mut().slide(&self.deck, idx, pw, &o));
+            let mut m = r.pix.borrow_mut();
+            if m.len() > 8 {
                 m.clear();
             }
-            m.insert(key, h.clone());
-            h
-        });
+            m.insert((idx, step, pw), pm.clone());
+            pm
+        })
+    }
+
+    /// A slide as an image fitted into `size` (logical px), rendered once per size and state.
+    /// With `animate`, a running transition is drawn as its current frame.
+    fn fitted<'a>(&'a self, r: &'a Running, idx: usize, step: usize, size: cosmic::iced::Size, animate: bool) -> Element<'a, Msg> {
+        let (w, h, pw) = self.fit(size);
+        let handle = match r.play.as_ref().filter(|_| animate) {
+            Some(p) => {
+                let t = anim::ease(p.start.elapsed().as_secs_f32() * 1000.0 / p.ms as f32);
+                let f = anim::compose(&self.pixmap(r, p.a.0, p.a.1, pw), &self.pixmap(r, p.b.0, p.b.1, pw), p.kind, t);
+                Handle::from_rgba(f.width(), f.height(), rgba(&f))
+            }
+            None => {
+                let hit = r.imgs.borrow().get(&(idx, step, pw)).cloned();
+                hit.unwrap_or_else(|| {
+                    let pm = self.pixmap(r, idx, step, pw);
+                    let h = Handle::from_rgba(pm.width(), pm.height(), rgba(&pm));
+                    let mut m = r.imgs.borrow_mut();
+                    if m.len() > 12 {
+                        m.clear();
+                    }
+                    m.insert((idx, step, pw), h.clone());
+                    h
+                })
+            }
+        };
         image(handle).width(Length::Fixed(w)).height(Length::Fixed(h)).into()
     }
 
@@ -180,8 +259,8 @@ impl App {
         if r.show.black {
             return mouse_area(black(widget::Space::new().into())).on_press(Msg::ShowAct(Act::Next)).into();
         }
-        let idx = r.show.idx;
-        mouse_area(responsive(move |size| black(self.fitted(r, idx, size)).into())).on_press(Msg::ShowAct(Act::Next)).into()
+        let (idx, step) = (r.show.idx, r.show.step);
+        mouse_area(responsive(move |size| black(self.fitted(r, idx, step, size, true)).into())).on_press(Msg::ShowAct(Act::Next)).into()
     }
 
     fn presenter_view<'a>(&'a self, r: &'a Running) -> Element<'a, Msg> {
@@ -193,10 +272,10 @@ impl App {
             .push(widget::text::title3(trf("Slide {} of {}", &[&(r.show.idx + 1).to_string(), &r.show.n.to_string()])))
             .push(widget::Space::new().width(Length::Fill))
             .push(widget::text::title1(present::clock(secs, &r.tz)));
-        let idx = r.show.idx;
-        let cur = responsive(move |size| widget::container(self.fitted(r, idx, size)).center(Length::Fill).into());
+        let (idx, step) = (r.show.idx, r.show.step);
+        let cur = responsive(move |size| widget::container(self.fitted(r, idx, step, size, false)).center(Length::Fill).into());
         let next: Element<Msg> = match r.show.next() {
-            Some(n) => responsive(move |size| widget::container(self.fitted(r, n, size)).center(Length::Fill).into()).into(),
+            Some(n) => responsive(move |size| widget::container(self.fitted(r, n, 0, size, false)).center(Length::Fill).into()).into(),
             None => widget::container(style::meta(tr("End of the presentation"))).center(Length::Fill).into(),
         };
         let notes = &self.deck.slides[idx].notes.text;

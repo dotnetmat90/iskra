@@ -6,6 +6,7 @@ mod ipc;
 #[allow(dead_code)]
 mod style;
 
+mod anim;
 mod fonts;
 mod i18n;
 mod io;

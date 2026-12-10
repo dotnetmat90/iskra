@@ -234,6 +234,8 @@ pub enum Op {
     MoveSlide { from: usize, to: usize },
     Notes { s: usize, from: String, to: String },
     Size { from: Emu2, to: Emu2 },
+    /// A slide's transition and timing nodes (see `anim`).
+    Extras { s: usize, from: Vec<crate::xml::Node>, to: Vec<crate::xml::Node> },
 }
 
 #[derive(Default)]
@@ -405,6 +407,7 @@ impl Deck {
             Op::MoveSlide { from, to } => *from < self.slides.len() && *to < self.slides.len(),
             Op::Notes { s, .. } => ro(*s),
             Op::Size { .. } => true,
+            Op::Extras { s, .. } => ro(*s),
         }
     }
 
@@ -455,6 +458,11 @@ impl Deck {
                 self.slides[s].notes.text = to.clone();
                 self.slides[s].touch();
                 Op::Notes { s, from: to, to: from }
+            }
+            Op::Extras { s, from, to } => {
+                crate::anim::set_extras(&mut self.slides[s].root, to.clone());
+                self.slides[s].touch();
+                Op::Extras { s, from: to, to: from }
             }
             Op::Size { from, to } => {
                 self.rescale(from, to);

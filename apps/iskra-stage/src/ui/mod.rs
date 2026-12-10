@@ -5,7 +5,7 @@ use crate::i18n::{tr, trf};
 use crate::model::*;
 use crate::render::{Opts, Renderer, handles};
 use crate::style::{self, Kind};
-use crate::{io, ipc, themes};
+use crate::{anim, io, ipc, themes};
 use cosmic::app::{Core, Task};
 use cosmic::iced::widget::{Column, Row, image, mouse_area, responsive, text_editor};
 use cosmic::iced::{Alignment, Length, Point, Subscription};
@@ -96,6 +96,8 @@ pub enum Msg {
     NotesAction(text_editor::Action),
     DeleteShape,
     Z(bool),
+    SetTrans(Option<anim::TKind>),
+    SetEff(Option<anim::Eff>),
     SortPress(usize),
     SortEnter(usize),
     Key(cosmic::iced::keyboard::Key, cosmic::iced::keyboard::Modifiers),
@@ -192,6 +194,12 @@ impl App {
         self.notes = text_editor::Content::with_text(&self.page().notes.text);
     }
 
+    /// A new deck's pages restart their revisions, so the pictures of the old one must go.
+    fn forget_pictures(&mut self) {
+        self.thumbs.borrow_mut().clear();
+        *self.canvas.borrow_mut() = None;
+    }
+
     fn go(&mut self, i: usize) {
         self.commit();
         self.cur = i.min(self.deck.slides.len() - 1);
@@ -203,6 +211,7 @@ impl App {
     fn open(&mut self, p: PathBuf) -> Task<Msg> {
         match io::open(&p) {
             Ok(d) => {
+                self.forget_pictures();
                 self.deck = d;
                 self.path = Some(p);
                 self.status.clear();
@@ -412,7 +421,7 @@ impl Application for App {
         ];
         if self.show.is_some() {
             subs.push(cosmic::iced::time::every(std::time::Duration::from_secs(1)).map(|_| Msg::Tick));
-            if self.fps.is_some() {
+            if self.fps.is_some() || self.show.as_ref().is_some_and(|r| r.playing()) {
                 subs.push(cosmic::iced::window::frames().map(|(_, at)| Msg::Frame(at)));
             }
         }
@@ -424,10 +433,34 @@ impl Application for App {
             Msg::Agent(r) => return self.agent(r),
             Msg::New => {
                 self.commit();
+                self.forget_pictures();
                 self.deck = Deck::blank();
                 self.path = None;
                 self.go(0);
                 return self.retitle();
+            }
+            Msg::SetTrans(k) => {
+                let s = self.cur;
+                if !self.page().readonly {
+                    let from = anim::extras(&self.page().root);
+                    let to = anim::with_transition(&self.page().root, k.map(|kind| anim::Trans { kind, ms: 750 }));
+                    self.apply(Op::Extras { s, from, to });
+                }
+            }
+            Msg::SetEff(e) => {
+                let Some(id) = self.sel.and_then(|i| self.page().shapes.get(i)).map(|s| s.id) else { return Task::none() };
+                let s = self.cur;
+                let mut steps = anim::read_steps(&self.page().root);
+                for st in steps.iter_mut() {
+                    st.retain(|(i, _)| *i != id);
+                }
+                steps.retain(|st| !st.is_empty());
+                if let Some(e) = e {
+                    steps.push(vec![(id, e)]);
+                }
+                let from = anim::extras(&self.page().root);
+                let to = anim::with_steps(&self.page().root, &steps);
+                self.apply(Op::Extras { s, from, to });
             }
             Msg::NewDialog => {
                 self.commit();
@@ -436,6 +469,7 @@ impl Application for App {
             Msg::NewTheme(t) => self.new_theme = t.min(themes::THEME_COUNT - 1),
             Msg::NewFrom(t) => {
                 self.new_dlg = false;
+                self.forget_pictures();
                 self.deck = match t.and_then(|i| crate::templates::TEMPLATES.get(i)) {
                     Some(t) => t.deck(),
                     None => Deck::new(self.new_theme),
@@ -850,7 +884,7 @@ impl App {
             let key = (self.page().part.clone(), self.page().rev, pw as usize, self.sel.iter().copied().collect::<Vec<_>>(), (self.tool.is_some()) as u32);
             let hit = self.canvas.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, h)| h.clone());
             let handle = hit.unwrap_or_else(|| {
-                let o = Opts { edit: true, selected: self.sel.iter().copied().collect(), hide_text: None };
+                let o = Opts { edit: true, selected: self.sel.iter().copied().collect(), hide_text: None, hidden: vec![] };
                 let pm = self.r.borrow_mut().slide(&self.deck, self.cur, pw, &o);
                 let h = image::Handle::from_rgba(pm.width(), pm.height(), rgba(&pm));
                 *self.canvas.borrow_mut() = Some((key, h.clone()));
@@ -891,6 +925,22 @@ impl App {
         if self.sel.is_some() {
             col = col.push(Row::new().spacing(6).push(style::chip(tr("Bring to front"), Kind::Outline, Some(Msg::Z(true)))).push(style::chip(tr("Send to back"), Kind::Outline, Some(Msg::Z(false)))));
             col = col.push(style::chip(tr("Delete"), Kind::Danger, Some(Msg::DeleteShape)));
+        }
+        col = col.push(style::heading(tr("Transition")));
+        let cur = anim::read_transition(&self.page().root).map(|t| t.kind);
+        let mut tr_row = Row::new().spacing(6);
+        for (k, l) in [(None, "None"), (Some(anim::TKind::Fade), "Fade"), (Some(anim::TKind::Push), "Push"), (Some(anim::TKind::Wipe), "Wipe")] {
+            tr_row = tr_row.push(style::chip(tr(l), if cur == k { Kind::On } else { Kind::Outline }, Some(Msg::SetTrans(k))));
+        }
+        col = col.push(tr_row);
+        if let Some(id) = self.sel.and_then(|i| self.page().shapes.get(i)).map(|s| s.id) {
+            col = col.push(style::heading(tr("Animation on click")));
+            let cur = anim::read_steps(&self.page().root).iter().flatten().find(|(i, _)| *i == id).map(|(_, e)| *e);
+            let mut er = Row::new().spacing(6);
+            for (k, l) in [(None, "None"), (Some(anim::Eff::Appear), "Appear"), (Some(anim::Eff::Fade), "Fade in")] {
+                er = er.push(style::chip(tr(l), if cur == k { Kind::On } else { Kind::Outline }, Some(Msg::SetEff(k))));
+            }
+            col = col.push(er);
         }
         col = col.push(style::heading(tr("Notes")));
         col = col.push(text_editor(&self.notes).on_action(Msg::NotesAction).placeholder(tr("Add notes for the presenter")).height(Length::Fixed(140.)));

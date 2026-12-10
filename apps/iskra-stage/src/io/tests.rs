@@ -223,3 +223,35 @@ fn notes_on_a_slide_without_a_notes_page_get_one() {
     }
     panic!("no fixture has a slide without notes");
 }
+
+#[test]
+fn transitions_and_animations_survive_save_and_unknown_ones_are_kept() {
+    use crate::anim::{self, Eff, TKind, Trans};
+    let mut d = Deck::blank();
+    let id = d.slides[0].shapes[0].id;
+    let (from, to) = (anim::extras(&d.slides[0].root), anim::with_transition(&d.slides[0].root, Some(Trans { kind: TKind::Wipe, ms: 750 })));
+    d.apply(Op::Extras { s: 0, from, to });
+    let (from, to) = (anim::extras(&d.slides[0].root), anim::with_steps(&d.slides[0].root, &[vec![(id, Eff::Fade)]]));
+    d.apply(Op::Extras { s: 0, from, to });
+    let d2 = pptx::open(&write::save(&d).unwrap()).unwrap();
+    assert_eq!(anim::read_transition(&d2.slides[0].root).map(|t| t.kind), Some(TKind::Wipe));
+    assert_eq!(anim::read_steps(&d2.slides[0].root), vec![vec![(id, Eff::Fade)]]);
+    // Undo takes both away again.
+    d.undo();
+    d.undo();
+    let d3 = pptx::open(&write::save(&d).unwrap()).unwrap();
+    assert!(anim::read_transition(&d3.slides[0].root).is_none() && anim::read_steps(&d3.slides[0].root).is_empty());
+
+    // Public decks: whatever transition a slide has is still there after an unrelated edit.
+    for f in fixtures() {
+        let mut d = pptx::open(&std::fs::read(&f).unwrap()).unwrap();
+        let before: Vec<usize> = d.slides.iter().map(|s| anim::extras(&s.root).len()).collect();
+        let Some(i) = d.slides.iter().position(|s| !s.readonly) else { continue };
+        let from = d.slides[i].notes.text.clone();
+        d.apply(Op::Notes { s: i, from, to: "x".into() });
+        d.slides[i].touch();
+        let d2 = pptx::open(&write::save(&d).unwrap()).unwrap();
+        let after: Vec<usize> = d2.slides.iter().map(|s| anim::extras(&s.root).len()).collect();
+        assert_eq!(before, after, "{}", f.display());
+    }
+}

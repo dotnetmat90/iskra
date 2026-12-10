@@ -25,6 +25,8 @@ pub struct Opts {
     pub selected: Vec<usize>,
     /// The text of this shape (top-level index) is being edited elsewhere: do not draw it.
     pub hide_text: Option<usize>,
+    /// Shapes (top level, by id) not drawn yet: the ones a click animation has not shown.
+    pub hidden: Vec<u32>,
 }
 
 /// Group children are in the group's own space: x' = off + (x - chOff) * ext / chExt.
@@ -165,6 +167,9 @@ impl Renderer {
                 continue;
             }
             if sh.raw.child_attr_hidden() {
+                continue;
+            }
+            if top && o.hidden.contains(&sh.id) {
                 continue;
             }
             let hide_text = top && o.hide_text == Some(i);
