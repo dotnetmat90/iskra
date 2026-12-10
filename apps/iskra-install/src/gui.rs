@@ -74,6 +74,7 @@ enum Msg {
     Progress(String, u32),
     Finished(Result<(), String>),
     Reboot,
+    Opened(cosmic::iced::window::Id),
 }
 
 struct Ui {
@@ -211,13 +212,20 @@ impl cosmic::Application for Ui {
             progress: (String::new(), 0),
             result: None,
         };
-        // Full screen like DESIGN.md's full-screen views: the panel centred on bg.
-        let max = ui.core.main_window_id().map_or(Task::none(), |id| cosmic::iced::window::maximize(id, true));
         let t = ui.retitle();
-        (ui, Task::batch([t, max]))
+        (ui, t)
+    }
+
+    fn subscription(&self) -> cosmic::iced::Subscription<Msg> {
+        cosmic::iced::window::open_events().map(Msg::Opened)
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        // Full screen like DESIGN.md's full-screen views: the panel centred on bg. Only once the
+        // window exists: asked for in init, it was ignored and cosmic-comp kept it at 2/3 size.
+        if let Msg::Opened(id) = msg {
+            return cosmic::iced::window::maximize(id, true);
+        }
         let page = self.page;
         let t = self.update_page(msg);
         if self.page == page {
@@ -237,6 +245,7 @@ impl Ui {
     fn update_page(&mut self, msg: Msg) -> Task<Msg> {
         self.error = None;
         match msg {
+            Msg::Opened(_) => {}
             Msg::Language(i) => {
                 self.cfg.language = ii::LANGUAGES[i].0.into();
                 let pl = self.pl();
