@@ -164,11 +164,29 @@ fn paint(r: u8, g: u8, b: u8, a: f32) -> Paint<'static> {
 }
 
 /// A font file from fontconfig (fc-match), e.g. "Inter:weight=200".
-fn font(pattern: &str, weight: f32) -> Option<FontVec> {
+/// Where `fc-match` found a font: "file\tindex". Asked once and remembered in the user's cache,
+/// because starting fc-match (it reads the font cache) took seconds on a slow machine.
+fn font_file(pattern: &str) -> Option<String> {
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?.join("iskra/history-fonts");
+    let known = std::fs::read_to_string(&cache).unwrap_or_default();
+    let hit = known.lines().find_map(|l| l.strip_prefix(pattern)?.strip_prefix('\t')).filter(|l| l.split('\t').next().is_some_and(|f| std::path::Path::new(f).exists()));
+    if let Some(hit) = hit {
+        return Some(hit.to_string());
+    }
     let out = std::process::Command::new("fc-match").args(["-f", "%{file}\t%{index}", pattern]).output().ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).into_owned();
+    let found = String::from_utf8_lossy(&out.stdout).into_owned();
+    if let Some(dir) = cache.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        let kept: String = known.lines().filter(|l| !l.starts_with(&format!("{pattern}\t"))).map(|l| format!("{l}\n")).collect();
+        let _ = std::fs::write(&cache, format!("{kept}{pattern}\t{found}\n"));
+    }
+    Some(found)
+}
+
+fn font(pattern: &str, weight: f32) -> Option<FontVec> {
+    let s = font_file(pattern)?;
     let (file, index) = s.split_once('\t')?;
-    let mut f = FontVec::try_from_vec_and_index(std::fs::read(file).ok()?, index.parse().unwrap_or(0)).ok()?;
+    let mut f = FontVec::try_from_vec_and_index(std::fs::read(file).ok()?, index.trim().parse().unwrap_or(0)).ok()?;
     f.set_variation(b"wght", weight);
     Some(f)
 }
@@ -489,9 +507,12 @@ impl Ui {
     }
 
     fn draw(&mut self, pix: &mut Pixmap, clip: &Mask) {
-        if let Some(older) = self.later.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.later = None;
+        let mut more = false;
+        while let Some(older) = self.later.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.cards.extend(older);
+            more = true;
+        }
+        if more {
             self.refilter();
         }
         let s = self.scale as f32;
@@ -870,7 +891,9 @@ impl W {
             self.bufs.retain(|b| b.busy);
         }
         let (Some(pix), Some(clip)) = (self.pix.as_mut(), self.clip.as_ref()) else { return };
+        let drawing = Instant::now();
         self.ui.draw(pix, clip);
+        let drawn = drawing.elapsed().as_millis();
         let i = match self.bufs.iter().position(|b| !b.busy && b.size == (w, h)) {
             Some(i) => i,
             None => {
@@ -902,6 +925,7 @@ impl W {
         }
         self.surface.commit();
         if let Some(t) = self.bench.take() {
+            eprintln!("draw-ms {drawn}");
             eprintln!("first-frame-ms {}", t.elapsed().as_millis());
             std::process::exit(0);
         }
@@ -916,6 +940,7 @@ impl W {
 
 /// The newest entries come first; the rest of the history follows in the background.
 const FIRST_PAGE: usize = 500;
+const PAGE: usize = 2000;
 
 fn cards_of(list: &Value) -> Vec<Card> {
     list["entries"]
@@ -945,6 +970,12 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    let stamp = |what: &str| {
+        if let Some(t) = bench {
+            eprintln!("{what}-ms {}", t.elapsed().as_millis());
+        }
+    };
+    stamp("list");
     let cards = cards_of(&list);
     // A full first page means there may be more: fetch the rest while the first frames are drawn.
     let rest = (cards.len() == FIRST_PAGE).then(|| cards.last().map_or(0, |c| c.id));
@@ -953,6 +984,7 @@ pub fn run() {
         regular: font("Inter:weight=80", 420.0).or_else(|| font("sans", 400.0)).expect("no font (fc-match)"),
         bold: font("Inter:weight=180", 620.0).or_else(|| font("sans:bold", 700.0)).expect("no font (fc-match)"),
     };
+    stamp("fonts");
     let zero = Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap();
     let mut ui = Ui {
         cards,
@@ -997,11 +1029,21 @@ pub fn run() {
     if let Some(before) = rest {
         // The reply wakes the event loop (a sync callback), which then draws the new cards.
         let (conn, qh) = (conn.clone(), qh.clone());
+        // In pages, so the daemon is never busy long with one request.
         std::thread::spawn(move || {
-            if let Ok(more) = crate::call("history_list", json!({"limit": 10_000_000, "before": before})) {
-                let _ = tx.send(cards_of(&more));
+            let mut before = before;
+            while let Ok(more) = crate::call("history_list", json!({"limit": PAGE, "before": before})) {
+                let cards = cards_of(&more);
+                let (n, last) = (cards.len(), cards.last().map(|c| c.id));
+                if tx.send(cards).is_err() {
+                    return;
+                }
                 conn.display().sync(&qh, ());
                 let _ = conn.flush();
+                match last {
+                    Some(id) if n == PAGE => before = id,
+                    _ => return,
+                }
             }
         });
     }

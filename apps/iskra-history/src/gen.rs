@@ -24,30 +24,32 @@ impl Lcg {
     }
 }
 
-/// A window-like picture: a pale page with bars of "text" in various greys (a few KB as PNG,
+/// A window-like picture: a pale page with bars of "text" in various greys (a few KB as JPEG,
 /// like a real shot of a document; a flat fill would be unrealistically small).
 fn fake_thumb(seed: u64) -> Vec<u8> {
     let mut r = Lcg(seed);
-    let mut pix = tiny_skia::Pixmap::new(crate::THUMB.0, crate::THUMB.1).unwrap();
-    pix.fill(tiny_skia::Color::from_rgba8(240 - (seed % 20) as u8, 238, 232, 255));
-    let data = pix.data_mut();
-    let w = crate::THUMB.0 as usize;
+    let (w, h) = (crate::THUMB.0 as usize, crate::THUMB.1 as usize);
+    let mut rgb = [240 - (seed % 20) as u8, 238, 232].repeat(w * h);
     for line in 0..24 {
-        let (y, x0) = (14 + line * 11, 12 + (r.next() % 40) as usize);
-        let len = 80 + (r.next() % 300) as usize;
+        let (y, x0) = (8 + line * 7, 12 + (r.next() % 40) as usize);
+        let len = 80 + (r.next() % 200) as usize;
         let grey = (40 + r.next() % 120) as u8;
-        for dy in 0..6 {
+        for dy in 0..5 {
+            if y + dy >= h {
+                break;
+            }
             for x in x0..(x0 + len).min(w - 8) {
                 // words: a gap every few pixels
-                if (x / 7 + line) % 5 == 0 {
-                    continue;
+                if (x / 7 + line) % 5 != 0 {
+                    let i = ((y + dy) * w + x) * 3;
+                    rgb[i..i + 3].copy_from_slice(&[grey, grey, grey]);
                 }
-                let i = ((y + dy) * w + x) * 4;
-                data[i..i + 4].copy_from_slice(&[grey, grey, grey, 255]);
             }
         }
     }
-    pix.encode_png().unwrap()
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 70).encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).unwrap();
+    jpeg
 }
 
 pub fn run(args: &[String]) {
@@ -66,7 +68,7 @@ pub fn run(args: &[String]) {
             id += 1;
             let (app_id, title) = APPS[(r.next() % APPS.len() as u64) as usize];
             let used = 8 * 3_600_000 / per_day.max(1);
-            std::fs::write(dir.join(format!("thumbs/{id}.png")), &templates[(id % 16) as usize]).expect("write thumb");
+            std::fs::write(dir.join(format!("thumbs/{id}.jpg")), &templates[(id % 16) as usize]).expect("write thumb");
             entries.push(Entry {
                 id,
                 time: t,

@@ -14,6 +14,7 @@
 #   4. a one-year history (`iskra-history gen-test-data days=365`, ~150 entries a day), daemon
 #      restarted on it, then 3 times `ISKRA_HISTORY_BENCH=1 iskra-history show`: milliseconds from
 #      the start of `show` to the first frame committed
+# PHASES="work idle strace year" (default) picks the phases to run, e.g. PHASES=year.
 # Prints a table and keeps it in $VMDIR/VM-bench-LABEL.txt. Takes MINUTES + about 40 min on TCG;
 # run it in the background. Needs strace in the guest (pacman -S strace; the script does it).
 set -eu
@@ -40,7 +41,7 @@ fresh)  # stop everything, empty the state, start the daemon on its own
     sleep 3; pid ;;
 snap)   # cpu ticks (100/s), bytes written, PSS now, sizes
     p=$(pid); st=($(sed 's/^.*) //' /proc/$p/stat))
-    echo "cpu_ticks=$(( ${st[11]} + ${st[12]} )) write_bytes=$(awk '/^write_bytes/{print $2}' /proc/$p/io) pss_kb=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup) json_bytes=$(stat -c %s $S/history.json 2>/dev/null || echo 0) thumbs_bytes=$(du -sb $S/thumbs | cut -f1) thumbs_n=$(ls $S/thumbs | wc -l) entries=$(grep -o '"id":' $S/history.json 2>/dev/null | wc -l)" ;;
+    echo "cpu_ticks=$(( ${st[11]} + ${st[12]} )) write_bytes=$(awk '/^write_bytes/{print $2}' /proc/$p/io) pss_kb=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup) json_bytes=$(stat -c %s $S/history.jsonl $S/history.json 2>/dev/null | head -1 || echo 0) thumbs_bytes=$(du -sb $S/thumbs | cut -f1) thumbs_n=$(ls $S/thumbs | wc -l) entries=$(cat $S/history.jsonl $S/history.json 2>/dev/null | grep -o '"id":' | wc -l)" ;;
 work)   # MINUTES of scripted use; peak PSS sampled on the side
     END=$(( $(date +%s) + $2 * 60 )); rm -f /tmp/hb.peak /tmp/hb.done; echo 0 > /tmp/hb.peak
     ( while [ ! -f /tmp/hb.done ]; do p=$(pid); [ -n "$p" ] && { v=$(awk '/^Pss:/{print $2}' /proc/$p/smaps_rollup); [ "$v" -gt "$(cat /tmp/hb.peak)" ] && echo "$v" > /tmp/hb.peak; }; sleep 15; done ) &
@@ -64,11 +65,15 @@ closeall) as "iskra-agent list_windows" | grep '"id"' | grep -o '[0-9]*' | while
 strace) # 10 min of use under strace -c
     p=$(pid); ( strace -c -f -e trace=fsync,fdatasync,rename,renameat,renameat2 -p "$p" -o /tmp/hb.strace & echo $! > /tmp/hb.strace.pid; wait ) &
     sleep 2; "$0" work "$2"; kill -INT "$(cat /tmp/hb.strace.pid)"; sleep 3; cat /tmp/hb.strace ;;
-gen)    pkill -f 'iskra-history daemon' || true; sleep 1; rm -rf $S/*; mkdir -p $S/thumbs; chown iskra:iskra $S $S/thumbs
+gen)    # The session restarts a stopped daemon at once, with empty state: kill that one too, after the
+        # data is written, and let the restarted one (or ours) read the year.
+        pkill -f 'iskra-history daemon' || true; sleep 1; rm -rf $S/*; mkdir -p $S/thumbs; chown iskra:iskra $S $S/thumbs
         as "iskra-history gen-test-data days=365"; chown -R iskra:iskra $S
         # Keep the whole year: the default retention (90 days) would prune it when the daemon starts.
         mkdir -p /home/iskra/.config/iskra; printf "days = 0\\nmax_mb = 0\\n" > /home/iskra/.config/iskra/history.toml; chown -R iskra:iskra /home/iskra/.config
-        su iskra -c "$ENVS setsid nohup iskra-history daemon >/tmp/hist-daemon.log 2>&1 &"; sleep 5 ;;
+        pkill -f 'iskra-history daemon' || true; sleep 1; rm -f $S/history.jsonl $S/history.jsonl.new
+        sleep 8; pgrep -f 'iskra-history daemon' >/dev/null || su iskra -c "$ENVS setsid nohup iskra-history daemon >/tmp/hist-daemon.log 2>&1 &"
+        for i in $(seq 1 120); do as "iskra-history history_state" >/dev/null 2>&1 && break; sleep 5; done ;;
 show)   for i in 1 2 3; do s=$(date +%s%N); as "ISKRA_HISTORY_BENCH=1 iskra-history show" 2>&1 | tr '\n' ' '; echo " wall_ms=$(( ($(date +%s%N) - s) / 1000000 ))"; done ;;
 esac
 EOF
@@ -86,7 +91,10 @@ q "command -v strace >/dev/null || pacman -Sy --noconfirm strace >/dev/null 2>&1
 q "echo $(printf '%s\n' "$GUEST" | base64 -w0) | base64 -d > /tmp/hb.sh; chmod +x /tmp/hb.sh"
 hb() { q "/tmp/hb.sh $*" "${HBTO:-120}"; }
 
+ph() { case " ${PHASES:-work idle strace year} " in *" $1 "*) return 0;; esac; return 1; }
+
 # 1. the scripted use
+if ph work; then
 hb fresh >/dev/null
 S0=$(hb snap); log "start: $S0"
 q "nohup /tmp/hb.sh work $MIN >/tmp/hb.work.log 2>&1 &" 20
@@ -98,19 +106,26 @@ log "CPU seconds (workload)        $(awk "BEGIN{printf \"%.1f\", $cpu/100}")"
 log "Peak PSS KiB / final PSS KiB  $PEAK / $(val "$S1" pss_kb)"
 log "Bytes written                 $(( $(val "$S1" write_bytes) - $(val "$S0" write_bytes) ))"
 log "history.json bytes / thumbs bytes / thumbs files / entries  $(val "$S1" json_bytes) / $(val "$S1" thumbs_bytes) / $(val "$S1" thumbs_n) / $(val "$S1" entries)"
+fi
 
 # 2. idle
+if ph idle; then
 hb closeall >/dev/null; sleep 60
 I0=$(hb snap); sleep 600; I1=$(hb snap)
 icpu=$(( $(val "$I1" cpu_ticks) - $(val "$I0" cpu_ticks) ))
 log "Idle CPU, 10 min              $(awk "BEGIN{printf \"%.2f s = %.2f %%\", $icpu/100, $icpu/100/6}")  (bytes written idle: $(( $(val "$I1" write_bytes) - $(val "$I0" write_bytes) )))"
+fi
 
 # 3. fsyncs under strace
+if ph strace; then
 log "strace -c, 10 min of use:"
 HBTO=900 hb strace 10 2>&1 | tee -a "$OUT" | grep -E 'fsync|fdatasync|rename|calls|total' || true
+fi
 
 # 4. the year
+if ph year; then
 HBTO=1500 hb gen | tee -a "$OUT"
 S2=$(hb snap); log "year: $S2"
 for i in 1; do log "show x3: $(HBTO=900 hb show | tr '\n' ';')"; done
+fi
 log "== done $(date -u +%FT%TZ); table in $OUT"

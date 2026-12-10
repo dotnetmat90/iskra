@@ -148,22 +148,26 @@ impl Daemon {
     fn prune(&self) {
         let r = load_retention();
         let size = |id: u64| std::fs::metadata(thumb_file(id)).map_or(0, |m| m.len());
-        let mut h = self.h.lock().unwrap();
         let fixed = self.store.lock().unwrap().size();
-        let dropped = h.prune(now(), &r, fixed, size);
+        let (dropped, kept) = {
+            let mut h = self.h.lock().unwrap();
+            let dropped = h.prune(now(), &r, fixed, size);
+            (dropped, h.entries.iter().map(|e| e.id).collect::<std::collections::HashSet<u64>>())
+        };
         for id in &dropped {
             remove_thumb(*id);
         }
-        // Thumbnails left by a crash or an older version.
+        // Thumbnails left by a crash or an older version (a sweep that doesn't hold up the history).
         if let Ok(dir) = std::fs::read_dir(state_dir().join("thumbs")) {
             for f in dir.flatten() {
                 let id = f.file_name().to_string_lossy().split('.').next().and_then(|n| n.parse::<u64>().ok());
-                if id.is_none_or(|id| h.get(id).is_none()) {
+                // An entry made while we looked is not in `kept`: only files older than a minute go.
+                let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
+                if old && id.is_none_or(|id| !kept.contains(&id)) {
                     let _ = std::fs::remove_file(f.path());
                 }
             }
         }
-        drop(h);
         self.flush();
     }
 
@@ -365,7 +369,9 @@ impl Daemon {
                 // Moments and closed windows are worked out over the stretch of history the page
                 // covers (from its oldest entry to the newest), not over all of it.
                 let from = page.last().and_then(|e| h.entries.binary_search_by_key(&e.id, |x| x.id).ok());
-                let tail = from.map_or(&h.entries[..0], |from| &h.entries[from..]);
+                let before = int("before").unwrap_or(u64::MAX);
+                let hi = h.entries.partition_point(|e| e.id < before);
+                let tail = from.map_or(&h.entries[..0], |from| &h.entries[from..hi.max(from)]);
                 let moments = history::moments(tail);
                 let moment_of: HashMap<u64, u64> = moments.iter().flat_map(|m| m.entries.iter().map(|e| (*e, m.id))).collect();
                 let closed: Vec<u64> = history::closed(tail, is_open).into_iter().map(|e| e.id).collect();
