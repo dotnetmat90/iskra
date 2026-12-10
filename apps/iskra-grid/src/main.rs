@@ -6,6 +6,7 @@
 //!   iskra-grid demo [ROWS]                                the window, with ROWS rows of numbers
 
 mod cli;
+mod data;
 mod clipboard;
 mod format;
 mod io;
@@ -42,6 +43,11 @@ static BAR_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("bar"));
 // Lucide (ISC) icons that style.rs does not have yet.
 const BOLD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></svg>"##;
 const ITALIC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></svg>"##;
+const SORT_ASC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/><path d="M11 12h4"/><path d="M11 16h7"/><path d="M11 20h10"/></svg>"##;
+const SORT_DESC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M11 4h10"/><path d="M11 8h7"/><path d="M11 12h4"/></svg>"##;
+const FILTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3H2l8 9.46V19l4 2v-8.54z"/></svg>"##;
+const FREEZE_ROW: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></svg>"##;
+const FREEZE_COL: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>"##;
 const ERASER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>"##;
 
 fn main() -> cosmic::iced::Result {
@@ -116,10 +122,19 @@ struct App {
     /// What is typed in the name box, until Enter.
     goto: Option<String>,
     names: Vec<String>,
+    /// What is typed in the filter bar for the active column.
+    filter_input: String,
 }
 
 #[derive(Clone, Debug)]
 enum Msg {
+    SortAsc,
+    SortDesc,
+    ToggleFilter,
+    FilterInput(String),
+    FilterSubmit,
+    FreezeRow,
+    FreezeCol,
     Grid(Event),
     Agent(ipc::Req),
     Undo,
@@ -154,6 +169,30 @@ impl App {
         (((self.size.0 - render::HEADER_W).max(0.0)) as f64, ((self.size.1 - render::HEADER_H).max(0.0)) as f64)
     }
 
+    /// The block of data the selection stands in: the selection itself when it is more than one
+    /// cell, else everything from A1 to the last used cell.
+    fn region(&self) -> Option<Range> {
+        let sel = self.sv().sel();
+        if !sel.is_one() {
+            return Some(sel);
+        }
+        self.sheet().used().map(|u| Range::new(Pos::new(0, 0), u))
+    }
+
+    /// Sorts the region by the active column; the first row is a header when it is all text and
+    /// the row under it is not.
+    fn sort(&mut self, asc: bool) {
+        let Some(r) = self.region() else { return };
+        let s = self.sheet();
+        let texts = |row: u32| (r.a.col..=r.b.col).filter(|&c| matches!(s.value(Pos::new(row, c)), Value::Text(_))).count();
+        let width = (r.b.col - r.a.col + 1) as usize;
+        let header = r.rows() > 1 && texts(r.a.row) == width && texts(r.a.row + 1) < width;
+        let col = self.sv().anchor.col.clamp(r.a.col, r.b.col);
+        if let Some(op) = data::sort(&self.doc, self.sheet, r, &[data::SortKey { col, asc }], header) {
+            self.exec(vec![op]);
+        }
+    }
+
     fn sync(&mut self) {
         let n = self.doc.wb.sheets.len();
         self.views.resize(n, SheetView::new());
@@ -181,8 +220,10 @@ impl App {
         let (aw, ah) = self.area();
         let s = &self.doc.wb.sheets[self.sheet];
         let (sx, sy) = self.views[self.sheet].scroll;
-        let sx = s.cols.reveal(p.col, sx, aw);
-        let sy = s.rows.reveal(p.row, sy, ah);
+        // The scrolling part starts after the frozen rows and columns; a frozen cell is always in view.
+        let (fw, fh) = render::frozen_px(s);
+        let sx = if p.col < s.freeze.1 { sx } else { (s.cols.reveal(p.col, sx + fw, (aw - fw).max(1.0)) - fw).max(0.0) };
+        let sy = if p.row < s.freeze.0 { sy } else { (s.rows.reveal(p.row, sy + fh, (ah - fh).max(1.0)) - fh).max(0.0) };
         self.views[self.sheet].scroll = (sx, sy);
         self.clamp_scroll();
     }
@@ -604,7 +645,7 @@ impl Application for App {
     }
 
     fn init(core: Core, flags: Flags) -> (Self, Task<Msg>) {
-        let mut app = App { core, doc: Doc::new(), sheet: 0, views: vec![SheetView::new()], size: (0.0, 0.0), edit: None, loc: Locale::from_env(), resizing: None, rename: None, goto: None, names: vec![] };
+        let mut app = App { core, doc: Doc::new(), sheet: 0, views: vec![SheetView::new()], size: (0.0, 0.0), edit: None, loc: Locale::from_env(), resizing: None, rename: None, goto: None, names: vec![], filter_input: String::new() };
         if let Some(rows) = flags.demo {
             cli::demo(&mut app.doc.wb, 0, rows.min(MAX_ROWS), 10);
         }
@@ -638,6 +679,41 @@ impl Application for App {
                 if let Some(op) = self.doc.clear(self.sheet, sel) {
                     self.exec(vec![op]);
                 }
+            }
+            Msg::SortAsc => self.sort(true),
+            Msg::SortDesc => self.sort(false),
+            Msg::ToggleFilter => {
+                let region = self.region();
+                let on = self.sheet().filter.is_some();
+                data::set_filter(&mut self.doc.wb, self.sheet, if on { None } else { region }, &self.loc);
+                self.filter_input.clear();
+                self.doc.dirty = true;
+            }
+            Msg::FilterInput(t) => self.filter_input = t,
+            Msg::FilterSubmit => {
+                let col = self.sv().anchor.col;
+                let t = self.filter_input.trim().to_string();
+                let num = |x: &str| x.trim().replace(',', ".").parse::<f64>().ok();
+                let rule = match (t.strip_prefix('>').and_then(num), t.strip_prefix('<').and_then(num)) {
+                    _ if t.is_empty() => None,
+                    (Some(n), _) => Some(data::Rule::Greater(n)),
+                    (_, Some(n)) => Some(data::Rule::Less(n)),
+                    _ => Some(data::Rule::Contains(t)),
+                };
+                data::set_rule(&mut self.doc.wb, self.sheet, col, rule, &self.loc);
+                self.doc.dirty = true;
+            }
+            Msg::FreezeRow => {
+                let f = &mut self.doc.wb.sheets[self.sheet].freeze;
+                f.0 = u32::from(f.0 == 0);
+                self.doc.dirty = true;
+                self.clamp_scroll();
+            }
+            Msg::FreezeCol => {
+                let f = &mut self.doc.wb.sheets[self.sheet].freeze;
+                f.1 = u32::from(f.1 == 0);
+                self.doc.dirty = true;
+                self.clamp_scroll();
             }
             Msg::AddSheet => self.add_sheet(),
             Msg::DeleteSheet => self.delete_sheet(),
@@ -697,6 +773,12 @@ impl Application for App {
             tool(style::UNDERLINE, "Underline", Msg::Underline, active_style.underline, true),
             tool(ERASER, "Clear cells", Msg::Clear, false, true),
             style::hairline(true),
+            tool(SORT_ASC, "Sort A to Z", Msg::SortAsc, false, true),
+            tool(SORT_DESC, "Sort Z to A", Msg::SortDesc, false, true),
+            tool(FILTER, "Filter", Msg::ToggleFilter, self.sheet().filter.is_some(), true),
+            tool(FREEZE_ROW, "Freeze top row", Msg::FreezeRow, self.sheet().freeze.0 > 0, true),
+            tool(FREEZE_COL, "Freeze first column", Msg::FreezeCol, self.sheet().freeze.1 > 0, true),
+            style::hairline(true),
             tool(style::SIGN, "Rename sheet", Msg::RenameStart, false, true),
             tool(style::TRASH, "Delete sheet", Msg::DeleteSheet, false, self.doc.wb.sheets.len() > 1),
             style::fill(),
@@ -732,9 +814,16 @@ impl Application for App {
             stats = stats.push(style::meta(trf("Average {}", &[&f(sum / n as f64)]))).push(style::meta(trf("Count {}", &[&n.to_string()]))).push(style::meta(trf("Sum {}", &[&f(sum)])));
         }
         let bottom = widget::row::with_capacity(2).push(ui::sheets::tabs(&self.names, self.sheet, self.rename.as_deref(), Msg::SelectSheet, Msg::RenameInput, Msg::RenameDone, Msg::AddSheet)).push(widget::container(stats).padding([0, 16]).center_y(Length::Fixed(44.0))).align_y(Alignment::Center);
-        widget::column::with_capacity(5)
-            .push(toolbar)
-            .push(bar)
+        let mut col = widget::column::with_capacity(6).push(toolbar).push(bar);
+        if self.sheet().filter.is_some() {
+            let bar = widget::row::with_capacity(2)
+                .push(style::meta(trf("Filter {}", &[&model::col_name(v.anchor.col)])))
+                .push(text_input(tr("Filter this column: text, >5 or <5"), self.filter_input.clone()).on_input(Msg::FilterInput).on_submit(|_| Msg::FilterSubmit).width(Length::Fixed(280.0)).style(style::input(false)))
+                .spacing(8)
+                .align_y(Alignment::Center);
+            col = col.push(widget::container(bar).padding([6, 12]).width(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, None)));
+        }
+        col
             .push(style::hairline(false))
             .push(widget::container(Element::from(grid)).width(Length::Fill).height(Length::Fill))
             .push(widget::container(bottom).width(Length::Fill).class(style::surface(style::SURFACE_1, 0.0, Some(style::LINE))))

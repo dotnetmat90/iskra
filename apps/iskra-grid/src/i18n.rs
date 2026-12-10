@@ -49,6 +49,13 @@ pub const PL: &[(&str, &str)] = &[
     ("Average {}", "Średnia {}"),
     ("Count {}", "Liczba {}"),
     ("Select all", "Zaznacz wszystko"),
+    ("Sort A to Z", "Sortuj od A do Z"),
+    ("Sort Z to A", "Sortuj od Z do A"),
+    ("Filter", "Filtr"),
+    ("Filter {}", "Filtr {}"),
+    ("Freeze top row", "Zablokuj górny wiersz"),
+    ("Freeze first column", "Zablokuj pierwszą kolumnę"),
+    ("Filter this column: text, >5 or <5", "Filtruj kolumnę: tekst, >5 lub <5"),
 ];
 
 #[cfg(test)]

@@ -235,6 +235,10 @@ pub struct Style {
     pub size: u16,
     /// Left, top, right, bottom.
     pub borders: [Border; 4],
+    /// The `cellXfs` entry of the file this style was read from. A save points back at it while
+    /// the style is unchanged, so what Grid does not model (theme colours, protection, ...)
+    /// stays; a changed style gets a new entry.
+    pub xf: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -278,13 +282,15 @@ pub struct Sheet {
     pub merges: Vec<Range>,
     /// Frozen rows and columns (T5.6).
     pub freeze: (u32, u32),
+    /// The AutoFilter (T5.6).
+    pub filter: Option<crate::data::AutoFilter>,
     /// The right-most column ever filled: an upper bound, never lowered.
     max_col: u32,
 }
 
 impl Sheet {
     pub fn new(name: impl Into<String>) -> Sheet {
-        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), max_col: 0 }
+        Sheet { name: name.into(), cells: BTreeMap::new(), formulas: BTreeMap::new(), cols: Axis::new(COL_W, MAX_COLS), rows: Axis::new(ROW_H, MAX_ROWS), merges: vec![], freeze: (0, 0), filter: None, max_col: 0 }
     }
 
     pub fn get(&self, p: Pos) -> Option<&Cell> {

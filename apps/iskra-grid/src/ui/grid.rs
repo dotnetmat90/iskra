@@ -116,8 +116,10 @@ impl<'a, M> GridView<'a, M> {
     fn edge(&self, p: Point) -> Option<(bool, u32)> {
         let s = self.sheet;
         if p.y < HEADER_H && p.x > HEADER_W {
-            let x = p.x as f64 - HEADER_W as f64 + self.scroll.0;
-            let c = s.cols.at(x);
+            let sx = p.x as f64 - HEADER_W as f64;
+            let c = render::col_at(s, self.scroll.0, sx);
+            // The edge in the same coordinates as the point.
+            let x = sx + if c < s.freeze.1 { 0.0 } else { self.scroll.0 };
             if (s.cols.pos(c + 1) - x).abs() <= 4.0 {
                 return Some((true, c));
             }
@@ -125,8 +127,9 @@ impl<'a, M> GridView<'a, M> {
                 return Some((true, c - 1));
             }
         } else if p.x < HEADER_W && p.y > HEADER_H {
-            let y = p.y as f64 - HEADER_H as f64 + self.scroll.1;
-            let r = s.rows.at(y);
+            let sy = p.y as f64 - HEADER_H as f64;
+            let r = render::row_at(s, self.scroll.1, sy);
+            let y = sy + if r < s.freeze.0 { 0.0 } else { self.scroll.1 };
             if (s.rows.pos(r + 1) - y).abs() <= 3.0 {
                 return Some((false, r));
             }
@@ -275,11 +278,11 @@ impl<'a, M: Clone> Widget<M, cosmic::Theme, Renderer> for GridView<'a, M> {
                 if p.x < HEADER_W && p.y < HEADER_H {
                     shell.publish((self.on)(Event::Header { col: None, row: None, shift }));
                 } else if p.y < HEADER_H {
-                    let c = self.sheet.cols.at(p.x as f64 - HEADER_W as f64 + self.scroll.0);
+                    let c = render::col_at(self.sheet, self.scroll.0, p.x as f64 - HEADER_W as f64);
                     st.drag = Drag::Cols;
                     shell.publish((self.on)(Event::Header { col: Some(c), row: None, shift }));
                 } else if p.x < HEADER_W {
-                    let r = self.sheet.rows.at(p.y as f64 - HEADER_H as f64 + self.scroll.1);
+                    let r = render::row_at(self.sheet, self.scroll.1, p.y as f64 - HEADER_H as f64);
                     st.drag = Drag::Rows;
                     shell.publish((self.on)(Event::Header { col: None, row: Some(r), shift }));
                 } else if let Some(pos) = render::hit(self.sheet, self.scroll, p.x, p.y) {
@@ -314,11 +317,11 @@ impl<'a, M: Clone> Widget<M, cosmic::Theme, Renderer> for GridView<'a, M> {
                         }
                     }
                     Drag::Cols => {
-                        let c = self.sheet.cols.at((p.x.max(HEADER_W) - HEADER_W) as f64 + self.scroll.0);
+                        let c = render::col_at(self.sheet, self.scroll.0, (p.x.max(HEADER_W) - HEADER_W) as f64);
                         shell.publish((self.on)(Event::HeaderDrag { col: Some(c), row: None }));
                     }
                     Drag::Rows => {
-                        let r = self.sheet.rows.at((p.y.max(HEADER_H) - HEADER_H) as f64 + self.scroll.1);
+                        let r = render::row_at(self.sheet, self.scroll.1, (p.y.max(HEADER_H) - HEADER_H) as f64);
                         shell.publish((self.on)(Event::HeaderDrag { col: None, row: Some(r) }));
                     }
                     Drag::Resize { col, index, from, size } => {

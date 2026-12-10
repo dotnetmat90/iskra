@@ -19,17 +19,27 @@ pub fn demo(wb: &mut Workbook, sheet: usize, rows: u32, cols: u32) {
     }));
 }
 
-/// `iskra-grid shot OUT.png [rows N] [row R] [size WxH]`: the demo sheet scrolled to row R.
+/// `iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter]`: the demo sheet scrolled to row R.
 pub fn shot(args: &[String]) -> Result<(), String> {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
     let rows: u32 = get("rows").and_then(|v| v.parse().ok()).unwrap_or(1_000_000);
     let row: u32 = get("row").and_then(|v| v.parse().ok()).unwrap_or(1);
     let (w, h) = get("size").and_then(|v| v.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((1100u32, 640u32));
-    let out = args.first().ok_or("usage: iskra-grid shot OUT.png [rows N] [row R] [size WxH]")?;
+    let out = args.first().ok_or("usage: iskra-grid shot OUT.png [rows N] [row R] [size WxH] [freeze RxC] [filter]")?;
     let mut wb = Workbook::new();
     let t = std::time::Instant::now();
     demo(&mut wb, 0, rows, 10);
     eprintln!("{rows} rows built in {:?}", t.elapsed());
+    // `freeze RxC`: that many rows and columns frozen. `filter`: an AutoFilter that keeps the items with a 5 in them.
+    if let Some((r, c)) = get("freeze").and_then(|v| v.split_once('x')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))) {
+        wb.sheets[0].freeze = (r, c);
+    }
+    if args.iter().any(|a| a == "filter") {
+        let loc = Locale::EN;
+        let last = wb.sheets[0].used().unwrap_or_default();
+        crate::data::set_filter(&mut wb, 0, Some(Range::new(Pos::new(0, 0), last)), &loc);
+        crate::data::set_rule(&mut wb, 0, 0, Some(crate::data::Rule::Contains("5".into())), &loc);
+    }
     let s = &wb.sheets[0];
     let scroll = (0.0, s.rows.pos(row.saturating_sub(1)));
     let sel = Range::new(Pos::new(row.saturating_sub(1), 1), Pos::new(row + 1, 3));
@@ -133,6 +143,12 @@ fn differences(a: &Workbook, b: &Workbook) -> Vec<String> {
         if x.len() != y.len() {
             d.push(format!("{}: {} cells became {}", x.name, x.len(), y.len()));
         }
+        if x.freeze != y.freeze {
+            d.push(format!("{}: freeze {:?} -> {:?}", x.name, x.freeze, y.freeze));
+        }
+        if x.filter.as_ref().map(|f| (f.range, &f.rules)) != y.filter.as_ref().map(|f| (f.range, &f.rules)) {
+            d.push(format!("{}: autofilter", x.name));
+        }
         let mut bad = 0;
         for (p, c) in x.iter() {
             let same_value = match (&c.value, y.value(p)) {
@@ -184,6 +200,16 @@ pub fn roundtrip(files: &[String]) -> Result<(), String> {
             let b = crate::io::xlsx::read(&out)?;
             d.extend(differences(&a, &b));
             let fb = features(&out);
+            // Nothing changed, so no style may have been added or rewritten.
+            let styles = |b: &[u8]| {
+                let mut z = zip::ZipArchive::new(std::io::Cursor::new(b)).ok()?;
+                let mut v = vec![];
+                std::io::Read::read_to_end(&mut z.by_name("xl/styles.xml").ok()?, &mut v).ok()?;
+                Some(v)
+            };
+            if styles(&bytes) != styles(&out) {
+                d.push("styles.xml changed without a style edit".into());
+            }
             for (k, n) in &fa {
                 let m = fb.get(k).copied().unwrap_or(0);
                 if m < *n {

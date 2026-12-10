@@ -9,6 +9,7 @@
 //! - Sheets are parsed as a stream, shared strings are bounded, nothing builds a DOM of a sheet.
 
 use super::{FileCell, fill};
+use crate::data::{AutoFilter, Rule};
 use crate::formula::lexer::Tok;
 use crate::formula::parser::cell_ref;
 use crate::model::{Border, ErrKind, HAlign, Pos, Range, Sheet, Style, Value, Workbook, col_name};
@@ -57,6 +58,8 @@ struct SheetInfo {
     hash: u64,
     cols: Vec<(u32, f64)>,
     merges: Vec<Range>,
+    freeze: (u32, u32),
+    filter: Option<AutoFilter>,
     /// Per row: the attributes we do not model (outline level, ...), kept on rewrite.
     row_attrs: BTreeMap<u32, Vec<(String, String)>>,
 }
@@ -71,7 +74,9 @@ pub struct Pack {
     sst: HashMap<Arc<String>, u32>,
     sst_len: u32,
     sheets: Vec<SheetInfo>,
-    /// The first `cellXfs` index of each distinct style.
+    /// The `cellXfs` entries as read (with `xf` unset), to tell a style that changed.
+    xfs: Vec<Style>,
+    /// The first `cellXfs` index of each distinct style content.
     by_style: HashMap<Style, u32>,
     names: HashMap<String, String>,
 }
@@ -84,6 +89,11 @@ impl std::fmt::Debug for Carrier {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("Carrier")
     }
+}
+
+/// What of an AutoFilter is saved in a file (not the rows it hid).
+fn filter_key(f: &Option<AutoFilter>) -> String {
+    f.as_ref().map(|f| format!("{:?}{:?}", f.range, f.rules)).unwrap_or_default()
 }
 
 fn hash_sheet(s: &Sheet) -> u64 {
@@ -111,6 +121,8 @@ fn hash_sheet(s: &Sheet) -> u64 {
     for m in &s.merges {
         (m.a.key(), m.b.key()).hash(&mut h);
     }
+    s.freeze.hash(&mut h);
+    filter_key(&s.filter).hash(&mut h);
     h.finish()
 }
 
@@ -306,6 +318,10 @@ fn parse_styles(root: &El) -> Vec<Style> {
         }
         let id: u32 = xf.attr("numFmtId").and_then(|i| i.parse().ok()).unwrap_or(0);
         s.numfmt = formats.get(&id).copied().or_else(|| BUILTIN.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)).filter(|c| !c.eq_ignore_ascii_case("general")).unwrap_or("").into();
+        // Entry 0 that is plain is the default style; any other entry is kept as it is.
+        if !(out.is_empty() && s == Style::default()) {
+            s.xf = Some(out.len() as u32);
+        }
         out.push(s);
     }
     if out.is_empty() {
@@ -383,7 +399,12 @@ impl<'a> StyleWriter<'a> {
         el("color", &[("rgb", &format!("FF{c:06X}"))], vec![])
     }
 
-    fn xf_for(&mut self, n: &Style) -> u32 {
+    fn xf_for(&mut self, orig: &Style) -> u32 {
+        let n = &Style { xf: None, ..orig.clone() };
+        // Unchanged since it was read: the file's own entry, theme colours and all.
+        if let Some(i) = orig.xf.filter(|&i| self.pack.xfs.get(i as usize) == Some(n)) {
+            return i;
+        }
         if let Some(i) = self.pack.by_style.get(n).or_else(|| self.added.get(n)) {
             return *i;
         }
@@ -460,7 +481,7 @@ impl<'a> StyleWriter<'a> {
 // ---- formulas: a shared formula is stored once, in its first cell ----
 
 /// The formula `src`, copied `dr` rows and `dc` columns away: relative references move.
-fn shift_formula(src: &str, dr: i64, dc: i64) -> String {
+pub(crate) fn shift_formula(src: &str, dr: i64, dc: i64) -> String {
     let Ok(toks) = crate::formula::lexer::lex(src) else { return src.to_string() };
     let mut out = String::new();
     for (i, t) in toks.iter().enumerate() {
@@ -559,6 +580,7 @@ struct Parsed {
     merges: Vec<Range>,
     rows: BTreeMap<u32, Vec<(String, String)>>,
     freeze: (u32, u32),
+    filter: Option<AutoFilter>,
 }
 
 fn value_of(t: &str, v: &str, is: &str, shared: &[Arc<String>]) -> Value {
@@ -668,6 +690,10 @@ fn parse_sheet(r: impl BufRead, shared: &[Arc<String>], styles: &[Style]) -> Res
                             }
                         }
                     }
+                    b"autoFilter" => {
+                        let el = capture(&mut rd, &ev)?;
+                        out.filter = parse_filter(&el);
+                    }
                     b"mergeCell" => out.merges.extend(attr(&a, "ref").and_then(Range::parse)),
                     b"pane" if attr(&a, "state").is_some_and(|s| s.starts_with("frozen")) => {
                         let n = |k: &str| attr(&a, k).and_then(|v| v.parse::<f64>().ok()).map_or(0, |v| v as u32);
@@ -717,6 +743,93 @@ fn parse_sheet(r: impl BufRead, shared: &[Arc<String>], styles: &[Style]) -> Res
     Ok(out)
 }
 
+/// An element and everything inside it, as a tree (for the few parts we edit as trees).
+fn capture<R: BufRead>(rd: &mut Reader<R>, first: &Event) -> Result<El, String> {
+    let mut w = Writer::new(Vec::new());
+    w.write_event(first.clone()).map_err(|e| e.to_string())?;
+    if matches!(first, Event::Start(_)) {
+        let (mut depth, mut buf) = (1usize, Vec::new());
+        while depth > 0 {
+            let ev = rd.read_event_into(&mut buf).map_err(|e| e.to_string())?;
+            match &ev {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                Event::Eof => break,
+                _ => {}
+            }
+            w.write_event(ev).map_err(|e| e.to_string())?;
+            buf.clear();
+        }
+    }
+    xml::parse(&w.into_inner())
+}
+
+fn parse_filter(el: &El) -> Option<AutoFilter> {
+    let range = Range::parse(el.attr("ref")?)?;
+    let mut f = AutoFilter::new(range);
+    for fc in el.children("filterColumn") {
+        let Some(col) = fc.attr("colId").and_then(|c| c.parse::<u32>().ok()).map(|c| range.a.col + c) else { continue };
+        let rule = if let Some(x) = fc.child("filters").filter(|x| x.attr("blank").is_none() && x.child("dateGroupItem").is_none()) {
+            Rule::Values(x.children("filter").filter_map(|v| v.attr("val").map(String::from)).collect())
+        } else if let Some(c) = fc.child("customFilters").filter(|c| c.children("customFilter").count() == 1) {
+            let cf = c.child("customFilter").unwrap();
+            let val = cf.attr("val").unwrap_or("");
+            match cf.attr("operator").unwrap_or("equal") {
+                "greaterThan" => val.parse().map_or(Rule::Other(fc.to_xml()), Rule::Greater),
+                "lessThan" => val.parse().map_or(Rule::Other(fc.to_xml()), Rule::Less),
+                "equal" if val.len() > 2 && val.starts_with('*') && val.ends_with('*') => Rule::Contains(val[1..val.len() - 1].to_string()),
+                _ => Rule::Other(fc.to_xml()),
+            }
+        } else {
+            Rule::Other(fc.to_xml())
+        };
+        f.rules.insert(col, rule);
+    }
+    Some(f)
+}
+
+fn filter_el(f: &AutoFilter) -> El {
+    let range = format!("{}:{}", f.range.a.a1(), f.range.b.a1());
+    let mut root = el("autoFilter", &[("ref", &range)], vec![]);
+    for (col, rule) in &f.rules {
+        let id = (col - f.range.a.col).to_string();
+        let custom = |op: &str, val: &str| el("filterColumn", &[("colId", &id)], vec![el("customFilters", &[], vec![el("customFilter", &[("operator", op), ("val", val)], vec![])])]);
+        let fc = match rule {
+            Rule::Values(v) => el("filterColumn", &[("colId", &id)], vec![el("filters", &[], v.iter().map(|x| el("filter", &[("val", x)], vec![])).collect())]),
+            Rule::Contains(t) => custom("equal", &format!("*{t}*")),
+            Rule::Greater(n) => custom("greaterThan", &n.to_string()),
+            Rule::Less(n) => custom("lessThan", &n.to_string()),
+            Rule::Other(x) => match xml::parse(x.as_bytes()) {
+                Ok(e) => e,
+                Err(_) => continue,
+            },
+        };
+        root.kids.push(Node::El(fc));
+    }
+    root
+}
+
+/// Sets the frozen pane of a `<sheetViews>` element (and drops selections of the old panes).
+fn set_pane(views: &mut El, freeze: (u32, u32)) {
+    let Some(view) = child_mut(views, "sheetView") else { return };
+    view.kids.retain(|n| !matches!(n, Node::El(e) if e.tag() == "pane" || (e.tag() == "selection" && e.attr("pane").is_some())));
+    if freeze != (0, 0) {
+        let (rows, cols) = (freeze.0.to_string(), freeze.1.to_string());
+        let top_left = Pos::new(freeze.0, freeze.1).a1();
+        let mut at: Vec<(&str, &str)> = vec![];
+        if freeze.1 > 0 {
+            at.push(("xSplit", &cols));
+        }
+        if freeze.0 > 0 {
+            at.push(("ySplit", &rows));
+        }
+        at.push(("topLeftCell", &top_left));
+        at.push(("activePane", match (freeze.0 > 0, freeze.1 > 0) { (true, true) => "bottomRight", (true, false) => "bottomLeft", _ => "topRight" }));
+        at.push(("state", "frozen"));
+        view.kids.insert(0, Node::El(el("pane", &at, vec![])));
+    }
+}
+
 /// Explicit row heights out of the row attributes read.
 fn row_heights(rows: &BTreeMap<u32, Vec<(String, String)>>) -> Vec<(u32, f64)> {
     rows.iter()
@@ -762,8 +875,9 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
         Some(p) => parse_styles(&part_tree(&mut z, p)?),
         None => vec![Style::default()],
     };
+    let xfs: Vec<Style> = styles.iter().map(|s| Style { xf: None, ..s.clone() }).collect();
     let mut by_style: HashMap<Style, u32> = HashMap::new();
-    for (i, s) in styles.iter().enumerate() {
+    for (i, s) in xfs.iter().enumerate() {
         by_style.entry(s.clone()).or_insert(i as u32);
     }
 
@@ -788,7 +902,8 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
         }
         sheet.merges = parsed.merges.clone();
         sheet.freeze = parsed.freeze;
-        infos.push(SheetInfo { name: name.to_string(), part, hash: hash_sheet(&sheet), cols: parsed.cols, merges: parsed.merges, row_attrs: parsed.rows });
+        sheet.filter = parsed.filter.clone();
+        infos.push(SheetInfo { name: name.to_string(), part, hash: hash_sheet(&sheet), cols: parsed.cols, merges: parsed.merges, freeze: parsed.freeze, filter: parsed.filter, row_attrs: parsed.rows });
         wb.sheets.push(sheet);
     }
     let mut names = HashMap::new();
@@ -801,7 +916,7 @@ fn load(bytes: Vec<u8>) -> Result<(Pack, Workbook), String> {
     if wb.sheets.is_empty() && !infos.is_empty() {
         wb.sheets.push(Sheet::new("Sheet1"));
     }
-    Ok((Pack { bytes, workbook, workbook_rels, styles_part, sst_part, sst, sst_len: shared.len() as u32, sheets: infos, by_style, names }, wb))
+    Ok((Pack { bytes, workbook, workbook_rels, styles_part, xfs, sst_part, sst, sst_len: shared.len() as u32, sheets: infos, by_style, names }, wb))
 }
 
 /// Opens an .xlsx or .xlsm; a damaged file is an error, never a panic.
@@ -910,6 +1025,10 @@ const AFTER_MERGE: [&[u8]; 20] = [
 fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &mut StyleWriter) -> Result<Vec<u8>, String> {
     let cols_changed = info.is_none_or(|i| i.cols != s.cols.overrides().collect::<Vec<_>>());
     let merges_changed = info.is_none_or(|i| i.merges != s.merges);
+    let freeze_changed = info.is_none_or(|i| i.freeze != s.freeze);
+    let filter_changed = info.is_none_or(|i| filter_key(&i.filter) != filter_key(&s.filter));
+    let (mut views_pending, mut filter_pending) = (freeze_changed, filter_changed);
+    let filter_xml = |s: &Sheet| s.filter.as_ref().map(|f| filter_el(f).to_xml()).unwrap_or_default();
     let mut rd = Reader::from_reader(orig);
     let mut w = Writer::new(Vec::new());
     let mut buf = Vec::new();
@@ -938,7 +1057,31 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
                 let is_start = matches!(ev, Event::Start(_));
                 let name = local(e.name().into_inner()).to_vec();
                 let mut replace = false;
+                // Parts that go before this one in the schema, when they are still to be written.
+                if views_pending && matches!(name.as_slice(), b"sheetFormatPr" | b"cols" | b"sheetData") {
+                    let mut v = el("sheetViews", &[], vec![el("sheetView", &[("workbookViewId", "0")], vec![])]);
+                    set_pane(&mut v, s.freeze);
+                    raw(&mut w, &v.to_xml());
+                    views_pending = false;
+                }
+                if filter_pending && (matches!(name.as_slice(), b"sortState" | b"dataConsolidate" | b"customSheetViews" | b"mergeCells") || AFTER_MERGE.contains(&name.as_slice())) {
+                    raw(&mut w, &filter_xml(s));
+                    filter_pending = false;
+                }
                 match name.as_slice() {
+                    b"sheetViews" if freeze_changed => {
+                        let mut v = capture(&mut rd, &ev)?;
+                        set_pane(&mut v, s.freeze);
+                        raw(&mut w, &v.to_xml());
+                        views_pending = false;
+                        buf.clear();
+                        continue;
+                    }
+                    b"autoFilter" if filter_changed => {
+                        raw(&mut w, &filter_xml(s));
+                        filter_pending = false;
+                        replace = true;
+                    }
                     b"sheetData" => {
                         if !cols_done {
                             raw(&mut w, &cols_xml(s));
@@ -986,6 +1129,10 @@ fn regen(orig: &[u8], s: &Sheet, wb: &Workbook, info: Option<&SheetInfo>, sw: &m
             }
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
+                if depth == 0 && filter_pending {
+                    raw(&mut w, &filter_xml(s));
+                    filter_pending = false;
+                }
                 if depth == 0 && !merges_done {
                     raw(&mut w, &merges_xml(s));
                     merges_done = true;
@@ -1264,6 +1411,56 @@ mod tests {
         assert!(st.italic && st.color == Some(0xFF0000));
         assert_eq!(back.sheets[0].value(Pos::new(0, 1)), &Value::Num(1234.5));
         assert_eq!(back.sheets[0].merges, wb.sheets[0].merges);
+    }
+
+    fn part(bytes: &[u8], name: &str) -> String {
+        let mut z = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut s = String::new();
+        z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        s
+    }
+
+    #[test]
+    fn an_unchanged_style_keeps_its_xf() {
+        let bytes = write(&sample()).unwrap();
+        let cell = |b: &[u8], r: &str| {
+            let x = part(b, "xl/worksheets/sheet1.xml");
+            let at = x.find(&format!("<c r=\"{r}\"")).unwrap();
+            let tag = &x[at..x[at..].find('>').unwrap() + at];
+            tag.split("s=\"").nth(1).map(|v| v.split('"').next().unwrap().to_string())
+        };
+        let mut wb = read(&bytes).unwrap();
+        wb.sheets[0].load([(Pos::new(9, 9), Cell { value: Value::Num(1.0), style: 0 })]);
+        let again = write(&wb).unwrap();
+        assert!(cell(&bytes, "B1").is_some());
+        assert_eq!(cell(&bytes, "B1"), cell(&again, "B1"));
+        // No style was added for it: the styles part is the very same bytes.
+        assert_eq!(part(&bytes, "xl/styles.xml"), part(&again, "xl/styles.xml"));
+    }
+
+    #[test]
+    fn freeze_and_autofilter_are_saved_and_read_back() {
+        use crate::data::{AutoFilter, Rule};
+        let mut wb = sample();
+        wb.sheets[0].freeze = (1, 2);
+        let mut f = AutoFilter::new(Range::parse("A1:B5").unwrap());
+        f.rules.insert(0, Rule::Contains("ab".into()));
+        f.rules.insert(1, Rule::Greater(2.5));
+        wb.sheets[0].filter = Some(f.clone());
+        let back = read(&write(&wb).unwrap()).unwrap();
+        assert_eq!(back.sheets[0].freeze, (1, 2));
+        assert_eq!(back.sheets[0].filter.as_ref().map(|x| (&x.range, &x.rules)), Some((&f.range, &f.rules)));
+        // On an opened file: edit the filter and the freeze, and take them off again.
+        let mut wb = back;
+        wb.sheets[0].filter.as_mut().unwrap().rules.insert(1, Rule::Values(vec!["1".into(), "x<y".into()]));
+        wb.sheets[0].freeze = (0, 1);
+        let back = read(&write(&wb).unwrap()).unwrap();
+        assert_eq!(back.sheets[0].freeze, (0, 1));
+        assert_eq!(back.sheets[0].filter.as_ref().unwrap().rules[&1], Rule::Values(vec!["1".into(), "x<y".into()]));
+        let mut wb = back;
+        (wb.sheets[0].filter, wb.sheets[0].freeze) = (None, (0, 0));
+        let back = read(&write(&wb).unwrap()).unwrap();
+        assert!(back.sheets[0].filter.is_none() && back.sheets[0].freeze == (0, 0));
     }
 
     #[test]

@@ -93,8 +93,14 @@ fn frame_rects(p: &mut Vec<Prim>, r: Rc, w: f32, c: Color) {
     p.push(Prim::Rect { r: Rc::new(r.x + r.w - w, r.y + w, w, r.h - 2.0 * w), c });
 }
 
-/// The rectangle of `r` in widget px (not clipped).
-pub fn rect_of(sheet: &Sheet, scroll: (f64, f64), r: Range) -> Rc {
+/// How far the frozen rows and columns reach, px: (width of the frozen columns, height of the
+/// frozen rows).
+pub fn frozen_px(sheet: &Sheet) -> (f64, f64) {
+    (sheet.cols.pos(sheet.freeze.1), sheet.rows.pos(sheet.freeze.0))
+}
+
+/// The rectangle of `r` in widget px given one scroll offset (not clipped).
+fn rect_ps(sheet: &Sheet, scroll: (f64, f64), r: Range) -> Rc {
     let x0 = HEADER_W as f64 + sheet.cols.pos(r.a.col) - scroll.0;
     let x1 = HEADER_W as f64 + sheet.cols.pos(r.b.col + 1).min(sheet.cols.total()) - scroll.0;
     let y0 = HEADER_H as f64 + sheet.rows.pos(r.a.row) - scroll.1;
@@ -102,26 +108,43 @@ pub fn rect_of(sheet: &Sheet, scroll: (f64, f64), r: Range) -> Rc {
     Rc::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32)
 }
 
+/// The rectangle of `r` in widget px (not clipped): a range that starts in the frozen rows or
+/// columns does not scroll along that axis.
+pub fn rect_of(sheet: &Sheet, scroll: (f64, f64), r: Range) -> Rc {
+    let sx = if r.a.col < sheet.freeze.1 { 0.0 } else { scroll.0 };
+    let sy = if r.a.row < sheet.freeze.0 { 0.0 } else { scroll.1 };
+    rect_ps(sheet, (sx, sy), r)
+}
+
+/// The column under `x` px from the left edge of the cell area.
+pub fn col_at(sheet: &Sheet, scroll_x: f64, x: f64) -> u32 {
+    let fw = sheet.cols.pos(sheet.freeze.1);
+    sheet.cols.at(if x < fw { x } else { x + scroll_x })
+}
+
+/// The row under `y` px from the top edge of the cell area.
+pub fn row_at(sheet: &Sheet, scroll_y: f64, y: f64) -> u32 {
+    let fh = sheet.rows.pos(sheet.freeze.0);
+    sheet.rows.at(if y < fh { y } else { y + scroll_y })
+}
+
 /// The cell under a widget point, if it is in the cell area.
 pub fn hit(sheet: &Sheet, scroll: (f64, f64), x: f32, y: f32) -> Option<Pos> {
     if x < HEADER_W || y < HEADER_H {
         return None;
     }
-    let c = sheet.cols.at(x as f64 - HEADER_W as f64 + scroll.0);
-    let r = sheet.rows.at(y as f64 - HEADER_H as f64 + scroll.1);
-    Some(Pos::new(r, c))
+    Some(Pos::new(row_at(sheet, scroll.1, (y - HEADER_H) as f64), col_at(sheet, scroll.0, (x - HEADER_W) as f64)))
 }
 
-pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) -> Vec<Layer> {
-    let (w, h) = v.size;
+/// The cells of one pane: the part of the sheet inside `clip`, scrolled by `ps`.
+fn pane(v: &View, clip: Rc, ps: (f64, f64), measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) -> Vec<Prim> {
     let s = v.sheet;
-    let area = Rc::new(HEADER_W, HEADER_H, (w - HEADER_W).max(0.0), (h - HEADER_H).max(0.0));
-    let (c0, c1) = s.cols.visible(v.scroll.0, area.w as f64);
-    let (r0, r1) = s.rows.visible(v.scroll.1, area.h as f64);
+    let (c0, c1) = s.cols.visible(ps.0 + (clip.x - HEADER_W) as f64, clip.w as f64);
+    let (r0, r1) = s.rows.visible(ps.1 + (clip.y - HEADER_H) as f64, clip.h as f64);
     let vis = Range::new(Pos::new(r0, c0), Pos::new(r1, c1));
-    let colx = |c: u32| (HEADER_W as f64 + s.cols.pos(c) - v.scroll.0) as f32;
-    let rowy = |r: u32| (HEADER_H as f64 + s.rows.pos(r) - v.scroll.1) as f32;
-    let mut cells = vec![Prim::Rect { r: area, c: style::PAPER }];
+    let colx = |c: u32| (HEADER_W as f64 + s.cols.pos(c) - ps.0) as f32;
+    let rowy = |r: u32| (HEADER_H as f64 + s.rows.pos(r) - ps.1) as f32;
+    let mut cells = vec![Prim::Rect { r: clip, c: style::PAPER }];
 
     // Fills first, then the grid, the selection tint, and the texts.
     for (p, cell) in s.range(vis) {
@@ -132,12 +155,12 @@ pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) ->
     }
     let line = grid_line();
     for c in c0..=(c1 + 1).min(MAX_COLS) {
-        cells.push(Prim::Rect { r: Rc::new(colx(c) - 1.0, area.y, 1.0, area.h), c: line });
+        cells.push(Prim::Rect { r: Rc::new(colx(c) - 1.0, clip.y, 1.0, clip.h), c: line });
     }
     for r in r0..=(r1 + 1).min(MAX_ROWS) {
-        cells.push(Prim::Rect { r: Rc::new(area.x, rowy(r) - 1.0, area.w, 1.0), c: line });
+        cells.push(Prim::Rect { r: Rc::new(clip.x, rowy(r) - 1.0, clip.w, 1.0), c: line });
     }
-    let sel = rect_of(s, v.scroll, v.sel);
+    let sel = rect_ps(s, ps, v.sel);
     cells.push(Prim::Rect { r: sel, c: Color { a: 0.13, ..style::EMBER } });
 
     for (p, cell) in s.range(vis) {
@@ -168,15 +191,15 @@ pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) ->
         let mut clip_w = cw;
         if al == Al::Left && matches!(cell.value, Value::Text(_)) {
             let mut c = p.col + 1;
-            while c <= c1 && clip_w < area.w && s.get(Pos::new(p.row, c)).is_none_or(|k| k.value.is_empty()) {
+            while c <= c1 && clip_w < clip.w && s.get(Pos::new(p.row, c)).is_none_or(|k| k.value.is_empty()) {
                 clip_w += s.cols.size(c) as f32;
                 c += 1;
             }
         }
         let r = Rc::new(x + 4.0, y, clip_w - 8.0, ch);
-        let Some(clip) = Rc::new(x, y, clip_w, ch).intersect(area) else { continue };
+        let Some(cl) = Rc::new(x, y, clip_w, ch).intersect(clip) else { continue };
         let color = st.color.map_or(style::INK, rgb);
-        cells.push(Prim::Text { r, clip, s: text.clone(), c: color, bold: st.bold, italic: st.italic, size, al });
+        cells.push(Prim::Text { r, clip: cl, s: text.clone(), c: color, bold: st.bold, italic: st.italic, size, al });
         if st.underline || st.strike {
             let tw = measure(&text, size, st.bold, st.italic).min(r.w);
             let tx = match al {
@@ -186,7 +209,7 @@ pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) ->
             };
             for (on, dy) in [(st.underline, size * 0.5 + 2.0), (st.strike, 0.0)] {
                 if on {
-                    if let Some(rr) = Rc::new(tx, y + ch / 2.0 + dy, tw, 1.0).intersect(area) {
+                    if let Some(rr) = Rc::new(tx, y + ch / 2.0 + dy, tw, 1.0).intersect(clip) {
                         cells.push(Prim::Rect { r: rr, c: color });
                     }
                 }
@@ -194,19 +217,43 @@ pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) ->
         }
     }
     // The selection and the active cell, over the text.
-    if let Some(r) = sel.intersect(area) {
-        let mut p = vec![];
-        frame_rects(&mut p, r, 1.0, style::EMBER);
-        cells.extend(p);
+    if let Some(r) = sel.intersect(clip) {
+        frame_rects(&mut cells, r, 1.0, style::EMBER);
     }
-    let act = rect_of(s, v.scroll, Range::one(v.active));
-    if let Some(r) = act.intersect(area) {
-        let mut p = vec![];
-        frame_rects(&mut p, Rc::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 2.0, style::EMBER);
-        cells.extend(p);
+    let act = rect_ps(s, ps, Range::one(v.active));
+    if let Some(r) = act.intersect(clip) {
+        frame_rects(&mut cells, Rc::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 2.0, style::EMBER);
     }
+    cells
+}
 
-    // Headers, over the cells.
+pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) -> Vec<Layer> {
+    let (w, h) = v.size;
+    let s = v.sheet;
+    let area = Rc::new(HEADER_W, HEADER_H, (w - HEADER_W).max(0.0), (h - HEADER_H).max(0.0));
+    // Frozen rows and columns that would leave no room to scroll are not drawn frozen.
+    let (mut fw, mut fh) = frozen_px(s);
+    if fw as f32 > area.w - 80.0 {
+        fw = 0.0;
+    }
+    if fh as f32 > area.h - 80.0 {
+        fh = 0.0;
+    }
+    let (fwf, fhf) = (fw as f32, fh as f32);
+    // (clip, scroll) of each pane: the scrolling one, then the frozen strips and the corner.
+    let mut panes = vec![(Rc::new(area.x + fwf, area.y + fhf, area.w - fwf, area.h - fhf), v.scroll)];
+    if fh > 0.0 {
+        panes.push((Rc::new(area.x + fwf, area.y, area.w - fwf, fhf), (v.scroll.0, 0.0)));
+    }
+    if fw > 0.0 {
+        panes.push((Rc::new(area.x, area.y + fhf, fwf, area.h - fhf), (0.0, v.scroll.1)));
+    }
+    if fw > 0.0 && fh > 0.0 {
+        panes.push((Rc::new(area.x, area.y, fwf, fhf), (0.0, 0.0)));
+    }
+    let mut layers: Vec<Layer> = panes.into_iter().map(|(clip, ps)| Layer { clip, prims: pane(v, clip, ps, measure) }).collect();
+
+    // Headers, over the cells: the frozen band and the scrolling band of each axis.
     let mut head = vec![Prim::Rect { r: Rc::new(0.0, 0.0, w, HEADER_H), c: style::SURFACE_3 }, Prim::Rect { r: Rc::new(0.0, 0.0, HEADER_W, h), c: style::SURFACE_3 }];
     let label = |head: &mut Vec<Prim>, r: Rc, clip: Rc, s: String, on: bool| {
         if on {
@@ -214,29 +261,50 @@ pub fn frame(v: &View, measure: &mut dyn FnMut(&str, f32, bool, bool) -> f32) ->
         }
         head.push(Prim::Text { r, clip, s, c: if on { style::TINT_TEXT } else { style::TEXT_2 }, bold: on, italic: false, size: 12.0, al: Al::Center });
     };
-    let col_strip = Rc::new(HEADER_W, 0.0, area.w, HEADER_H);
-    for c in c0..=c1 {
-        let r = Rc::new(colx(c), 0.0, s.cols.size(c) as f32, HEADER_H);
-        let on = (v.sel.a.col..=v.sel.b.col).contains(&c);
-        label(&mut head, r, col_strip, crate::model::col_name(c), on);
-        head.push(Prim::Rect { r: Rc::new(r.x + r.w - 1.0, 0.0, 1.0, HEADER_H), c: style::LINE });
+    let col_bands: Vec<(f32, f32, f64)> = if fw > 0.0 { vec![(HEADER_W, fwf, 0.0), (HEADER_W + fwf, area.w - fwf, v.scroll.0)] } else { vec![(HEADER_W, area.w, v.scroll.0)] };
+    for (x, bw, sc) in col_bands {
+        let strip = Rc::new(x, 0.0, bw, HEADER_H);
+        let (c0, c1) = s.cols.visible(sc + (x - HEADER_W) as f64, bw as f64);
+        for c in c0..=c1 {
+            let r = Rc::new((HEADER_W as f64 + s.cols.pos(c) - sc) as f32, 0.0, s.cols.size(c) as f32, HEADER_H);
+            if r.w <= 0.0 {
+                continue; // a hidden column has no header
+            }
+            let on = (v.sel.a.col..=v.sel.b.col).contains(&c);
+            label(&mut head, r, strip, crate::model::col_name(c), on);
+            head.push(Prim::Rect { r: Rc::new(r.x + r.w - 1.0, 0.0, 1.0, HEADER_H), c: style::LINE });
+        }
     }
-    let row_strip = Rc::new(0.0, HEADER_H, HEADER_W, area.h);
-    for r in r0..=r1 {
-        let rc = Rc::new(0.0, rowy(r), HEADER_W, s.rows.size(r) as f32);
-        let on = (v.sel.a.row..=v.sel.b.row).contains(&r);
-        label(&mut head, rc, row_strip, (r + 1).to_string(), on);
-        head.push(Prim::Rect { r: Rc::new(0.0, rc.y + rc.h - 1.0, HEADER_W, 1.0), c: style::LINE });
+    let row_bands: Vec<(f32, f32, f64)> = if fh > 0.0 { vec![(HEADER_H, fhf, 0.0), (HEADER_H + fhf, area.h - fhf, v.scroll.1)] } else { vec![(HEADER_H, area.h, v.scroll.1)] };
+    for (y, bh, sc) in row_bands {
+        let strip = Rc::new(0.0, y, HEADER_W, bh);
+        let (r0, r1) = s.rows.visible(sc + (y - HEADER_H) as f64, bh as f64);
+        for r in r0..=r1 {
+            let rc = Rc::new(0.0, (HEADER_H as f64 + s.rows.pos(r) - sc) as f32, HEADER_W, s.rows.size(r) as f32);
+            if rc.h <= 0.0 {
+                continue; // a hidden row (filtered out, say) has no header
+            }
+            let on = (v.sel.a.row..=v.sel.b.row).contains(&r);
+            label(&mut head, rc, strip, (r + 1).to_string(), on);
+            head.push(Prim::Rect { r: Rc::new(0.0, rc.y + rc.h - 1.0, HEADER_W, 1.0), c: style::LINE });
+        }
     }
     head.push(Prim::Rect { r: Rc::new(0.0, HEADER_H - 1.0, w, 1.0), c: style::LINE_STRONG });
     head.push(Prim::Rect { r: Rc::new(HEADER_W - 1.0, 0.0, 1.0, h), c: style::LINE_STRONG });
+    // Where the frozen part ends.
+    if fw > 0.0 {
+        head.push(Prim::Rect { r: Rc::new(HEADER_W + fwf - 1.0, 0.0, 2.0, h), c: style::LINE_STRONG });
+    }
+    if fh > 0.0 {
+        head.push(Prim::Rect { r: Rc::new(0.0, HEADER_H + fhf - 1.0, w, 2.0), c: style::LINE_STRONG });
+    }
 
     let whole = Rc::new(0.0, 0.0, w, h);
-    let mut layers = vec![Layer { clip: area, prims: cells }, Layer { clip: whole, prims: head }];
+    layers.push(Layer { clip: whole, prims: head });
 
     // The editor: a paper box that grows to the right with the text.
     if let Some(e) = &v.edit {
-        let cell = act;
+        let cell = rect_of(s, v.scroll, Range::one(v.active));
         let size = FONT_PX;
         let tw = measure(e.text, size, false, false);
         let ew = cell.w.max(tw + 16.0).min((w - cell.x).max(cell.w));
