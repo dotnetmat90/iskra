@@ -297,3 +297,25 @@ fn a_pasted_table_and_chart_survive_save_and_open() {
     assert!(colours.len() > 20, "{} colours", colours.len());
     let _ = std::fs::write("/tmp/t66.png", pm.encode_png().unwrap());
 }
+
+#[test]
+fn undoing_a_chart_insert_leaves_no_chart_part_in_the_file() {
+    use crate::chart::{self, CKind};
+    let ch = chart::from_rows(&chart::rows("a\tb\nx\t1\ny\t2"), CKind::Bar).unwrap();
+    let mut d = Deck::blank();
+    let n = d.slides[0].shapes.len();
+    let c = d.chart_shape(0, ch.clone());
+    d.apply(Op::Insert { s: 0, i: n, shape: Box::new(c) });
+    assert!(zip_parts(&write::save(&d).unwrap()).iter().any(|(k, _)| k == "ppt/charts/chart1.xml"));
+    d.undo();
+    let parts = zip_parts(&write::save(&d).unwrap());
+    assert!(!parts.iter().any(|(k, _)| k.contains("charts/")), "chart part left behind");
+    let rels = String::from_utf8(parts.iter().find(|(k, _)| k.ends_with("slides/_rels/slide1.xml.rels")).unwrap().1.clone()).unwrap();
+    assert!(!rels.contains("chart"), "{rels}");
+    let ct = String::from_utf8(parts.iter().find(|(k, _)| k == "[Content_Types].xml").unwrap().1.clone()).unwrap();
+    assert!(!ct.contains("drawingml.chart"));
+    // Redo brings the chart back with its part, and the saved file opens with it.
+    d.redo();
+    let back = pptx::open(&write::save(&d).unwrap()).unwrap();
+    assert!(matches!(&back.slides[0].shapes[n].kind, Kind::Chart(Some(c)) if **c == ch));
+}

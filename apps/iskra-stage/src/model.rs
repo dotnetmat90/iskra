@@ -198,6 +198,8 @@ pub struct MasterInfo {
 }
 
 pub struct Deck {
+    /// Chart parts added by `chart_shape` in this session; the writer drops the ones no shape uses.
+    pub new_charts: Vec<String>,
     pub size: Emu2,
     pub slides: Vec<Page>,
     pub layouts: Vec<Page>,
@@ -257,6 +259,7 @@ impl Deck {
         let master = crate::themes::master_page(theme_i);
         let layouts = crate::themes::layout_pages();
         let mut d = Deck {
+            new_charts: vec![],
             size: WIDE,
             slides: vec![],
             layouts,
@@ -297,6 +300,7 @@ impl Deck {
         let id = self.fresh_id();
         let n = (1..).find(|n| !self.parts.iter().any(|(k, _)| *k == format!("ppt/charts/chart{n}.xml"))).unwrap();
         let part = format!("ppt/charts/chart{n}.xml");
+        self.new_charts.push(part.clone());
         self.parts.push((part, crate::chart::write(&chart)));
         let page = &mut self.slides[s];
         let rid = (1..).map(|i| format!("rId{i}")).find(|r| !page.rels.iter().any(|x| x.id == *r)).unwrap();

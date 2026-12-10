@@ -88,6 +88,7 @@ pub fn open(bytes: &[u8]) -> Result<Deck, String> {
 
     let size = pres.child("sldSz").map(|s| (s.attr("cx").and_then(|v| v.parse().ok()).unwrap_or(WIDE.0), s.attr("cy").and_then(|v| v.parse().ok()).unwrap_or(WIDE.1))).unwrap_or(WIDE);
     let mut deck = Deck {
+        new_charts: vec![],
         size,
         slides: vec![],
         layouts: vec![],

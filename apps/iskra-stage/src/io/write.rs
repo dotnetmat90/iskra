@@ -288,6 +288,22 @@ pub fn save(deck: &Deck) -> Result<Vec<u8>, String> {
         }
     }
 
+    // Chart parts made in this session that undo left without a shape.
+    let unused: Vec<String> = deck
+        .new_charts
+        .iter()
+        .filter(|c| {
+            !deck.slides.iter().any(|s| {
+                s.shapes.iter().any(|sh| {
+                    let rid = sh.raw.find("chart").and_then(|c| c.qattr("r:id"));
+                    matches!(sh.kind, Kind::Chart(_)) && s.rels.iter().any(|r| Some(r.id.as_str()) == rid && resolve(&s.part, &r.target) == **c)
+                })
+            })
+        })
+        .cloned()
+        .collect();
+    dropped.extend(unused.iter().cloned());
+
     // presentation.xml: its name, from the root relationships.
     let pres_name = if fresh {
         "ppt/presentation.xml".to_string()
@@ -307,13 +323,15 @@ pub fn save(deck: &Deck) -> Result<Vec<u8>, String> {
     // Page bytes, by part name.
     let mut pages: Vec<(String, Vec<u8>, Option<Vec<u8>>)> = Vec::new();
     for (si, p) in deck.masters.iter().chain(&deck.layouts).chain(&deck.slides).enumerate() {
+        let kept: Vec<Rel> = p.rels.iter().filter(|r| !unused.contains(&resolve(&p.part, &r.target))).cloned().collect();
+        let pruned = kept.len() != p.rels.len();
         let extra = si.checked_sub(deck.masters.len() + deck.layouts.len()).and_then(|k| plan.slide_rel.get(&k));
         let rels = if let Some(r) = extra {
-            let mut v = p.rels.clone();
+            let mut v = kept.clone();
             v.push(r.clone());
             Some(rels_bytes(&v))
         } else {
-            (p.rels_dirty || !has(&rels_part(&p.part))).then(|| rels_bytes(&p.rels)).filter(|_| !p.rels.is_empty() || p.rels_dirty)
+            (p.rels_dirty || pruned || !has(&rels_part(&p.part))).then(|| rels_bytes(&kept)).filter(|_| !kept.is_empty() || p.rels_dirty || pruned)
         };
         pages.push((p.part.clone(), page_bytes(p), rels));
     }
@@ -366,7 +384,7 @@ pub fn save(deck: &Deck) -> Result<Vec<u8>, String> {
     out.extend(plan.new_parts.iter().cloned());
     if fresh {
         out.extend(scaffold(deck, plan.pres_rel.as_ref())?);
-        out.push(("[Content_Types].xml".into(), content_types(deck, b"", &[], &plan.overrides)?));
+        out.push(("[Content_Types].xml".into(), content_types(deck, b"", &dropped, &plan.overrides)?));
         // Content types first, as Office writes it.
         let last = out.len() - 1;
         out.swap(0, last);
@@ -476,7 +494,7 @@ fn content_types(deck: &Deck, orig: &[u8], dropped: &[String], extra: &[(String,
         }
     }
     for (k, _) in &deck.parts {
-        if k.starts_with("ppt/charts/chart") && k.ends_with(".xml") && !has_override(&root, k) {
+        if k.starts_with("ppt/charts/chart") && k.ends_with(".xml") && !dropped.contains(k) && !has_override(&root, k) {
             add.push(el("Override", &[("PartName", &format!("/{k}")), ("ContentType", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")], vec![]));
         }
     }
