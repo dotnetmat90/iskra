@@ -51,7 +51,8 @@ pub enum Kind {
     /// `media` is the part name of the image, when its relationship resolved.
     Pic { media: Option<String> },
     Table(Table),
-    Chart,
+    /// The values it holds, when it is a bar, line or pie chart (else drawn as a grey box).
+    Chart(Option<Box<crate::chart::Chart>>),
     Group { kids: Vec<Shape> },
     Unknown,
 }
@@ -288,6 +289,34 @@ impl Deck {
         d.history = History::default();
         d.version = 0;
         d
+    }
+
+    /// A chart on slide `s`, centred: its part and relationship are added to the deck now, and
+    /// the frame comes back for `Op::Insert`. (Undo leaves the part in the package, unused.)
+    pub fn chart_shape(&mut self, s: usize, chart: crate::chart::Chart) -> Shape {
+        let id = self.fresh_id();
+        let n = (1..).find(|n| !self.parts.iter().any(|(k, _)| *k == format!("ppt/charts/chart{n}.xml"))).unwrap();
+        let part = format!("ppt/charts/chart{n}.xml");
+        self.parts.push((part, crate::chart::write(&chart)));
+        let page = &mut self.slides[s];
+        let rid = (1..).map(|i| format!("rId{i}")).find(|r| !page.rels.iter().any(|x| x.id == *r)).unwrap();
+        page.rels.push(Rel { id: rid.clone(), typ: "chart".into(), full: String::new(), target: format!("../charts/chart{n}.xml"), external: false });
+        page.rels_dirty = true;
+        let (w, h) = (self.size.0 * 3 / 4, self.size.1 * 3 / 4);
+        let mut sh = crate::io::pptx::read_shape(&crate::chart::frame(id, &format!("Chart {id}"), &rid), &page.part, &[]);
+        sh.kind = Kind::Chart(Some(Box::new(chart)));
+        sh.xfrm = Some(Xfrm::new((self.size.0 - w) / 2, (self.size.1 - h) / 2, w, h));
+        sh
+    }
+
+    /// A table of the cells, centred, as wide as most of the slide.
+    pub fn table_shape(&mut self, cells: &[Vec<String>]) -> Shape {
+        let id = self.fresh_id();
+        let w = self.size.0 * 4 / 5;
+        let row_h = (self.size.1 / 12).min(self.size.1 * 7 / 10 / cells.len().max(1) as i64);
+        let mut sh = crate::io::pptx::read_shape(&crate::chart::table_frame(id, &format!("Table {id}"), cells, w, row_h), "", &[]);
+        sh.xfrm = Some(Xfrm::new((self.size.0 - w) / 2, (self.size.1 - row_h * cells.len() as i64) / 2, w, row_h * cells.len() as i64));
+        sh
     }
 
     pub fn fresh_id(&mut self) -> u32 {

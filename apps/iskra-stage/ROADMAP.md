@@ -205,3 +205,10 @@ Limits of what is built so far, to remove before v1 (the task that does it in br
 - Transitions Stage plays: fade, push, wipe (set per slide, 750 ms). Any other transition in a deck is kept in the file as it is and plays as a cut; the transition belongs to the slide being entered.
 - Animations: per-shape entrance on click, "Appear" and "Fade in". Other entrance presets read as "appear"; exit, emphasis and motion-path effects are kept untouched but not played. Editing a shape's animation rewrites the slide's whole `p:timing` (other effects on that slide are then dropped).
 - Frame-time numbers in `tests` VM are TCG software emulation (0.2–0.6 fps); the real 60 fps check is on the Vivobook (S2).
+
+## T6.6 notes
+
+- **Debt (copy):** Grid keeps its chart code in the `iskra-grid` binary, tied to its workbook and widgets, not in `iskra-office-core`, so `src/chart.rs` is a small copy of the same ideas (series colours, "first row names the series, first column holds the categories"). When P5 moves chart code into `iskra-office-core`, replace it.
+- Paste takes the clipboard's tab-separated text (what Grid copies) or semicolon-separated text; HTML tables on the clipboard are not read. Tables are capped at 20 x 8 cells.
+- Charts: bar (column), line and pie, values written into the chart part (no embedded workbook, so PowerPoint shows them but cannot edit their data). Other chart types in a deck stay as they are and show as a grey box.
+- Undoing a chart insert leaves its (unused) chart part and relationship in the package until the slide is deleted.

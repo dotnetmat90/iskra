@@ -63,6 +63,13 @@ enum Pending {
     Notes { s: usize, orig: String },
 }
 
+/// What a range copied in Grid becomes.
+#[derive(Clone, Copy, Debug)]
+pub enum Paste {
+    Table,
+    Chart(crate::chart::CKind),
+}
+
 #[derive(Clone, Debug)]
 pub enum Msg {
     New,
@@ -96,6 +103,8 @@ pub enum Msg {
     NotesAction(text_editor::Action),
     DeleteShape,
     Z(bool),
+    Paste(Paste),
+    Pasted(Paste, Option<String>),
     SetTrans(Option<anim::TKind>),
     SetEff(Option<anim::Eff>),
     SortPress(usize),
@@ -438,6 +447,32 @@ impl Application for App {
                 self.path = None;
                 self.go(0);
                 return self.retitle();
+            }
+            Msg::Paste(k) => return cosmic::iced::clipboard::read().map(move |t| cosmic::Action::App(Msg::Pasted(k, t))),
+            Msg::Pasted(k, t) => {
+                let cells = crate::chart::rows(&t.unwrap_or_default());
+                let s = self.cur;
+                if self.page().readonly {
+                    return Task::none();
+                }
+                let shape = match k {
+                    Paste::Table if !cells.is_empty() => {
+                        let cells: Vec<Vec<String>> = cells.into_iter().take(20).map(|r| r.into_iter().take(8).collect()).collect();
+                        Some(self.deck.table_shape(&cells))
+                    }
+                    Paste::Chart(kind) => crate::chart::from_rows(&cells, kind).map(|c| self.deck.chart_shape(s, c)),
+                    Paste::Table => None,
+                };
+                match shape {
+                    Some(shape) => {
+                        let i = self.page().shapes.len();
+                        self.apply(Op::Insert { s, i, shape: Box::new(shape) });
+                        self.sel = Some(i);
+                        self.status.clear();
+                        self.sync();
+                    }
+                    None => self.status = tr("Nothing to insert: copy a range with numbers in Grid first.").to_string(),
+                }
             }
             Msg::SetTrans(k) => {
                 let s = self.cur;
@@ -915,6 +950,13 @@ impl App {
         if self.page().readonly {
             col = col.push(style::meta(tr("This slide could not be read; it is kept as it is.")));
         }
+        col = col.push(style::heading(tr("From Grid")));
+        col = col.push(style::meta(tr("Copy a range in Grid, then choose what to make.")));
+        let mut g1 = Row::new().spacing(6);
+        g1 = g1.push(style::chip(tr("Table"), Kind::Outline, Some(Msg::Paste(Paste::Table))));
+        g1 = g1.push(style::chip(tr("Bar chart"), Kind::Outline, Some(Msg::Paste(Paste::Chart(crate::chart::CKind::Bar)))));
+        let g2 = Row::new().spacing(6).push(style::chip(tr("Line chart"), Kind::Outline, Some(Msg::Paste(Paste::Chart(crate::chart::CKind::Line))))).push(style::chip(tr("Pie chart"), Kind::Outline, Some(Msg::Paste(Paste::Chart(crate::chart::CKind::Pie)))));
+        col = col.push(Column::new().spacing(6).push(g1).push(g2));
         col = col.push(style::heading(tr("Text")));
         let has_text = self.sel.and_then(|i| self.page().shapes.get(i)).is_some_and(|s| s.text.is_some());
         if has_text {

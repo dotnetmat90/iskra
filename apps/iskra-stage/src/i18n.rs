@@ -34,6 +34,13 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 pub const PL: &[(&str, &str)] = &[
     ("Open", "Otwórz"),
     ("Save", "Zapisz"),
+    ("From Grid", "Z Grida"),
+    ("Copy a range in Grid, then choose what to make.", "Skopiuj zakres w Gridzie, potem wybierz, co wstawić."),
+    ("Table", "Tabela"),
+    ("Bar chart", "Wykres słupkowy"),
+    ("Line chart", "Wykres liniowy"),
+    ("Pie chart", "Wykres kołowy"),
+    ("Nothing to insert: copy a range with numbers in Grid first.", "Nic do wstawienia: najpierw skopiuj w Gridzie zakres z liczbami."),
     ("Transition", "Przejście"),
     ("Animation on click", "Animacja po kliknięciu"),
     ("None", "Brak"),

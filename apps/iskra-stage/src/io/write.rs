@@ -475,6 +475,11 @@ fn content_types(deck: &Deck, orig: &[u8], dropped: &[String], extra: &[(String,
             add.push(el("Override", &[("PartName", &format!("/{part}")), ("ContentType", ct)], vec![]));
         }
     }
+    for (k, _) in &deck.parts {
+        if k.starts_with("ppt/charts/chart") && k.ends_with(".xml") && !has_override(&root, k) {
+            add.push(el("Override", &[("PartName", &format!("/{k}")), ("ContentType", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")], vec![]));
+        }
+    }
     for t in &deck.themes {
         if !has_override(&root, &t.part) {
             add.push(el("Override", &[("PartName", &format!("/{}", t.part)), ("ContentType", THEME_CT)], vec![]));

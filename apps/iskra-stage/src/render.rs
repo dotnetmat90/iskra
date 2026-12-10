@@ -4,7 +4,7 @@
 use crate::fonts::FontMap;
 use crate::layout::*;
 use crate::model::*;
-use crate::xml::El;
+use crate::xml::{El, Node};
 use cosmic_text::{Align, Attrs, Buffer, Color as CColor, Family, FontSystem, Metrics, Shaping, Style, SwashCache, Weight};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -207,8 +207,9 @@ impl Renderer {
                 }
             }
             Kind::Table(tb) => self.table(pm, ctx, sh, tb, x, k, si, o),
-            Kind::Chart | Kind::Unknown => {
-                // Charts come with T6.6; until then the box is marked so it is not lost.
+            Kind::Chart(Some(ch)) => self.chart(pm, ctx, ch, w, h, t, k, si),
+            Kind::Chart(None) | Kind::Unknown => {
+                // Charts of other kinds are kept as they are; the box marks where they sit.
                 if let Some(r) = Rect::from_xywh(0.0, 0.0, w.max(1.0), h.max(1.0)) {
                     let mut p = paint(0x808080, 90);
                     p.anti_alias = false;
@@ -409,6 +410,56 @@ impl Renderer {
         }
         if rotated {
             pm.draw_pixmap(0, 0, tmp.as_ref(), &PixmapPaint::default(), t, None);
+        }
+    }
+
+    /// A chart: its shapes by `chart::layout`, its labels as small text runs.
+    #[allow(clippy::too_many_arguments)]
+    fn chart(&mut self, pm: &mut Pixmap, ctx: &Ctx, ch: &crate::chart::Chart, w: f32, h: f32, t: Transform, k: f32, si: usize) {
+        use crate::chart::Prim;
+        let ink = ctx.scheme("tx1").unwrap_or(0x808080);
+        // The layout is drawn for a box 640 wide and scaled up to the real one.
+        let kl = (w / 640.0).max(0.3);
+        for p in crate::chart::layout(ch, w, h, kl, ink) {
+            match p {
+                Prim::Rect { x, y, w, h, col } => {
+                    if let Some(r) = Rect::from_xywh(x, y, w.max(0.5), h.max(0.5)) {
+                        pm.fill_rect(r, &paint(col, 255), t, None);
+                    }
+                }
+                Prim::Line { pts, col, width } => {
+                    let mut pb = PathBuilder::new();
+                    for (i, (x, y)) in pts.iter().enumerate() {
+                        if i == 0 { pb.move_to(*x, *y) } else { pb.line_to(*x, *y) }
+                    }
+                    if let Some(path) = pb.finish() {
+                        pm.stroke_path(&path, &paint(col, 255), &Stroke { width, ..Default::default() }, t, None);
+                    }
+                }
+                Prim::Slice { cx, cy, r, a0, a1, col } => {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(cx, cy);
+                    let steps = (((a1 - a0) / 0.05).ceil() as i32).max(2);
+                    for i in 0..=steps {
+                        let a = a0 + (a1 - a0) * i as f32 / steps as f32;
+                        pb.line_to(cx + r * a.sin(), cy - r * a.cos());
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        pm.fill_path(&path, &paint(col, 255), FillRule::Winding, t, None);
+                    }
+                }
+                Prim::Text { x, y, s, size, align, col } => {
+                    // A one-run text box 12 lines wide; `size` is in layout pixels, set as points.
+                    let sz = (size / (12700.0 * k) * 100.0).round() as i64;
+                    let rpr = El { name: "a:rPr".into(), attrs: vec![("sz".into(), sz.to_string())], kids: vec![Node::El(El { name: "a:solidFill".into(), attrs: vec![], kids: vec![Node::El(El { name: "a:srgbClr".into(), attrs: vec![("val".into(), format!("{col:06X}"))], kids: vec![] })] })] };
+                    let body = TextBody { body: El { name: "a:bodyPr".into(), attrs: vec![("lIns".into(), "0".into()), ("rIns".into(), "0".into()), ("tIns".into(), "0".into()), ("bIns".into(), "0".into()), ("anchor".into(), "ctr".into())], kids: vec![] }, lst: None, paras: vec![Para { ppr: Some(El { name: "a:pPr".into(), attrs: vec![("algn".into(), ["l", "ctr", "r"][align as usize % 3].into())], kids: vec![] }), runs: vec![Run { kind: RunKind::Text, rpr: Some(rpr), text: s, raw: None }], end: None }] };
+                    let bw = 200.0 * kl;
+                    let x0 = match align { 0 => x, 1 => x - bw / 2.0, _ => x - bw };
+                    let fake = Shape { id: 0, name: String::new(), xfrm: None, kind: Kind::Text, ph: None, text: None, raw: El::default() };
+                    self.text(pm, ctx, &fake, &body, bw, size * 1.6, t.pre_translate(x0, y - size * 0.8), k, si);
+                }
+            }
         }
     }
 

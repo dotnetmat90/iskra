@@ -21,7 +21,7 @@ fn shapes_sig(shapes: &[Shape], out: &mut Vec<String>) {
             Kind::Cust => "cust".into(),
             Kind::Pic { media } => format!("pic:{}", media.clone().unwrap_or_default()),
             Kind::Table(t) => format!("table:{}x{}", t.rows.len(), t.cols.len()),
-            Kind::Chart => "chart".into(),
+            Kind::Chart(c) => format!("chart:{}", c.as_ref().map_or(0, |c| c.series.len())),
             Kind::Group { .. } => "group".into(),
             Kind::Unknown => format!("unknown:{}", s.raw.name),
         };
@@ -254,4 +254,46 @@ fn transitions_and_animations_survive_save_and_unknown_ones_are_kept() {
         let after: Vec<usize> = d2.slides.iter().map(|s| anim::extras(&s.root).len()).collect();
         assert_eq!(before, after, "{}", f.display());
     }
+}
+
+#[test]
+fn a_pasted_table_and_chart_survive_save_and_open() {
+    use crate::chart::{self, CKind};
+    let grid = "Month\tSales\tCosts\nJan\t10\t4\nFeb\t25\t9\nMar\t18\t7\n";
+    let cells = chart::rows(grid);
+    let mut d = Deck::blank();
+    let t = d.table_shape(&cells);
+    let n = d.slides[0].shapes.len();
+    d.apply(Op::Insert { s: 0, i: n, shape: Box::new(t) });
+    let mut ch = chart::from_rows(&cells, CKind::Bar).unwrap();
+    ch.title = Some("Sales".into());
+    let c = d.chart_shape(0, ch.clone());
+    d.apply(Op::Insert { s: 0, i: n + 1, shape: Box::new(c) });
+    let out = write::save(&d).unwrap();
+    let parts = zip_parts(&out);
+    assert!(parts.iter().any(|(k, _)| k == "ppt/charts/chart1.xml"));
+    let ct = String::from_utf8(parts.iter().find(|(k, _)| k == "[Content_Types].xml").unwrap().1.clone()).unwrap();
+    assert!(ct.contains("drawingml.chart+xml"));
+    let d2 = pptx::open(&out).unwrap();
+    let shapes = &d2.slides[0].shapes;
+    match &shapes[n].kind {
+        Kind::Table(t) => assert_eq!((t.rows.len(), t.cols.len(), t.rows[2][1].as_ref().unwrap().plain()), (4, 3, "25".to_string())),
+        k => panic!("not a table: {k:?}"),
+    }
+    match &shapes[n + 1].kind {
+        Kind::Chart(Some(c)) => assert_eq!(**c, ch),
+        k => panic!("not a chart: {k:?}"),
+    }
+    // Saved again, unchanged, it still holds them.
+    let d3 = pptx::open(&write::save(&d2).unwrap()).unwrap();
+    assert!(matches!(d3.slides[0].shapes[n + 1].kind, Kind::Chart(Some(_))));
+    // And they draw: the chart's bars are not the slide background.
+    let mut r = crate::render::Renderer::new();
+    let pm = r.slide(&d3, 0, 800, &crate::render::Opts::default());
+    let mut colours = std::collections::HashSet::new();
+    for px in pm.pixels() {
+        colours.insert((px.red(), px.green(), px.blue()));
+    }
+    assert!(colours.len() > 20, "{} colours", colours.len());
+    let _ = std::fs::write("/tmp/t66.png", pm.encode_png().unwrap());
 }

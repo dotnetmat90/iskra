@@ -7,6 +7,7 @@ mod ipc;
 mod style;
 
 mod anim;
+mod chart;
 mod fonts;
 mod i18n;
 mod io;

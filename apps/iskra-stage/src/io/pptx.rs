@@ -157,6 +157,7 @@ pub fn open(bytes: &[u8]) -> Result<Deck, String> {
             let srels = rels_of(&parts, &sname);
             let mut page = page_from_xml(&sname, sb, &srels).unwrap_or_else(|_| unreadable(&sname, sb));
             page.rels = srels.clone();
+            attach_charts(&mut page, &parts);
             page.sld_id = s.attr("id").and_then(|v| v.parse().ok()).unwrap_or(0);
             page.rid = rid;
             page.link = srels.iter().find(|r| r.typ == "slideLayout").and_then(|r| layout_idx.get(&resolve(&sname, &r.target)).copied());
@@ -173,6 +174,18 @@ pub fn open(bytes: &[u8]) -> Result<Deck, String> {
     }
     deck.bump_ids();
     Ok(deck)
+}
+
+/// Gives the charts of a slide the values their parts hold.
+fn attach_charts(page: &mut Page, parts: &[(String, Vec<u8>)]) {
+    for sh in &mut page.shapes {
+        if !matches!(sh.kind, Kind::Chart(None)) {
+            continue;
+        }
+        let rid = sh.raw.find("chart").and_then(|c| c.qattr("r:id")).map(str::to_string);
+        let target = rid.and_then(|r| page.rels.iter().find(|x| x.id == r).map(|x| resolve(&page.part, &x.target)));
+        sh.kind = Kind::Chart(target.and_then(|t| part(parts, &t)).and_then(|b| crate::chart::read(b)).map(Box::new));
+    }
 }
 
 /// The text of a notes page's body placeholder.
@@ -241,7 +254,7 @@ fn xfrm_of(x: &El) -> Xfrm {
     }
 }
 
-fn read_shape(e: &El, part: &str, rels: &[Rel]) -> Shape {
+pub fn read_shape(e: &El, part: &str, rels: &[Rel]) -> Shape {
     let nv = e.els().find(|c| c.tag().starts_with("nv"));
     let cnv = nv.and_then(|n| n.child("cNvPr"));
     let ph = nv.and_then(|n| n.child("nvPr")).and_then(|n| n.child("ph")).map(|p| Ph { typ: p.attr("type").unwrap_or("obj").to_string(), idx: num(p, "idx") });
@@ -272,7 +285,7 @@ fn read_shape(e: &El, part: &str, rels: &[Rel]) -> Shape {
             if let Some(t) = e.find("tbl") {
                 Kind::Table(read_table(t))
             } else if e.find("chart").is_some() {
-                Kind::Chart
+                Kind::Chart(None)
             } else {
                 Kind::Unknown
             }
