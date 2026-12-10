@@ -175,7 +175,7 @@ fn text_of<C>(s: C, size: f32, bold: bool, italic: bool, bounds: Size, al: Al) -
             Al::Center => text::Alignment::Center,
             Al::Right => text::Alignment::Right,
         },
-        align_y: cosmic::iced::alignment::Vertical::Center,
+        align_y: cosmic::iced::alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
         wrapping: text::Wrapping::None,
         ellipsize: text::Ellipsize::None,
@@ -231,8 +231,12 @@ impl<'a, M: Clone> Widget<M, cosmic::Theme, Renderer> for GridView<'a, M> {
                         }
                         Prim::Text { r: rc, clip: cl, s, c, bold, italic, size, al } => {
                             let Some(cl) = snap(*cl).intersect(snap(l.clip)) else { continue };
-                            let (w, h) = (rc.w.max(1.0), rc.h);
-                            r.fill_text(text_of(s.clone(), *size, *bold, *italic, Size::new(w, h), *al), Point::new(b.x + rc.x, b.y + rc.y), *c, at(cl));
+                            // Centred by hand: the line is as tall as text_of makes it, in the middle of `rc`.
+                            let lh = (*size * 1.3).ceil();
+                            let w = rc.w.max(1.0);
+                            // The renderer takes the x of centred and right-aligned text as the anchor.
+                            let anchor = match al { Al::Left => 0.0, Al::Center => w / 2.0, Al::Right => w };
+                            r.fill_text(text_of(s.clone(), *size, *bold, *italic, Size::new(w, lh), *al), Point::new(b.x + rc.x + anchor, b.y + rc.y + (rc.h - lh) / 2.0), *c, at(cl));
                         }
                     }
                 }

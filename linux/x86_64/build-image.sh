@@ -51,7 +51,7 @@ B="$MNT/var/tmp/panel"; mkdir -p "$B/iskra-desktop"
 cp -r "$REPO/apps/iskra-desktop" "$B/iskra-desktop/crate"; rm -rf "$B/iskra-desktop/crate/target"
 ln -s crate/src "$B/iskra-desktop/src"  # iskra-agent includes the launcher's runner.rs from there
 # As linux/build-image.sh.
-for app in iskra-ai iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
+for app in iskra-ai iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-stage iskra-hw; do cp -r "$REPO/apps/$app" "$B/$app"; rm -rf "$B/$app/target"; done
 ln -s ../iskra-ai "$B/iskra-desktop/iskra-ai"  # iskra-desktop's Cargo.toml depends on ../iskra-ai (a library, not built alone)
 git clone -q https://github.com/jackpot51/softbuffer.git "$B/iskra-desktop/source"
 git -C "$B/iskra-desktop/source" checkout -q 204aaffafc63cdc71232dcff3b30bd4891391595
@@ -63,7 +63,7 @@ install -Dm644 "$REPO/apps/iskra-hw/data/org.iskra.Drivers.desktop" "$MNT/usr/sh
 install -Dm644 "$REPO/apps/iskra-hw/data/iskra-hw.service" "$MNT/etc/systemd/system/iskra-hw.service"
 # Photos, Player, PDF (Player and PDF include iskra-photos/src/{ipc,style,ai}.rs by relative path).
 # Writer's .desktop and the default apps (etc/xdg/mimeapps.list) come with linux/files.
-for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player iskra-pdf/data/org.iskra.PDF iskra-writer/data/org.iskra.Writer; do
+for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player iskra-pdf/data/org.iskra.PDF iskra-writer/data/org.iskra.Writer iskra-stage/data/org.iskra.Stage; do
     install -Dm644 "$REPO/apps/$d.desktop" "$MNT/usr/share/applications/${d##*/}.desktop"; done
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT"); ESP_UUID=$(blkid -s UUID -o value "$ESP")
 
@@ -87,11 +87,11 @@ sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /et
     wine wine-mono wine-gecko xorg-xwayland
 
 \$P -S --noconfirm --needed --asdeps rust pkgconf
-for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-hw; do
+for crate in iskra-desktop/crate iskra-agent iskra-voice iskra-splash iskra-snap iskra-history iskra-run iskra-writer iskra-install iskra-photos iskra-settings iskra-player iskra-pdf iskra-stage iskra-hw; do
     CARGO_HOME=/var/tmp/cargo cargo build -q --release --manifest-path /var/tmp/panel/\$crate/Cargo.toml \
         --target-dir /var/tmp/panel/target
 done
-install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-photos,iskra-settings,iskra-player,iskra-pdf,iskra-hw}
+install -Dm755 -t /usr/bin /var/tmp/panel/target/release/{iskra-desktop,iskra-agent,iskra-voice,iskra-splash,iskra-snap,iskra-history,iskra-run,iskra-writer,iskra-install,iskra-photos,iskra-settings,iskra-player,iskra-pdf,iskra-stage,iskra-hw}
 rm -rf /var/tmp/panel /var/tmp/cargo
 \$P -Rns --noconfirm rust pkgconf >/dev/null
 \$P -Scc --noconfirm >/dev/null

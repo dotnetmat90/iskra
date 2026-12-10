@@ -66,13 +66,15 @@ fn main() -> cosmic::iced::Result {
         Some("convert") => done(cli::convert(&args[1..])),
         Some("roundtrip") => done(cli::roundtrip(&args[1..])),
         Some("pdf") => done(cli::pdf(&args[1..])),
+        Some("open-bench") => done(cli::open_bench(&args[1..])),
         Some("template") => done(cli::template(&args[1..])),
         Some("-h" | "--help") => {
             eprintln!("usage: iskra-grid [FILE]\n       iskra-grid shot OUT.png [rows N] [row R] [size WxH]\n       iskra-grid bench-scroll [rows N] [frames N]\n       iskra-grid demo [ROWS]\n       iskra-grid convert IN OUT\n       iskra-grid roundtrip FILE.xlsx...\n       iskra-grid pdf IN OUT.pdf\n       iskra-grid template budget|invoice|timesheet|gradebook OUT.(xlsx|ods|csv|pdf)");
             Ok(())
         }
         _ => {
-            let flags = Flags { demo: (args.first().map(String::as_str) == Some("demo")).then(|| args.get(1).and_then(|v| v.parse().ok()).unwrap_or(1_000_000)), file: args.first().filter(|a| !a.starts_with('-') && *a != "demo").map(|a| ipc::expand(a)) };
+            let template = args.iter().position(|a| a == "--template").and_then(|i| args.get(i + 1)).cloned();
+            let flags = Flags { template, demo: (args.first().map(String::as_str) == Some("demo")).then(|| args.get(1).and_then(|v| v.parse().ok()).unwrap_or(1_000_000)), file: args.first().filter(|a| !a.starts_with('-') && *a != "demo").map(|a| ipc::expand(a)) };
             cosmic::app::run::<App>(style::settings(1180., 780.), flags)
         }
     }
@@ -89,8 +91,9 @@ fn done(r: Result<(), String>) -> cosmic::iced::Result {
 #[derive(Clone, Default)]
 struct Flags {
     demo: Option<u32>,
-    #[allow(dead_code)] // opened by T5.4
     file: Option<std::path::PathBuf>,
+    /// A template id to start from (`--template budget`).
+    template: Option<String>,
 }
 
 /// Where one sheet is scrolled and what is selected in it.
@@ -134,6 +137,8 @@ struct App {
     names: Vec<String>,
     /// What is typed in the filter bar for the active column.
     filter_input: String,
+    /// The file the document came from or was last saved to.
+    path: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -437,6 +442,12 @@ impl App {
                 ("a", _) => {
                     self.select(Pos::default(), Pos::new(MAX_ROWS - 1, MAX_COLS - 1));
                 }
+                ("s", _) => {
+                    if let Err(e) = self.save() {
+                        eprintln!("iskra-grid: {e}");
+                    }
+                    return self.set_title();
+                }
                 _ => {}
             },
             _ => {}
@@ -535,9 +546,74 @@ impl App {
         (n > 0).then_some((n, sum))
     }
 
+    /// Replaces the document with a file (xlsx, xls, ods, csv).
+    fn open_path(&mut self, p: &std::path::Path) -> Result<(), String> {
+        self.doc = Doc::new();
+        self.doc.wb = io::open(p)?;
+        self.reset_views();
+        self.path = Some(p.to_path_buf());
+        Ok(())
+    }
+
+    fn open_template(&mut self, id: &str) -> Result<(), String> {
+        self.doc = Doc::new();
+        self.doc.wb = templates::build(id).ok_or("no such template (budget, invoice, timesheet, gradebook)")?;
+        self.reset_views();
+        self.path = None;
+        Ok(())
+    }
+
+    fn reset_views(&mut self) {
+        self.views = vec![SheetView::new(); self.doc.wb.sheets.len()];
+        self.sheet = 0;
+        self.edit = None;
+        self.filter_input.clear();
+        self.sync();
+    }
+
+    /// The file to write: where it came from, else a new one in ~/Documents.
+    fn target(&self, ext: &str) -> std::path::PathBuf {
+        let base = match &self.path {
+            Some(p) => p.with_extension(ext),
+            None => {
+                let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Documents");
+                let name = self.doc.wb.sheets[0].name.replace(['/', '\\'], "-");
+                (0..).map(|n| dir.join(if n == 0 { format!("{name}.{ext}") } else { format!("{name} {n}.{ext}") })).find(|p| !p.exists()).unwrap()
+            }
+        };
+        base
+    }
+
+    fn save(&mut self) -> Result<std::path::PathBuf, String> {
+        self.commit();
+        let p = match &self.path {
+            Some(p) if matches!(p.extension().and_then(|e| e.to_str()), Some("xlsx" | "ods" | "csv")) => p.clone(),
+            _ => self.target("xlsx"),
+        };
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        io::save(&self.doc.wb, &p)?;
+        self.doc.dirty = false;
+        self.path = Some(p.clone());
+        Ok(p)
+    }
+
+    fn export_pdf(&mut self) -> Result<std::path::PathBuf, String> {
+        let p = self.target("pdf");
+        let mut fs = cosmic_text::FontSystem::new();
+        let bytes = print::pdf(&self.doc.wb, &self.loc, &mut fs)?;
+        iskra_office_core::files::write_atomic(&p, &bytes)?;
+        Ok(p)
+    }
+
     fn set_title(&mut self) -> Task<Msg> {
+        let title = match &self.path {
+            Some(p) => format!("{} \u{2014} {}", p.file_name().and_then(|n| n.to_str()).unwrap_or(""), tr("Iskra Grid")),
+            None => tr("Iskra Grid").to_string(),
+        };
         match self.core.main_window_id() {
-            Some(id) => self.set_window_title(tr("Iskra Grid").to_string(), id),
+            Some(id) => self.set_window_title(title, id),
             None => Task::none(),
         }
     }
@@ -547,7 +623,7 @@ impl App {
         json!({
             "sheet": self.sheet().name, "sheets": self.names, "active": v.anchor.a1(), "selection": v.sel().a1(),
             "editing": self.edit.as_ref().map(|e| e.text.clone()), "used": self.sheet().used().map(|p| p.a1()),
-            "cells": self.sheet().len(), "scroll_row": self.sheet().rows.at(v.scroll.1) + 1,
+            "path": self.path.as_ref().map(|p| p.display().to_string()), "cells": self.sheet().len(), "scroll_row": self.sheet().rows.at(v.scroll.1) + 1,
             "can_undo": self.doc.can_undo(), "can_redo": self.doc.can_redo(), "unsaved": self.doc.dirty,
         })
     }
@@ -555,6 +631,20 @@ impl App {
     fn agent(&mut self, r: ipc::Req) -> Task<Msg> {
         let reply = match r.tool.as_str() {
             "grid_state" => Ok(self.state()),
+            "grid_open" => {
+                let opened = match (r.str("path"), r.str("template")) {
+                    (Some(p), _) => self.open_path(&ipc::expand(p)),
+                    (None, Some(t)) => self.open_template(t),
+                    _ => Err("give a path, or a template (budget, invoice, timesheet, gradebook)".into()),
+                };
+                match opened {
+                    Ok(()) => {
+                        r.reply(Ok(self.state()));
+                        return self.set_title();
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             "grid_get" => self.agent_get(&r),
             "grid_set" => self.agent_set(&r),
             "grid_goto" | "grid_select" => {
@@ -593,8 +683,13 @@ impl App {
                     "Clear cells" => Msg::Clear,
                     "Add sheet" => Msg::AddSheet,
                     "Delete sheet" => Msg::DeleteSheet,
+                    "Save" | "Export PDF" => {
+                        let done = if a == "Save" { self.save() } else { self.export_pdf() };
+                        r.reply(done.map(|p| json!({ "wrote": p.display().to_string(), "state": self.state() })));
+                        return self.set_title();
+                    }
                     _ => {
-                        r.reply(Err(format!("unknown action {a:?}; use Undo, Redo, Bold, Italic, Underline, Clear cells, Add sheet, Delete sheet")));
+                        r.reply(Err(format!("unknown action {a:?}; use Undo, Redo, Bold, Italic, Underline, Clear cells, Add sheet, Delete sheet, Save, Export PDF")));
                         return Task::none();
                     }
                 };
@@ -614,15 +709,7 @@ impl App {
         if (rg.rows() as u64) * (rg.cols() as u64) > 20_000 {
             return Err("that is more than 20,000 cells; ask for a smaller range".into());
         }
-        let cell = |p: Pos| match s.value(p) {
-            Value::Empty => Json::Null,
-            Value::Num(n) => json!(n),
-            Value::Text(t) => json!(t.as_str()),
-            Value::Bool(b) => json!(b),
-            Value::Err(e) => json!(e.as_str()),
-        };
-        let rows = |f: &dyn Fn(Pos) -> Json| -> Vec<Json> { (rg.a.row..=rg.b.row).map(|row| Json::Array((rg.a.col..=rg.b.col).map(|col| f(Pos::new(row, col))).collect())).collect() };
-        Ok(json!({ "range": rg.a1(), "sheet": s.name, "values": rows(&cell), "formulas": rows(&|p| s.formula(p).map_or(Json::Null, |f| json!(format!("={}", f.src)))) }))
+        Ok(range_json(s, rg))
     }
 
     fn agent_set(&mut self, r: &ipc::Req) -> Result<Json, String> {
@@ -641,6 +728,33 @@ impl App {
     }
 }
 
+/// A range as `grid_get` answers: values and formulas, row by row.
+fn range_json(s: &Sheet, rg: Range) -> Json {
+    let cell = |p: Pos| match s.value(p) {
+        Value::Empty => Json::Null,
+        Value::Num(n) => json!(n),
+        Value::Text(t) => json!(t.as_str()),
+        Value::Bool(b) => json!(b),
+        Value::Err(e) => json!(e.as_str()),
+    };
+    let rows = |f: &dyn Fn(Pos) -> Json| -> Vec<Json> { (rg.a.row..=rg.b.row).map(|row| Json::Array((rg.a.col..=rg.b.col).map(|col| f(Pos::new(row, col))).collect())).collect() };
+    json!({ "range": rg.a1(), "sheet": s.name, "values": rows(&cell), "formulas": rows(&|p| s.formula(p).map_or(Json::Null, |f| json!(format!("={}", f.src)))) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_get_answers_values_and_formulas() {
+        let wb = templates::build("invoice").unwrap();
+        let j = range_json(&wb.sheets[0], Range::parse("A8:D8").unwrap());
+        assert_eq!(j["values"][0], json!(["Consulting", 12.0, 150.0, 1800.0]));
+        assert_eq!(j["formulas"][0][3], json!("=IF(B8=\"\",\"\",B8*C8)"));
+        assert_eq!(j["sheet"], "Invoice");
+    }
+}
+
 impl Application for App {
     type Executor = executor::Default;
     type Flags = Flags;
@@ -655,9 +769,19 @@ impl Application for App {
     }
 
     fn init(core: Core, flags: Flags) -> (Self, Task<Msg>) {
-        let mut app = App { core, doc: Doc::new(), sheet: 0, views: vec![SheetView::new()], size: (0.0, 0.0), edit: None, loc: Locale::from_env(), resizing: None, rename: None, goto: None, names: vec![], filter_input: String::new() };
+        let mut app = App { core, doc: Doc::new(), sheet: 0, views: vec![SheetView::new()], size: (0.0, 0.0), edit: None, loc: Locale::from_env(), resizing: None, rename: None, goto: None, names: vec![], filter_input: String::new(), path: None };
         if let Some(rows) = flags.demo {
             cli::demo(&mut app.doc.wb, 0, rows.min(MAX_ROWS), 10);
+        }
+        if let Some(id) = &flags.template {
+            if let Err(e) = app.open_template(id) {
+                eprintln!("iskra-grid: {e}");
+            }
+        }
+        if let Some(f) = &flags.file {
+            if let Err(e) = app.open_path(f) {
+                eprintln!("iskra-grid: {}: {e}", f.display());
+            }
         }
         app.sync();
         let t = app.set_title();

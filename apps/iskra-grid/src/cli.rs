@@ -297,3 +297,23 @@ pub fn template(args: &[String]) -> Result<(), String> {
     eprintln!("wrote {o}");
     Ok(())
 }
+
+/// `iskra-grid open-bench FILE [runs N]`: how long opening a file takes (read, parse, recalculate
+/// every formula), with the CPU it ran on.
+pub fn open_bench(args: &[String]) -> Result<(), String> {
+    let f = args.first().ok_or("usage: iskra-grid open-bench FILE [runs N]")?;
+    let runs: usize = args.iter().position(|a| a == "runs").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(3);
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let model = cpu.lines().find(|l| l.starts_with("model name") || l.starts_with("Model") || l.starts_with("Hardware")).and_then(|l| l.split_once(':')).map_or("unknown".to_string(), |(_, v)| v.trim().to_string());
+    let cores = cpu.lines().filter(|l| l.starts_with("processor")).count();
+    let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+    let mut times = vec![];
+    for _ in 0..runs {
+        let t = std::time::Instant::now();
+        let wb = crate::io::open(std::path::Path::new(f))?;
+        times.push(t.elapsed());
+        eprintln!("{} cells, {} sheet(s)", wb.sheets.iter().map(|s| s.len()).sum::<usize>(), wb.sheets.len());
+    }
+    eprintln!("{f}: {} KB; open in {:?} (best of {runs}); cpu: {model} ({cores} threads)", size / 1024, times.iter().min().unwrap());
+    Ok(())
+}

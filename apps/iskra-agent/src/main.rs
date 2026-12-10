@@ -187,6 +187,16 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("writer_actions", "The names of every Writer action (menu and ribbon commands) writer_action accepts.", json!({}), vec![]),
         ("writer_action", "Run a Writer action by its name from writer_actions, e.g. Bold, Heading 1, Export PDF, Track changes. Ask the user before Save or Quit.", json!({"action": s("Action name")}), vec!["action"]),
         ("writer_ask", "Ask Iskra about the open document in Writer's side panel (the selection or paragraph is the context). Returns the answer.", json!({"prompt": s("Question or instruction")}), vec!["prompt"]),
+        ("stage_open", "Open a presentation (.pptx, .odp) in Iskra Stage; starts Stage if needed. Old .ppt files give a message to save them as .pptx first.", json!({"path": s("Presentation file (~/ is the home folder)")}), vec!["path"]),
+        ("stage_state", "Iskra Stage now: file, slide and slide count, size, selected shape, the shapes and their texts on the shown slide, every slide's title, view, unsaved edits.", json!({}), vec![]),
+        ("stage_add_slide", "Add a slide after the shown one and show it. layout: 0 title, 1 content (default), 2 section, 3 two content, 4 picture with caption, 5 blank (or those words); title, body (one line per bullet) and notes are optional. Not saved.", json!({"layout": s("0 to 5, or title, content, section, two, picture, blank"), "title": s("Slide title"), "body": s("Bullets, one per line"), "notes": s("Speaker notes")}), vec![]),
+        ("stage_set_text", "Set the text of a shape: slide (1-based, default the shown one), shape (its number in stage_state shapes, or its name; default the title), text (lines make paragraphs). Not saved.", json!({"slide": {"description": "Slide number, from 1"}, "shape": {"description": "Shape number (0 is the first) or name"}, "text": s("The new text")}), vec!["text"]),
+        ("stage_export_pdf", "Export the whole presentation as a PDF (one page per slide, 1920 px wide). path defaults to the presentation's own name with .pdf.", json!({"path": s("PDF file to write (~/ is the home folder)")}), vec![]),
+        ("grid_open", "Open a spreadsheet (.xlsx, .xls, .ods, .csv) in Iskra Grid, or start a new one from a template; starts Grid if needed.", json!({"path": s("Spreadsheet file (~/ is the home folder)"), "template": s("Instead of a file: budget, invoice, timesheet or gradebook")}), vec![]),
+        ("grid_state", "Iskra Grid now: sheet and sheet names, active cell, selection, used range, cell count, path, saved state, whether undo and redo are possible.", json!({}), vec![]),
+        ("grid_get", "A range of the open sheet as JSON: values and formulas row by row (at most 20,000 cells).", json!({"range": s("A1:C3"), "sheet": s("Sheet name (default: the shown sheet)")}), vec!["range"]),
+        ("grid_set", "Set a cell: text, a number, true/false, or a formula starting with =. Not saved until grid_action Save.", json!({"cell": s("B2"), "value": {"description": "Text, number, boolean or a formula such as =SUM(A1:A9)"}}), vec!["cell", "value"]),
+        ("grid_action", "Run a Grid action: Undo, Redo, Bold, Italic, Underline, Clear cells, Add sheet, Delete sheet, Save, Export PDF. Ask the user before Save, which overwrites the file.", json!({"action": s("Action name")}), vec!["action"]),
     ]
 }
 
@@ -512,6 +522,8 @@ impl Daemon {
             n if n.starts_with("player_") => app_call("player", n, p),
             n if n.starts_with("pdf_") => app_call("pdf", n, p),
             n if n.starts_with("writer_") => app_call("writer", n, p),
+            n if n.starts_with("stage_") => app_call("stage", n, p),
+            n if n.starts_with("grid_") => app_call("grid", n, p),
             "windows_apps" => iskra_run(&["list"]),
             "windows_app_install" => iskra_run(&["install", need("file")?]),
             "windows_app_run" => iskra_run(&["run", need("id")?, &int("entry").unwrap_or(0).to_string()]),

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Grid
+Name[pl]=Iskra Grid
+GenericName=Spreadsheet
+GenericName[pl]=Arkusz kalkulacyjny
+Comment=Calculate and chart in spreadsheets (.xlsx, .ods, .csv) and export PDF
+Comment[pl]=Obliczenia i wykresy w arkuszach (.xlsx, .ods, .csv) oraz eksport do PDF
+Exec=iskra-grid %f
+Icon=x-office-spreadsheet
+Categories=Office;Spreadsheet;
+Keywords=spreadsheet;excel;xlsx;xls;ods;csv;table;chart;grid;arkusz;tabela;kalkulacyjny;wykres;budżet;
+MimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.oasis.opendocument.spreadsheet;text/csv;text/tab-separated-values;
+StartupNotify=true
+StartupWMClass=org.iskra.Grid
