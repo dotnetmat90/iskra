@@ -946,21 +946,22 @@ impl Application for App {
         let v = self.sv();
         let tool = |svg: &'static str, label: &'static str, msg: Msg, on: bool, enabled: bool| style::tool(svg, "", tr(label), if on { Kind::On } else { Kind::Quiet }, enabled.then_some(msg));
         let active_style = self.sheet().get(v.anchor).map(|c| self.doc.wb.styles.get(c.style).clone()).unwrap_or_default();
+        let sep = || -> Element<'_, Msg> { widget::container(widget::Space::new()).width(Length::Fixed(1.0)).height(Length::Fixed(24.0)).class(style::surface(style::LINE, 0.0, None)).into() };
         let toolbar = style::toolbar(vec![
             tool(style::UNDO, "Undo", Msg::Undo, false, self.doc.can_undo()),
             tool(style::REDO, "Redo", Msg::Redo, false, self.doc.can_redo()),
-            style::hairline(true),
+            sep(),
             tool(BOLD, "Bold", Msg::Bold, active_style.bold, true),
             tool(ITALIC, "Italic", Msg::Italic, active_style.italic, true),
             tool(style::UNDERLINE, "Underline", Msg::Underline, active_style.underline, true),
             tool(ERASER, "Clear cells", Msg::Clear, false, true),
-            style::hairline(true),
+            sep(),
             tool(SORT_ASC, "Sort A to Z", Msg::SortAsc, false, true),
             tool(SORT_DESC, "Sort Z to A", Msg::SortDesc, false, true),
             tool(FILTER, "Filter", Msg::ToggleFilter, self.sheet().filter.is_some(), true),
             tool(FREEZE_ROW, "Freeze top row", Msg::FreezeRow, self.sheet().freeze.0 > 0, true),
             tool(FREEZE_COL, "Freeze first column", Msg::FreezeCol, self.sheet().freeze.1 > 0, true),
-            style::hairline(true),
+            sep(),
             tool(style::SIGN, "Rename sheet", Msg::RenameStart, false, true),
             tool(style::TRASH, "Delete sheet", Msg::DeleteSheet, false, self.doc.wb.sheets.len() > 1),
             style::fill(),
