@@ -66,6 +66,9 @@ enum Pending {
 #[derive(Clone, Debug)]
 pub enum Msg {
     New,
+    NewDialog,
+    NewTheme(usize),
+    NewFrom(Option<usize>),
     ShowOpen,
     Save,
     ExportPdf,
@@ -125,6 +128,8 @@ pub struct App {
     outputs: Vec<Out>,
     show: Option<Running>,
     picking: bool,
+    new_dlg: bool,
+    new_theme: usize,
     fps: Option<crate::present::Fps>,
 }
 
@@ -347,6 +352,8 @@ impl Application for App {
             outputs: Vec::new(),
             show: None,
             picking: false,
+            new_dlg: false,
+            new_theme: 0,
             fps: present::fps_wanted().then(Default::default),
             status: String::new(),
         };
@@ -362,6 +369,9 @@ impl Application for App {
     }
 
     fn dialog(&self) -> Option<Element<'_, Msg>> {
+        if self.new_dlg {
+            return Some(self.new_dialog());
+        }
         if self.picking {
             return Some(self.output_picker());
         }
@@ -372,7 +382,9 @@ impl Application for App {
         if self.show.is_some() {
             return self.stop_show();
         }
-        if self.picking {
+        if self.new_dlg {
+            self.new_dlg = false;
+        } else if self.picking {
             self.picking = false;
         } else if self.chooser.is_some() {
             self.chooser = None;
@@ -417,6 +429,21 @@ impl Application for App {
                 self.go(0);
                 return self.retitle();
             }
+            Msg::NewDialog => {
+                self.commit();
+                self.new_dlg = true;
+            }
+            Msg::NewTheme(t) => self.new_theme = t.min(themes::THEME_COUNT - 1),
+            Msg::NewFrom(t) => {
+                self.new_dlg = false;
+                self.deck = match t.and_then(|i| crate::templates::TEMPLATES.get(i)) {
+                    Some(t) => t.deck(),
+                    None => Deck::new(self.new_theme),
+                };
+                self.path = None;
+                self.go(0);
+                return self.retitle();
+            }
             Msg::ShowOpen => {
                 let dir = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
                 self.chooser = Some(Chooser::new(dir, &["pptx", "pptm", "potx", "ppsx"]));
@@ -432,6 +459,7 @@ impl Application for App {
                 }
             }
             Msg::CloseDialog => {
+                self.new_dlg = false;
                 self.chooser = None;
                 self.picking = false;
             }
@@ -702,7 +730,7 @@ impl Application for App {
                     Key::Character("o") if ctrl => return self.update(Msg::ShowOpen),
                     Key::Character("s") if ctrl => return self.update(Msg::Save),
                     Key::Named(Named::F5) => return self.update(Msg::Present),
-                    Key::Character("n") if ctrl => return self.update(Msg::New),
+                    Key::Character("n") if ctrl => return self.update(Msg::NewDialog),
                     Key::Named(Named::Delete) if self.sel.is_some() => return self.update(Msg::DeleteShape),
                     Key::Named(Named::PageDown) | Key::Named(Named::ArrowDown) if self.sel.is_none() => self.go(self.cur + 1),
                     Key::Named(Named::PageUp) | Key::Named(Named::ArrowUp) if self.sel.is_none() => self.go(self.cur.saturating_sub(1)),
@@ -731,6 +759,7 @@ impl Application for App {
         let tool = |t: Tool| if self.tool == Some(t) { Kind::On } else { Kind::Quiet };
         let edit = self.view == View::Edit;
         let tools = vec![
+            style::tool(style::PLUS, tr("New"), "Ctrl+N", Kind::Quiet, Some(Msg::NewDialog)),
             style::tool(style::FOLDER, tr("Open"), "Ctrl+O", Kind::Quiet, Some(Msg::ShowOpen)),
             style::tool(SAVE, "", tr("Save"), Kind::Quiet, Some(Msg::Save)),
             style::tool(PDF, "", tr("Export PDF"), Kind::Quiet, Some(Msg::ExportPdf)),
@@ -779,6 +808,25 @@ fn vsep<'a>() -> Element<'a, Msg> {
 }
 
 impl App {
+    fn new_dialog(&self) -> Element<'_, Msg> {
+        let mut themes_row = Row::new().spacing(8);
+        for (i, l) in themes::THEME_LABELS.iter().enumerate() {
+            themes_row = themes_row.push(style::chip(tr(*l), if i == self.new_theme { Kind::On } else { Kind::Outline }, Some(Msg::NewTheme(i))));
+        }
+        let mut starts = Row::new().spacing(8);
+        let mut col = Column::new().spacing(8);
+        starts = starts.push(style::chip(tr("Empty"), Kind::Outline, Some(Msg::NewFrom(None))));
+        for (i, t) in crate::templates::TEMPLATES.iter().enumerate() {
+            if i % 3 == 2 {
+                col = col.push(std::mem::replace(&mut starts, Row::new().spacing(8)));
+            }
+            starts = starts.push(style::chip(tr(t.name), Kind::Outline, Some(Msg::NewFrom(Some(i)))));
+        }
+        col = col.push(starts);
+        let body = Column::new().spacing(12).push(style::heading(tr("Theme of an empty presentation"))).push(themes_row).push(style::heading(tr("Start from"))).push(col);
+        widget::dialog().title(tr("New presentation")).control(body).secondary_action(button::standard(tr("Cancel")).on_press(Msg::CloseDialog)).into()
+    }
+
     fn strip(&self) -> Element<'_, Msg> {
         let mut col = Column::new().spacing(8).padding(12).width(Length::Fixed(196.));
         for i in 0..self.deck.slides.len() {

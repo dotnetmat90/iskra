@@ -245,15 +245,20 @@ pub struct History {
 impl Deck {
     /// A deck of one titled slide, 16:9, with the Graphite theme (see `themes`).
     pub fn blank() -> Deck {
-        let theme = crate::themes::graphite();
-        let master = crate::themes::master_page();
+        Deck::new(0)
+    }
+
+    /// A new deck in one of the Iskra themes (0 dark, 1 light, 2 paper), with a title slide.
+    pub fn new(theme_i: usize) -> Deck {
+        let theme = crate::themes::theme(theme_i);
+        let master = crate::themes::master_page(theme_i);
         let layouts = crate::themes::layout_pages();
         let mut d = Deck {
             size: WIDE,
             slides: vec![],
             layouts,
             masters: vec![master],
-            master_info: vec![crate::themes::master_info()],
+            master_info: vec![crate::themes::master_info(theme_i)],
             themes: vec![theme],
             default_text: None,
             parts: vec![],

@@ -14,6 +14,7 @@ mod model;
 mod pdf;
 mod present;
 mod render;
+mod templates;
 mod themes;
 mod ui;
 mod xml;
