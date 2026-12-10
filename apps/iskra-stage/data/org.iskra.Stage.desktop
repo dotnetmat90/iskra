@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Iskra Stage
+Name[pl]=Iskra Stage
+GenericName=Presentations
+GenericName[pl]=Prezentacje
+Comment=Make and present slides (.pptx, .odp) and export PDF
+Comment[pl]=Twórz i pokazuj prezentacje (.pptx, .odp) i eksportuj do PDF
+Exec=iskra-stage %f
+Icon=x-office-presentation
+Categories=Office;Presentation;
+Keywords=presentation;slides;powerpoint;pptx;ppt;odp;deck;stage;prezentacja;slajdy;pokaz;
+MimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.openxmlformats-officedocument.presentationml.slideshow;application/vnd.openxmlformats-officedocument.presentationml.template;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;
+StartupNotify=true
+StartupWMClass=org.iskra.Stage

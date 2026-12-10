@@ -287,6 +287,8 @@ impl App {
             "size": if self.deck.size == STANDARD { "4:3" } else { "16:9" },
             "selected": self.sel.map(|i| self.page().shapes[i].name.clone()),
             "shapes": self.page().shapes.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+            "texts": self.page().shapes.iter().map(|s| s.text.as_ref().map(|t| t.plain())).collect::<Vec<_>>(),
+            "titles": self.deck.slides.iter().map(|p| p.shapes.iter().find(|s| s.ph.is_some() && s.text.is_some()).and_then(|s| s.text.as_ref()).map(|t| t.plain()).unwrap_or_default()).collect::<Vec<_>>(),
             "view": if self.view == View::Sorter { "sorter" } else { "edit" },
             "unsaved_edits": self.deck.modified(),
         })
@@ -297,12 +299,68 @@ impl App {
             "stage_state" => r.reply(Ok(self.state())),
             "stage_open" => match r.str("path") {
                 Some(p) => {
+                    self.status.clear();
                     let t = self.open(ipc::expand(p));
                     r.reply(if self.status.is_empty() { Ok(self.state()) } else { Err(self.status.clone()) });
                     return t;
                 }
                 None => r.reply(Err("path is required".into())),
             },
+            "stage_add_slide" => {
+                let layout = match r.str("layout") {
+                    Some(l) => l.parse::<usize>().unwrap_or_else(|_| crate::draft::layout_of(&json!(l))),
+                    None => 1,
+                };
+                if layout >= self.deck.layouts.len() {
+                    r.reply(Err(format!("layout must be 0 to {} (title, content, section, two content, picture with caption, blank)", self.deck.layouts.len() - 1)));
+                } else {
+                    let d = crate::draft::DraftSlide { layout, title: r.str("title").unwrap_or("").into(), bullets: r.str("body").unwrap_or("").lines().map(str::to_string).collect(), notes: r.str("notes").unwrap_or("").into() };
+                    self.commit();
+                    let p = crate::draft::page(&mut self.deck, &d);
+                    let at = self.cur + 1;
+                    self.deck.apply(Op::InsertSlide { i: at, slide: Box::new(p) });
+                    self.go(at);
+                    r.reply(Ok(self.state()));
+                }
+            }
+            "stage_set_text" => {
+                let (s, text) = (r.num("slide").map_or(self.cur, |n| (n as usize).saturating_sub(1)), r.str("text"));
+                match (self.deck.slides.get(s), text) {
+                    (None, _) => r.reply(Err(format!("slide must be 1 to {}", self.deck.slides.len()))),
+                    (_, None) => r.reply(Err("text is required".into())),
+                    (Some(p), Some(text)) => {
+                        // The shape: its number in `shapes` (from stage_state), or its name; the first title by default.
+                        let i = match (r.num("shape"), r.str("shape")) {
+                            (Some(n), _) => Some(n as usize),
+                            (_, Some(name)) => p.shapes.iter().position(|sh| sh.name == name),
+                            _ => p.shapes.iter().position(|sh| sh.text.is_some() && sh.ph.is_some()),
+                        };
+                        match i.and_then(|i| p.shapes.get(i).map(|sh| (i, sh))) {
+                            Some((i, sh)) if sh.text.is_some() && !p.readonly => {
+                                let from = sh.text.clone();
+                                let mut to = from.clone().unwrap_or_else(TextBody::empty);
+                                to.set_plain(text);
+                                self.commit();
+                                self.deck.apply(Op::SetText { s, i, from, to: Some(to) });
+                                self.go(s);
+                                self.sel = Some(i);
+                                self.sync();
+                                r.reply(Ok(self.state()));
+                            }
+                            _ => r.reply(Err("no such text shape on that slide (see shapes in stage_state)".into())),
+                        }
+                    }
+                }
+            }
+            "stage_export_pdf" => {
+                self.commit();
+                let to = r.str("path").map(ipc::expand).unwrap_or_else(|| self.target("pdf"));
+                let title = to.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                match crate::pdf::export(&mut self.r.borrow_mut(), &self.deck, &title).and_then(|b| crate::io::write_atomic(&to, &b).map(|_| b.len())) {
+                    Ok(n) => r.reply(Ok(json!({"path": to.display().to_string(), "bytes": n, "pages": self.deck.slides.len()}))),
+                    Err(e) => r.reply(Err(e)),
+                }
+            }
             t => r.reply(Err(format!("unknown tool {t}"))),
         }
         Task::none()

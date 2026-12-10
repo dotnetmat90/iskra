@@ -34,6 +34,7 @@ pub fn trf(s: &'static str, args: &[&str]) -> String {
 pub const PL: &[(&str, &str)] = &[
     ("Open", "Otwórz"),
     ("Save", "Zapisz"),
+    ("Old .ppt files cannot be opened yet. Save the file as .pptx in PowerPoint or LibreOffice, then open that.", "Stare pliki .ppt nie są jeszcze obsługiwane. Zapisz plik jako .pptx w PowerPoint lub LibreOffice i otwórz go."),
     ("AI", "AI"),
     ("Draft slides", "Szkic slajdów"),
     ("Makes slides from the text you copied (for example in Writer), or from this deck's text.", "Tworzy slajdy ze skopiowanego tekstu (np. z Writera) albo z tekstu tej prezentacji."),
@@ -224,7 +225,8 @@ mod tests {
     #[test]
     fn every_ui_string_has_a_polish_entry() {
         let mut want = Vec::new();
-        for src in [include_str!("ui/mod.rs"), include_str!("ui/present.rs"), include_str!("templates.rs"), include_str!("render.rs")] {
+        for src in [include_str!("ui/mod.rs"), include_str!("ui/present.rs"), include_str!("templates.rs"),
+            include_str!("io/mod.rs"), include_str!("render.rs")] {
             want.extend(keys(src));
         }
         want.extend(crate::themes::layout_names().iter().map(|s| s.to_string()));

@@ -218,3 +218,9 @@ Limits of what is built so far, to remove before v1 (the task that does it in br
 - "Draft slides" asks iskra-agent's `ai_ask` with `json=true`; slides are only made from the JSON (`[{layout, title, bullets[], notes}]`, or an object with `slides`). Free text gives the message "The AI did not answer with slides." The European-AI-only switch and the provider choice are applied by the agent, not by Stage; its refusal text is shown as it comes.
 - Source text: the clipboard (copy in Writer), else the deck's own text as an outline. No direct read of a Writer file yet.
 - Tested with a stub answer in `draft::tests` (the same shape a stub provider returns); on the test VM the real path reaches the agent and stops at "Could not reach Ollama" (no provider set up there).
+
+## T6.8 notes
+
+- `.desktop` in `data/`, MIME defaults for pptx, ppsx, potx, ppt and odp (`linux/files/etc/xdg/mimeapps.list`, which both images use), Stage in both `linux/build-image.sh` and `linux/x86_64/build-image.sh` (copy list, `.desktop` loop, crate loop, install list), and agent tools `stage_open`, `stage_state`, `stage_add_slide`, `stage_set_text`, `stage_export_pdf` in `iskra-agent`.
+- `.ppt` (binary) is not parsed: opening one shows "Old .ppt files cannot be opened yet…". `.odp` opens read-only for editing purposes (saved as .pptx).
+- Not done here: `tools/vm/build-all.sh` (P1's) does not list `iskra-stage`; the Hub search entry needs nothing beyond the `.desktop` (the launcher reads Name and Keywords).

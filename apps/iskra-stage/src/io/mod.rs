@@ -17,6 +17,7 @@ pub fn open(path: &Path) -> Result<Deck, String> {
     match ext(path).as_str() {
         "pptx" | "pptm" | "potx" | "ppsx" => pptx::open(&bytes),
         "odp" | "otp" => odp::open(&bytes),
+        "ppt" | "pps" | "pot" => Err(crate::i18n::tr("Old .ppt files cannot be opened yet. Save the file as .pptx in PowerPoint or LibreOffice, then open that.").to_string()),
         e => Err(format!("cannot open .{e} files yet")),
     }
 }

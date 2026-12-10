@@ -22,7 +22,7 @@ Start with a \"title\" slide (its bullets hold the subtitle). Use \"content\" fo
 \"section\" to open a new part, \"picture\" where a photo belongs (its bullets hold the caption). 4 to 12 slides.";
 
 /// The layout named by the answer (a word or an index); unknown words mean "content".
-fn layout_of(v: &Value) -> usize {
+pub fn layout_of(v: &Value) -> usize {
     match v {
         Value::Number(n) => n.as_u64().map_or(1, |n| (n as usize).min(5)),
         Value::String(s) => match s.trim().to_lowercase().as_str() {
