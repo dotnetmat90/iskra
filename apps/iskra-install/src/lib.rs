@@ -515,15 +515,9 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     write(&root, "etc/vconsole.conf", &format!("KEYMAP={console}\n"))?;
     write(&root, "etc/hostname", &format!("{}\n", cfg.hostname))?;
     write(&root, "etc/skel/.config/cosmic/com.system76.CosmicComp/v1/xkb_config", &xkb_config(&cfg.keymap))?;
-    // A login with the password (the live medium logs in by itself).
-    write(&root, "etc/greetd/config.toml", "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"agreety --cmd iskra-session\"\nuser = \"greeter\"\n")?;
-    // The boot splash waits for a desktop session, which now starts only after the login: it
-    // would hide the login prompt until it gives up.
-    write(
-        &root,
-        "etc/systemd/system/greetd.service.d/iskra-login.conf",
-        "# iskra-install: the text login replaces the boot splash.\n[Unit]\nConflicts=iskra-splash.service\nAfter=iskra-splash.service\n",
-    )?;
+    // A login with the password (the live medium logs in by itself): cosmic-greeter, as the image's
+    // own greetd config has it, but without the autologin.
+    write(&root, "etc/greetd/config.toml", "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"cosmic-greeter-start\"\nuser = \"cosmic-greeter\"\n")?;
     let _ = fs::remove_file(format!("{root}/etc/localtime"));
     std::os::unix::fs::symlink(format!("/usr/share/zoneinfo/{}", cfg.timezone), format!("{root}/etc/localtime")).map_err(err)?;
     for f in ["usr/share/applications/org.iskra.Install.desktop", "etc/systemd/system/multi-user.target.wants/iskra-live.service", "etc/machine-id"] {
