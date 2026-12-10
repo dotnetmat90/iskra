@@ -11,8 +11,9 @@ def call(cmd, args=None):
     if "error" in r: sys.exit("qga: " + r["error"]["desc"])
     return r["return"]
 pid = call("guest-exec", {"path": "/bin/sh", "arg": ["-c", sys.argv[2]], "capture-output": True})["pid"]
-end = time.time() + float(sys.argv[3] if len(sys.argv) > 3 else 600)
-while time.time() < end:
+# Monotonic: time the host machine slept must not count against the guest.
+end = time.monotonic() + float(sys.argv[3] if len(sys.argv) > 3 else 600)
+while time.monotonic() < end:
     st = call("guest-exec-status", {"pid": pid})
     if st["exited"]:
         sys.stdout.write(base64.b64decode(st.get("out-data", "")).decode(errors="replace"))
