@@ -70,7 +70,9 @@ const USER_SETTINGS: &str = "cosmic-settings users";
 /// `shutdown` waits a minute; systemctl acts at once.
 const POWEROFF: &str = "systemctl poweroff";
 const REBOOT: &str = "systemctl reboot";
-const SUSPEND: &str = "systemctl suspend";
+/// Locks first: cosmic-greeter shows the lock screen on wake.
+/// ("!": the launcher runs it in a shell.)
+const SUSPEND: &str = "!loginctl lock-session; sleep 1; systemctl suspend";
 /// cosmic-greeter's lock screen (session-start) answers logind's Lock.
 const LOCK: &str = "loginctl lock-session";
 const SCREENSHOT: &str = "iskra-agent screenshot save_to=~/Pictures/";

@@ -18,6 +18,8 @@ keep cosmic-notifications &
 keep cosmic-launcher &
 # The lock screen (cosmic-greeter, ext-session-lock): locks on logind's Lock (Lock in the Hub).
 keep cosmic-greeter &
+# Idle: fades the screen to black, switches it off, then locks (screen_off_time, suspend_*: skel).
+keep cosmic-idle &
 # The polkit agent (cosmic-osd): asks for the password when Settings, Drivers or the assistant
 # change the system through pkexec.
 keep cosmic-osd &

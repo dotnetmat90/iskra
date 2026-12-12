@@ -62,7 +62,7 @@ pub fn warn(percent: u8, polish: bool) {
 }
 
 pub fn suspend() {
-    let _ = Command::new("systemctl").arg("suspend").output();
+    let _ = Command::new("sh").args(["-c", "loginctl lock-session; sleep 1; systemctl suspend"]).output();
 }
 
 #[cfg(test)]

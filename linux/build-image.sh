@@ -67,7 +67,7 @@ pacman-key --init >/dev/null; pacman-key --populate archlinuxarm >/dev/null
 C=\$([ -d /var/cache/iskra-pkg ] && echo --cachedir=/var/cache/iskra-pkg)
 # Three tries: a mirror may stall; what was downloaded stays.
 for try in 1 2 3; do pacman -Syu \$C --noconfirm --needed \
-    cosmic-comp cosmic-bg greetd cosmic-greeter cosmic-osd \
+    cosmic-comp cosmic-bg greetd cosmic-greeter cosmic-osd cosmic-idle \
     pipewire pipewire-pulse wireplumber \
     chromium cosmic-terminal cosmic-files cosmic-text-editor cosmic-settings cosmic-workspaces cosmic-notifications cosmic-launcher cosmic-screenshot \
     inter-font ttf-jetbrains-mono ttf-carlito ttf-caladea hunspell-pl hunspell-en_us ttf-liberation noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \

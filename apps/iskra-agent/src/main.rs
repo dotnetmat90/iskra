@@ -677,7 +677,7 @@ fn session(action: &str) {
     let _ = match action {
         "reboot" => spawn("systemctl reboot"),
         "poweroff" => spawn("systemctl poweroff"),
-        "suspend" => spawn("systemctl suspend"),
+        "suspend" => spawn("loginctl lock-session; sleep 1; systemctl suspend"),
         // cosmic-greeter's lock screen (session-start) answers logind's Lock.
         "lock" => spawn("loginctl lock-session \"$XDG_SESSION_ID\""),
         _ => spawn("loginctl terminate-session \"$XDG_SESSION_ID\""),
