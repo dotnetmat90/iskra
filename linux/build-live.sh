@@ -48,11 +48,25 @@ rm -f "$MNT"/@snapshots/*.json
 btrfs property set -ts "$S" ro true
 umount "$MNT"
 
+# (Before the shrink: ROOT, a loop device of the old size, no longer probes after the image is cut.)
+ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
+# Small enough for a stick: the file system shrinks to what it holds plus 1 GiB (the RAM overlay
+# takes the writes), then the root partition (the last one) and the image follow, and the GPT's
+# backup header moves to the new end.
+mount "$ROOT" "$MNT"
+USED=$(btrfs filesystem usage -b "$MNT" | awk '/^ *Used:/{print $2; exit}')
+NEW=$(( (USED + (1 << 30)) / (1 << 20) + 1 ))   # MiB
+btrfs -q filesystem resize ${NEW}m "$MNT"
+umount "$MNT"
+echo ", $(( NEW * 2048 ))" | sfdisk -q --no-reread --no-tell-kernel --wipe never --wipe-partitions never -N 2 "$OUT"
+TABLE=$(sfdisk -d "$OUT" | grep -v '^last-lba')
+truncate -s $(( O2 + NEW * (1 << 20) + (1 << 20) )) "$OUT"   # + 1 MiB for the backup GPT
+echo "$TABLE" | sfdisk -q --no-reread --no-tell-kernel --wipe never --wipe-partitions never "$OUT"   # writes both headers for the new end
+
 # Boot: one entry, the live system. Kernel and initrd as the image's own entry has them.
 mount "$ESP" "$MNT"
 MAIN=$(compgen -G "$MNT/loader/entries/iskra.conf" || compgen -G "$MNT/loader/entries/iskra+*.conf" | head -1)
 KERNEL=$(grep -E '^(linux|initrd) ' "$MAIN")
-ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
 rm -rf "$MNT"/loader/entries/* "$MNT/iskra-snap"
 cat > "$MNT/loader/loader.conf" <<L
 timeout 3

@@ -25,8 +25,24 @@ it live: `@` is made a read-only subvolume and booted with a RAM overlay
 `sudo`/polkit. An image built without the installer can be given one with
 `ISKRA_INSTALL=<binary>` (e.g. from `orb -m r1-build sudo ib iskra-install`).
 
-Use it in UTM as a removable USB drive next to an empty disk, or write it to a USB stick
-(`dd`). The image is 16 GB sparse (about 5 GB of data).
+Use it in UTM as a removable USB drive next to an empty disk, or write it to a USB stick (below).
+The script shrinks the file system to what it holds plus 1 GiB, cuts the root partition and the
+image to match and moves the GPT's backup header to the new end: the image is about 5 GB, so
+any 8 GB stick takes it. (The installer needs no space on the medium: the RAM overlay takes the
+writes.)
+
+## Write it to a stick
+
+Turn Secure Boot off first (ASUS: F2 → Security → Secure Boot Control → Disabled), then:
+
+- **Windows:** Rufus. Pick the image, partition scheme GPT, target UEFI (non-CSM). When Rufus
+  asks, choose **DD Image mode** (not ISO mode). Everything on the stick is erased.
+- **macOS:** `diskutil list`, then
+  `diskutil unmountDisk /dev/diskN && sudo dd if=iskra-live.img of=/dev/rdiskN bs=4m status=progress`.
+- **Linux:** `lsblk`, then `sudo dd if=iskra-live.img of=/dev/sdX bs=4M status=progress conv=fsync`.
+
+Check the device name twice: `dd` overwrites whatever it is given. Boot from the stick with the
+firmware's boot menu (ASUS: Esc or F8 at power-on).
 
 **x86_64**: the script takes the kernel and initrd lines from the image's own boot entry, so it
 works unchanged once `linux/x86_64/build-image.sh` makes the same btrfs layout (it still makes
