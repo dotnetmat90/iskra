@@ -84,8 +84,8 @@ x86_64: Arch `wine` 11.23, measured through Rosetta in a chroot (not native):
 - `cmd /c ver`: 1.2 s cold, 0.37 s warm.
 - Prefix 193 MB before dedupe; `/usr/lib/wine` about 490 MB.
 
-`linux/x86_64/build-image.sh` is written but not built and not tested in UTM. It is also behind the
-ARM script: no btrfs/rollback, splash, snap or history yet.
+The x86_64 edition is built by `linux/build-image.sh` with `ARCH=x86_64` (the wrapper
+`linux/x86_64/build-image.sh` sets it): the same desktop, btrfs layout and rollback as the ARM one.
 
 ## In the image (`linux/build-image.sh`, done)
 

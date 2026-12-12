@@ -38,7 +38,8 @@ Iskra's own assets.
 
 ## Build
 
-As root on Linux (about 15 minutes):
+As root on Linux (about 15 minutes). One script builds both editions; the tarball's name says which
+(or set `ARCH=aarch64` / `ARCH=x86_64`):
 
 ```sh
 # arm64 (UTM on Apple silicon)
@@ -46,10 +47,9 @@ sudo ./linux/build-image.sh ArchLinuxARM-aarch64-latest.tar.gz iskra-linux.img
 qemu-img convert -O qcow2 iskra-linux.img iskra-linux.qcow2
 
 # x86_64 (a PC, QEMU or UTM)
-sudo ./linux/x86_64/build-image.sh archlinux-bootstrap-x86_64.tar.zst iskra-linux-x86_64.img
+sudo ./linux/build-image.sh archlinux-bootstrap-x86_64.tar.zst iskra-linux-x86_64.img
 
-# live medium with the installer (USB stick or a removable drive); arm64 images only for now:
-# x86_64 needs the btrfs image first (docs/SONNET-PLAN.md, T1.1)
+# live medium with the installer (USB stick or a removable drive), from either image
 sudo ./linux/build-live.sh iskra-linux.img iskra-live.img
 ```
 

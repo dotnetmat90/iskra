@@ -45,8 +45,8 @@ Check the device name twice: `dd` overwrites whatever it is given. Boot from the
 firmware's boot menu (ASUS: Esc or F8 at power-on).
 
 **x86_64**: the script takes the kernel and initrd lines from the image's own boot entry, so it
-works unchanged once `linux/x86_64/build-image.sh` makes the same btrfs layout (it still makes
-ext4). On x86_64 `bootctl` writes `BOOTX64.EFI`; nothing in the installer is arm64-only.
+works unchanged: `linux/build-image.sh` makes the same btrfs layout for both editions
+(`linux/x86_64/build-image.sh` is a wrapper that sets `ARCH=x86_64`). On x86_64 `bootctl` writes `BOOTX64.EFI`; nothing in the installer is arm64-only.
 
 ## Before you start (PCs)
 
