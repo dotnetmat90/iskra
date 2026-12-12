@@ -13,6 +13,7 @@ iskra-install --disk /dev/vdX --user NAME [options]          show what would be 
 iskra-install --disk /dev/vdX --user NAME [options] --yes    install (erases what it shows)
   --alongside            keep the disk's partitions, use its largest free space
   --encrypt              LUKS2 full-disk encryption
+  --ai-eu-only           when AI is turned on later, use European AI only (writes ai.toml)
   --full-name TEXT  --hostname NAME  --language pl_PL.UTF-8|en_US.UTF-8
   --keymap pl|us|...  --timezone Europe/Warsaw
   Secrets are read from stdin, never from the command line: line 1 the user's password,
@@ -86,6 +87,7 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
             disk: opt("--disk").ok_or(format!("give --disk\n{HELP}"))?,
             alongside: flag("--alongside"),
             encrypt: flag("--encrypt"),
+            ai_eu_only: flag("--ai-eu-only"),
             user: opt("--user").ok_or("give --user")?,
             full_name: opt("--full-name").unwrap_or_default(),
             hostname: opt("--hostname").unwrap_or_default(),

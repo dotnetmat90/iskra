@@ -235,6 +235,14 @@ pub struct Config {
     pub language: String,
     pub keymap: String,
     pub timezone: String,
+    /// Write ai.toml with only `eu_only = true`: when AI is turned on, European AI only (docs/AI.md).
+    pub ai_eu_only: bool,
+}
+
+/// What the installer writes to the user's ~/.config/iskra/ai.toml. None: nothing, and no ai.toml
+/// means AI is off.
+pub fn ai_toml(cfg: &Config) -> Option<&'static str> {
+    cfg.ai_eu_only.then_some("[use]\neu_only = true\n")
 }
 
 impl Config {
@@ -534,6 +542,13 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     add.push(&cfg.user);
     chroot(&root, &add, None)?;
     chroot(&root, &["chpasswd"], Some(&format!("{}:{}\n", cfg.user, cfg.password)))?;
+    if let Some(toml) = ai_toml(&cfg) {
+        let rel = format!("home/{}/.config/iskra", cfg.user);
+        write(&root, &format!("{rel}/ai.toml"), toml)?;
+        let dir = format!("/{rel}");
+        chroot(&root, &["chown", "-R", &format!("{0}:{0}", cfg.user), &dir], None)?;
+        chroot(&root, &["chmod", "600", &format!("{dir}/ai.toml")], None)?;
+    }
     chroot(&root, &["systemd-machine-id-setup"], None)?;
     // The panel's clock adds a fixed offset (iskra-desktop: /etc/iskra/utc-offset): the zone's now.
     let offset = chroot(&root, &["date", "+%:z"], None)?;
@@ -766,6 +781,14 @@ fn err(e: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_toml_only_when_eu_only_is_ticked() {
+        let mut c = Config::default();
+        assert_eq!(ai_toml(&c), None);
+        c.ai_eu_only = true;
+        assert_eq!(ai_toml(&c), Some("[use]\neu_only = true\n"));
+    }
 
     #[test]
     fn sizes() {

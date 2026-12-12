@@ -60,6 +60,11 @@ The first page has two buttons:
     name (`Anna Kowalska` → `anna`, or `user` if the name has no Latin letters).
   - **No encryption.**
   - "I understand that everything on this disk is deleted" enables **Install now**.
+- **AI** (Quick install and the Advanced Summary): "AI: off until you turn it on in Settings", with
+  a tick box, off by default, "When I turn AI on, use European AI only" (`Config.ai_eu_only`,
+  CLI `--ai-eu-only`). Ticked, the installer writes `~/.config/iskra/ai.toml` for the new user
+  with only `[use]` / `eu_only = true` (mode 0600, owned by the user). Not ticked, it writes
+  nothing, and no `ai.toml` means AI is off (docs/AI.md).
 - **Advanced setup** is the step-by-step flow below: keyboard, time zone, the disk with
   "alongside" and encryption, the account, and the summary.
 

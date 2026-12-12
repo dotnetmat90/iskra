@@ -58,6 +58,7 @@ enum Msg {
     Disk(usize),
     Alongside(bool),
     Encrypt(bool),
+    AiEuOnly(bool),
     Passphrase(String),
     Passphrase2(String),
     Show,
@@ -273,6 +274,7 @@ impl Ui {
             }
             Msg::Alongside(b) => self.cfg.alongside = b,
             Msg::Encrypt(b) => self.cfg.encrypt = b,
+            Msg::AiEuOnly(b) => self.cfg.ai_eu_only = b,
             Msg::Passphrase(s) => self.cfg.passphrase = s,
             Msg::Passphrase2(s) => self.passphrase2 = s,
             Msg::Show => self.show = !self.show,
@@ -578,7 +580,7 @@ impl Ui {
                 (
                     self.t("Ready to install"),
                     self.t("Check everything. \"Install now\" starts writing to the disk; it cannot be undone.").into(),
-                    col().spacing(16).push(about).push(card).push(self.bar(p.disk.size, p.alongside, &p.kept, p.root_size)).push(self.tick(ok, self.understood, Msg::Understood)).into(),
+                    col().spacing(16).push(about).push(self.ai_choice()).push(card).push(self.bar(p.disk.size, p.alongside, &p.kept, p.root_size)).push(self.tick(ok, self.understood, Msg::Understood)).into(),
                 )
             }
             Page::Quick => (self.t("Quick install"), self.t("Iskra uses sensible settings for this computer. You only give your name and a password.").into(), self.quick_page()),
@@ -656,11 +658,21 @@ impl Ui {
         if !self.cfg.user.is_empty() {
             right = right.push(style::meta(format!("{} {}", self.t("You log in as"), self.cfg.user)));
         }
-        right = right.push(self.tick("I understand that everything on this disk is deleted", self.understood, Msg::Understood));
+        right = right.push(self.ai_choice()).push(self.tick("I understand that everything on this disk is deleted", self.understood, Msg::Understood));
         widget::row::with_capacity(2)
             .spacing(32)
             .push(left.width(Length::FillPortion(1)))
             .push(right.width(Length::FillPortion(1)))
+            .into()
+    }
+
+    /// AI is off until the user turns it on in Settings; this only decides whether it is then
+    /// limited to European providers (apps/iskra-ai).
+    fn ai_choice(&self) -> Element<'_, Msg> {
+        widget::column::with_capacity(2)
+            .spacing(8)
+            .push(style::meta(self.t("AI: off until you turn it on in Settings")))
+            .push(self.tick("When I turn AI on, use European AI only", self.cfg.ai_eu_only, Msg::AiEuOnly))
             .into()
     }
 
@@ -866,6 +878,8 @@ fn install(cfg: Config) -> Task<Msg> {
 }
 
 const PL: &[(&str, &str)] = &[
+    ("AI: off until you turn it on in Settings", "AI: wyłączona, dopóki nie włączysz jej w Ustawieniach"),
+    ("When I turn AI on, use European AI only", "Gdy włączę AI, używaj tylko europejskiej AI"),
     ("Quick install", "Szybka instalacja"),
     ("Advanced setup", "Ustawienia zaawansowane"),
     ("Iskra uses sensible settings for this computer. You only give your name and a password.", "Iskra dobierze rozsądne ustawienia dla tego komputera. Podajesz tylko imię i hasło."),
