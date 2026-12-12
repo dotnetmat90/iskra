@@ -593,39 +593,45 @@ impl Ui {
                             .into(),
                     ),
                     Some(Ok(())) => (
-                        self.t("Iskra Linux is installed.").into(),
-                        text(self.t("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.")).size(14).into(),
+                        self.t("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.").into(),
+                        widget::Space::new().into(),
                     ),
                     Some(Err(e)) => (
-                        self.t("The installation stopped.").into(),
-                        text(format!("{}\n\n{}", self.tr_err(e), self.t("The disk may be partly written. Fix the cause and install again."))).size(14).into(),
+                        self.tr_err(e),
+                        text(self.t("The disk may be partly written. Fix the cause and install again.")).size(14).into(),
                     ),
                 };
-                (self.t("Installing Iskra Linux"), sub, body)
+                // The heading says what happened, not what was going on.
+                let title = match &self.result {
+                    None => "Installing Iskra Linux",
+                    Some(Ok(())) => "Iskra Linux is installed",
+                    Some(Err(_)) => "The installation stopped",
+                };
+                (self.t(title), sub, body)
             }
         }
     }
 
-    /// Quick install: what will be set up, the disk (chosen only when it is the obvious one),
-    /// the account, and the confirmation.
+    /// Quick install, in two columns so that it fits a 1280×800 screen without scrolling: on the
+    /// left what will be set up and the disk (chosen only when it is the obvious one), on the
+    /// right the account and the confirmation.
     fn quick_page(&self) -> Element<'_, Msg> {
         let line = |k: &'static str, v: String| -> Element<Msg> {
             widget::row::with_capacity(2)
-                .push(text(self.t(k)).size(14).width(Length::Fixed(200.)).class(cosmic::theme::Text::Color(TEXT_3)))
+                .push(text(self.t(k)).size(14).width(Length::Fixed(130.)).class(cosmic::theme::Text::Color(TEXT_3)))
                 .push(text(v).size(14).class(cosmic::theme::Text::Color(TEXT_1)))
                 .into()
         };
         let lang = ii::LANGUAGES.iter().find(|l| l.0 == self.cfg.language).map_or("", |l| l.1);
         let kb = ii::KEYMAPS.iter().find(|k| k.0 == self.cfg.keymap).map_or("", |k| k.2);
         let about = widget::column::with_capacity(6)
-            .spacing(8)
+            .spacing(6)
             .push(line("Language", lang.into()))
             .push(line("Keyboard", kb.into()))
             .push(line("Time zone", self.cfg.timezone.replace('_', " ")))
             .push(line("Drivers", self.t("Recommended for this computer").into()))
             .push(line("Computer name", self.cfg.hostname.clone()))
             .push(style::meta(self.t("To change any of these, encrypt the disk or keep another system, use Advanced setup.")));
-        let mut c = widget::column::with_capacity(12).spacing(16).push(about);
         // The disks: all usable ones when there is no obvious one, else just that one.
         let mut disks = widget::column::with_capacity(4).spacing(8);
         for (i, d) in self.disks.iter().enumerate().filter(|(_, d)| d.refused.is_none()) {
@@ -637,15 +643,25 @@ impl Ui {
             };
             disks = disks.push(card(name, desc, d.path == self.cfg.disk, Some(Msg::Disk(i))));
         }
-        c = c.push(text(self.t("The whole disk is erased:")).size(14).font(style::BOLD).class(cosmic::theme::Text::Color(style::DANGER))).push(disks);
-        c = c
+        let left = widget::column::with_capacity(3)
+            .spacing(16)
+            .push(about)
+            .push(text(self.t("The whole disk is erased:")).size(14).font(style::BOLD).class(cosmic::theme::Text::Color(style::DANGER)))
+            .push(disks);
+        let mut right = widget::column::with_capacity(6)
+            .spacing(12)
             .push(self.field("Your name", widget::text_input("Anna Kowalska", &self.cfg.full_name).on_input(Msg::FullName)))
             .push(self.field("Password", widget::secure_input("", &self.cfg.password, Some(Msg::Show), !self.show).on_input(Msg::Password)))
             .push(self.field("Password again", widget::secure_input("", &self.password2, Some(Msg::Show), !self.show).on_input(Msg::Password2)));
         if !self.cfg.user.is_empty() {
-            c = c.push(style::meta(format!("{} {}", self.t("You log in as"), self.cfg.user)));
+            right = right.push(style::meta(format!("{} {}", self.t("You log in as"), self.cfg.user)));
         }
-        c.push(self.tick("I understand that everything on this disk is deleted", self.understood, Msg::Understood)).into()
+        right = right.push(self.tick("I understand that everything on this disk is deleted", self.understood, Msg::Understood));
+        widget::row::with_capacity(2)
+            .spacing(32)
+            .push(left.width(Length::FillPortion(1)))
+            .push(right.width(Length::FillPortion(1)))
+            .into()
     }
 
     /// Disk page: the disks, then how to install as two choice cards, the disk after install,
@@ -936,9 +952,9 @@ const PL: &[(&str, &str)] = &[
     ("Ready to install", "Gotowe do instalacji"),
     ("Check everything. \"Install now\" starts writing to the disk; it cannot be undone.", "Sprawdź wszystko. „Zainstaluj teraz” zaczyna zapis na dysku; tego nie da się cofnąć."),
     ("This takes a few minutes. Do not turn the computer off.", "To potrwa kilka minut. Nie wyłączaj komputera."),
-    ("Iskra Linux is installed.", "Iskra Linux jest zainstalowany."),
+    ("Iskra Linux is installed", "Iskra Linux jest zainstalowany"),
     ("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.", "Wyjmij nośnik instalacyjny (w UTM: odłącz dysk z obrazem live) i uruchom komputer ponownie. Migawka 1, „as installed”, jest w menu startowym."),
-    ("The installation stopped.", "Instalacja została przerwana."),
+    ("The installation stopped", "Instalacja została przerwana"),
     ("The disk may be partly written. Fix the cause and install again.", "Dysk mógł zostać częściowo zapisany. Usuń przyczynę i zainstaluj ponownie."),
     ("Installing Iskra Linux", "Instalowanie Iskra Linux"),
     ("Choose a disk.", "Wybierz dysk."),
