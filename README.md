@@ -43,11 +43,11 @@ As root on Linux (about 15 minutes). One script builds both editions; the tarbal
 
 ```sh
 # arm64 (UTM on Apple silicon)
-sudo ./linux/build-image.sh ArchLinuxARM-aarch64-latest.tar.gz iskra-linux.img
+sudo bash ./linux/build-image.sh ArchLinuxARM-aarch64-latest.tar.gz iskra-linux.img
 qemu-img convert -O qcow2 iskra-linux.img iskra-linux.qcow2
 
 # x86_64 (a PC, QEMU or UTM)
-sudo ./linux/build-image.sh archlinux-bootstrap-x86_64.tar.zst iskra-linux-x86_64.img
+sudo bash ./linux/build-image.sh archlinux-bootstrap-x86_64.tar.zst iskra-linux-x86_64.img
 
 # live medium with the installer (USB stick or a removable drive), from either image
 sudo ./linux/build-live.sh iskra-linux.img iskra-live.img

@@ -145,7 +145,7 @@ On an arm64 Linux machine (the OrbStack build VM works):
 
     curl -LO http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz{,.sig}
     gpg --verify ArchLinuxARM-aarch64-latest.tar.gz.sig   # key 68B3537F39A313B3E574D06777193F152BDBE6A6
-    sudo linux/build-image.sh ArchLinuxARM-aarch64-latest.tar.gz iskra-linux.img
+    sudo bash linux/build-image.sh ArchLinuxARM-aarch64-latest.tar.gz iskra-linux.img
     qemu-img convert -O qcow2 iskra-linux.img iskra-linux.qcow2
 
 The panel, iskra-agent, iskra-voice and iskra-splash are compiled inside the image (with the image's own

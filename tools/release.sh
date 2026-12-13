@@ -58,7 +58,7 @@ for arch in arm64 x86_64; do
       img=$OUT/iskra-$arch.img
       script=$HERE/linux/build-image.sh
       [ "$arch" = x86_64 ] && script=$HERE/linux/x86_64/build-image.sh
-      run sudo "$script" "${TAR[$arch]}" "$img"
+      run sudo bash "$script" "${TAR[$arch]}" "$img"
     fi
     live=$OUT/iskra-live-$arch.img
     run sudo "$HERE/linux/build-live.sh" "$img" "$live"

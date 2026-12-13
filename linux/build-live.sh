@@ -20,7 +20,7 @@ MNT=$(mktemp -d)
 
 case "$IN" in
     *.img|*.raw) rm -f "$OUT"; cp --reflink=auto --sparse=always "$IN" "$OUT" ;;
-    *) "$HERE/build-image.sh" "$IN" "$OUT" ;;
+    *) bash "$HERE/build-image.sh" "$IN" "$OUT" ;;  # not executable in git
 esac
 part() { sfdisk -J "$OUT" | python3 -c "import json,sys;p=json.load(sys.stdin)['partitiontable']['partitions'][$1];print(p['start']*512,p['size']*512)"; }
 read -r O1 S1 < <(part 0); read -r O2 S2 < <(part 1)
