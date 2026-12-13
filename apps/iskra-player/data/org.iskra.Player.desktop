@@ -10,6 +10,7 @@ Exec=iskra-player %F
 Icon=multimedia-audio-player
 Categories=AudioVideo;Audio;Player;Music;
 Keywords=music;audio;mp3;flac;player;muzyka;
+Keywords[pl]=muzyka;odtwarzacz;piosenki;utwory;albumy;wykonawcy;dźwięk;music;audio;mp3;flac;
 MimeType=audio/mpeg;audio/mp3;audio/flac;audio/x-flac;audio/mp4;audio/x-m4a;audio/aac;audio/ogg;audio/x-vorbis+ogg;audio/vorbis;audio/wav;audio/x-wav;
 StartupNotify=true
 StartupWMClass=org.iskra.Player

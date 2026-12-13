@@ -1,6 +1,7 @@
 //! Playback: symphonia decodes, a PulseAudio-protocol stream (pure Rust, served by
 //! pipewire-pulse) plays. No C audio library.
 
+use crate::i18n::{self, tr, trf};
 use cosmic::iced::futures::executor::block_on;
 use pulseaudio::protocol::{self, ChannelMap, SampleFormat, SampleSpec};
 use pulseaudio::{AsPlaybackSource, Client, PlaybackStream};
@@ -44,11 +45,11 @@ impl Dec {
         }
         let probed = symphonia::default::get_probe()
             .format(&hint, MediaSourceStream::new(Box::new(f), Default::default()), &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|e| format!("cannot read: {e}"))?;
+            .map_err(|e| trf("cannot read: {}", &[&e.to_string()]))?;
         let reader = probed.format;
-        let t = reader.default_track().ok_or("no audio track")?;
+        let t = reader.default_track().ok_or(tr("no audio track"))?;
         let p = &t.codec_params;
-        let rate = p.sample_rate.ok_or("unknown sample rate")?;
+        let rate = p.sample_rate.ok_or(tr("unknown sample rate"))?;
         let dur = match (p.n_frames, p.time_base) {
             (Some(n), Some(tb)) => {
                 let t = tb.calc_time(n);
@@ -58,7 +59,7 @@ impl Dec {
             _ => 0.,
         };
         let channels = p.channels.map(|c| c.count()).unwrap_or(2).clamp(1, 2);
-        let decoder = symphonia::default::get_codecs().make(p, &DecoderOptions::default()).map_err(|e| format!("unsupported codec: {e}"))?;
+        let decoder = symphonia::default::get_codecs().make(p, &DecoderOptions::default()).map_err(|e| trf("unsupported codec: {}", &[&e.to_string()]))?;
         let track = t.id;
         Ok((Dec { reader, decoder, track, rate, channels, pending: vec![], base: 0., fed: 0, volume: 1., eof: false, finished: None, reported: false }, dur))
     }
@@ -141,10 +142,10 @@ impl Player {
     fn client(&mut self) -> Result<&Client, String> {
         if self.client.is_none() {
             // pipewire-pulse wants a 256-byte cookie but keeps none on disk (and does not check it).
-            let sock = pulseaudio::socket_path_from_env().ok_or("no sound server (pipewire-pulse) found")?;
+            let sock = pulseaudio::socket_path_from_env().ok_or(tr("no sound server (pipewire-pulse) found"))?;
             let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).unwrap_or_else(|| vec![0; 256]);
-            let conn = std::os::unix::net::UnixStream::connect(sock).map_err(|e| format!("sound server: {e}"))?;
-            self.client = Some(Client::new_unix(c"Iskra Player", conn, Some(cookie)).map_err(|e| format!("sound server: {e:?}"))?);
+            let conn = std::os::unix::net::UnixStream::connect(sock).map_err(|e| trf("sound server: {}", &[&e.to_string()]))?;
+            self.client = Some(Client::new_unix(if i18n::polish() { c"Iskra Odtwarzacz" } else { c"Iskra Player" }, conn, Some(cookie)).map_err(|e| trf("sound server: {}", &[&format!("{e:?}")]))?);
         }
         Ok(self.client.as_ref().unwrap())
     }
@@ -185,7 +186,7 @@ impl Player {
         let d2 = dec.clone();
         let source = move |buf: &mut [u8]| d2.lock().unwrap().fill(buf);
         let client = self.client()?;
-        let stream = block_on(client.create_playback_stream(params, source.as_playback_source())).map_err(|e| format!("sound: {e:?}"))?;
+        let stream = block_on(client.create_playback_stream(params, source.as_playback_source())).map_err(|e| trf("sound: {}", &[&format!("{e:?}")]))?;
         self.stream = Some(stream);
         self.status.lock().unwrap().playing = play;
         Ok(())
@@ -216,7 +217,7 @@ impl Player {
             return self.seek(0.).and_then(|_| self.set_playing(true));
         }
         if let Some(s) = &self.stream {
-            if on { block_on(s.uncork()) } else { block_on(s.cork()) }.map_err(|e| format!("sound: {e:?}"))?;
+            if on { block_on(s.uncork()) } else { block_on(s.cork()) }.map_err(|e| trf("sound: {}", &[&format!("{e:?}")]))?;
             self.status.lock().unwrap().playing = on;
         }
         Ok(())
@@ -228,7 +229,7 @@ impl Player {
             let mut d = dec.lock().unwrap();
             let track = d.track;
             let to = SeekTo::Time { time: Time::new(secs.max(0.) as u64, secs.max(0.).fract()), track_id: Some(track) };
-            let got = d.reader.seek(SeekMode::Accurate, to).map_err(|e| format!("seek: {e}"))?;
+            let got = d.reader.seek(SeekMode::Accurate, to).map_err(|e| trf("seek: {}", &[&e.to_string()]))?;
             d.decoder.reset();
             d.pending.clear();
             d.eof = false;

@@ -74,7 +74,7 @@ impl Root {
     }
     #[zbus(property)]
     fn identity(&self) -> &str {
-        "Iskra Player"
+        crate::i18n::tr("Iskra Player")
     }
     #[zbus(property)]
     fn desktop_entry(&self) -> &str {

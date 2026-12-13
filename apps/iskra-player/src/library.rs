@@ -1,5 +1,6 @@
 //! The music library: audio files under ~/Music with their tags (lofty) and cover art.
 
+use crate::i18n::tr;
 use cosmic::widget::image::Handle;
 use lofty::prelude::*;
 use std::path::{Path, PathBuf};
@@ -35,8 +36,8 @@ pub fn read(path: &Path) -> Track {
     let mut t = Track {
         path: path.into(),
         title: stem,
-        artist: "Unknown artist".into(),
-        album: path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Unknown album".into()),
+        artist: tr("Unknown artist").into(),
+        album: path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Unknown album").into()),
         album_artist: String::new(),
         no: 0,
         disc: 0,

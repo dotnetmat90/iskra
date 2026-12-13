@@ -3,6 +3,7 @@
 //! media keys through MPRIS.
 
 mod audio;
+mod i18n;
 #[path = "../../iskra-photos/src/ai.rs"]
 mod ai;
 #[path = "../../iskra-photos/src/ipc.rs"]
@@ -13,6 +14,7 @@ mod mpris;
 mod style;
 
 use cosmic::app::{Core, Task};
+use i18n::{tr, trf};
 use cosmic::iced::keyboard::{Key, Modifiers, key::Named};
 use cosmic::iced::{Alignment, ContentFit, Length, Size, Subscription};
 use cosmic::widget::{self, button, image::Handle, text};
@@ -192,7 +194,7 @@ impl App {
                 self.art_file = Some(f);
             }
         }
-        let title = format!("{} — {} — Iskra Player", t.title, t.artist);
+        let title = format!("{} — {} — {}", t.title, t.artist, tr("Iskra Player"));
         self.set_title(title)
     }
 
@@ -384,7 +386,7 @@ impl App {
             "player_seek" => {
                 match r.num("seconds") {
                     Some(s) => self.seek(s),
-                    None => self.note = "missing seconds".into(),
+                    None => self.note = tr("missing seconds").into(),
                 }
                 Task::none()
             }
@@ -419,7 +421,7 @@ impl App {
                     None => r.num("id").map(|i| i as usize).filter(|i| *i < self.lib.len()).into_iter().collect(),
                 };
                 if ids.is_empty() {
-                    self.note = "no such track".into();
+                    self.note = tr("no such track").into();
                 }
                 let next = r.flag("next").unwrap_or(false);
                 for (n, i) in ids.into_iter().enumerate() {
@@ -461,7 +463,7 @@ impl App {
                 match v {
                     Some(v) => self.update(Msg::Show(v)),
                     None => {
-                        self.note = "no such album".into();
+                        self.note = tr("no such album").into();
                         Task::none()
                     }
                 }
@@ -581,11 +583,11 @@ impl App {
             let t = &self.lib[i];
             let playing = self.queue.get(self.qpos) == Some(&i) && self.status.dur > 0.;
             let no = if t.no > 0 { t.no.to_string() } else { String::new() };
-            let add = style::tool(style::PLUS, "", "Add to queue", Kind::Quiet, Some(Msg::Enqueue(i)));
+            let add = style::tool(style::PLUS, "", tr("Add to queue"), Kind::Quiet, Some(Msg::Enqueue(i)));
             col = col.push(self.song(i, no, playing, show_album, add, Msg::Play(ids.clone(), n)));
         }
         if ids.len() > 500 {
-            col = col.push(style::meta(format!("{} more — search to narrow the list", ids.len() - 500)));
+            col = col.push(style::meta(trf("{} more — search to narrow the list", &[&(ids.len() - 500).to_string()])));
         }
         col.into()
     }
@@ -609,7 +611,7 @@ impl App {
         cosmic::iced::widget::responsive(move |s: Size| {
             let per = if s.width >= 760. { 5 } else { ((s.width / 180.) as usize).max(1) };
             let w = ((s.width - 48. - 20. * (per as f32 - 1.)) / per as f32).floor().max(80.);
-            let mut col = Col::new().spacing(24).push(style::title(format!("Albums · {}", albums.len())));
+            let mut col = Col::new().spacing(24).push(style::title(trf("Albums · {}", &[&albums.len().to_string()])));
             for chunk in albums.chunks(per) {
                 let mut row = Row::new().spacing(20);
                 for (k, a, by, _, _) in chunk {
@@ -638,8 +640,8 @@ impl App {
                 Col::new().spacing(8).push(text(title).size(28).font(style::HEADING)).push(style::meta(sub)).push(
                     Row::new()
                         .spacing(8)
-                        .push(style::tool(style::PLAY, "Play", "", Kind::Primary, Some(Msg::Play(ids, 0))))
-                        .push(style::tool(style::BACK, "Albums", "", Kind::Quiet, Some(Msg::Show(View::Albums)))),
+                        .push(style::tool(style::PLAY, tr("Play"), "", Kind::Primary, Some(Msg::Play(ids, 0))))
+                        .push(style::tool(style::BACK, tr("Albums"), "", Kind::Quiet, Some(Msg::Show(View::Albums)))),
                 ),
             )
             .into()
@@ -651,24 +653,24 @@ impl App {
             let row = Row::new().spacing(12).align_y(Alignment::Center).push(style::icon(svg)).push(text(l).size(14));
             style::row(row, on, Some(Msg::Show(v))).into()
         };
-        let q = if self.queue.is_empty() { "Queue".to_string() } else { format!("Queue · {}", self.queue.len()) };
+        let q = if self.queue.is_empty() { tr("Queue").to_string() } else { trf("Queue · {}", &[&self.queue.len().to_string()]) };
         let mut c = Col::new()
             .spacing(4)
             .padding([16, 12])
-            .push(widget::search_input("Search music", &self.search).on_input(Msg::Search).on_clear(Msg::Search(String::new())).width(Length::Fill))
+            .push(widget::search_input(tr("Search music"), &self.search).on_input(Msg::Search).on_clear(Msg::Search(String::new())).width(Length::Fill))
             .push(widget::Space::new().height(12))
-            .push(item(style::DISC, "Albums", View::Albums, matches!(self.view, View::Albums | View::Album(_))))
-            .push(item(style::USER, "Artists", View::Artists, matches!(self.view, View::Artists | View::Artist(_))))
-            .push(item(style::MUSIC, "Songs", View::Tracks, self.view == View::Tracks));
+            .push(item(style::DISC, tr("Albums"), View::Albums, matches!(self.view, View::Albums | View::Album(_))))
+            .push(item(style::USER, tr("Artists"), View::Artists, matches!(self.view, View::Artists | View::Artist(_))))
+            .push(item(style::MUSIC, tr("Songs"), View::Tracks, self.view == View::Tracks));
         let row = Row::new().spacing(12).align_y(Alignment::Center).push(style::icon(style::QUEUE)).push(text(q).size(14));
         c = c.push(style::row(row, self.view == View::Queue, Some(Msg::Show(View::Queue))));
         c = c
             .push(widget::Space::new().height(Length::Fill))
-            .push(style::chip("Play something calm", Kind::Ai, (!self.lib.is_empty() && !matches!(self.ai, Some(ai::State::Asking(_)))).then_some(Msg::Ai("calm"))))
+            .push(style::chip(tr("Play something calm"), Kind::Ai, (!self.lib.is_empty() && !matches!(self.ai, Some(ai::State::Asking(_)))).then_some(Msg::Ai("calm"))))
             .push(widget::Space::new().height(8))
             .push(ai::view(self.ai.as_ref()))
             .push(widget::Space::new().height(8))
-            .push(style::tool(style::REFRESH, "Scan ~/Music", "Read ~/Music again", Kind::Quiet, (!self.scanning).then_some(Msg::Rescan)));
+            .push(style::tool(style::REFRESH, tr("Scan ~/Music"), tr("Read ~/Music again"), Kind::Quiet, (!self.scanning).then_some(Msg::Rescan)));
         widget::container(c).width(Length::Fixed(220.)).height(Length::Fill).class(style::surface(style::SURFACE_1, 0., None)).into()
     }
 
@@ -678,7 +680,7 @@ impl App {
         let info = Col::new()
             .width(Length::Fixed(200.))
             .spacing(2)
-            .push(text(t.map(|t| t.title.clone()).unwrap_or_else(|| "Nothing playing".into())).size(14).font(style::BOLD))
+            .push(text(t.map(|t| t.title.clone()).unwrap_or_else(|| tr("Nothing playing").into())).size(14).font(style::BOLD))
             .push(style::meta(t.map(|t| t.artist.clone()).unwrap_or_default()));
         let tb = |svg: &'static str, tip: &'static str, m: Msg, on: bool| style::tool(svg, "", tip, if on { Kind::On } else { Kind::Quiet }, Some(m));
         let play = button::custom(widget::container(style::icon(if self.status.playing { style::PAUSE } else { style::PLAY }).size(20)).center(Length::Fixed(44.)))
@@ -690,16 +692,16 @@ impl App {
         let controls = Row::new()
             .spacing(4)
             .align_y(Alignment::Center)
-            .push(tb(style::SHUFFLE, "Shuffle", Msg::Shuffle, self.shuffle))
-            .push(tb(style::SKIP_BACK, "Previous", Msg::Prev, false))
-            .push(cosmic::widget::tooltip(play, text(if self.status.playing { "Pause (Space)" } else { "Play (Space)" }).size(12), cosmic::widget::tooltip::Position::Top))
-            .push(tb(style::SKIP_FORWARD, "Next", Msg::Next, false))
+            .push(tb(style::SHUFFLE, tr("Shuffle"), Msg::Shuffle, self.shuffle))
+            .push(tb(style::SKIP_BACK, tr("Previous"), Msg::Prev, false))
+            .push(cosmic::widget::tooltip(play, text(if self.status.playing { tr("Pause (Space)") } else { tr("Play (Space)") }).size(12), cosmic::widget::tooltip::Position::Top))
+            .push(tb(style::SKIP_FORWARD, tr("Next"), Msg::Next, false))
             .push(tb(
                 if self.repeat == Repeat::One { style::REPEAT_ONE } else { style::REPEAT },
                 match self.repeat {
-                    Repeat::Off => "Repeat: off",
-                    Repeat::All => "Repeat: all",
-                    Repeat::One => "Repeat: one",
+                    Repeat::Off => tr("Repeat: off"),
+                    Repeat::All => tr("Repeat: all"),
+                    Repeat::One => tr("Repeat: one"),
                 },
                 Msg::Repeat,
                 self.repeat != Repeat::Off,
@@ -737,14 +739,14 @@ impl App {
     /// Asks the AI for songs of a mood from the library, then plays them (AiDone).
     fn mix(&mut self, mood: String) -> Task<Msg> {
         if self.lib.is_empty() {
-            let e = "The music library is empty.".to_string();
-            self.ai = Some(ai::State::Failed("Play something calm", e.clone()));
+            let e = tr("The music library is empty.").to_string();
+            self.ai = Some(ai::State::Failed(tr("Play something calm"), e.clone()));
             if let Some(q) = self.ai_req.take() {
                 q.reply(Err(e));
             }
             return Task::none();
         }
-        self.ai = Some(ai::State::Asking("Play something calm"));
+        self.ai = Some(ai::State::Asking(tr("Play something calm")));
         // ponytail: the first 3000 tracks; a bigger library needs a search first.
         let list: String = self
             .lib
@@ -753,10 +755,13 @@ impl App {
             .take(3000)
             .map(|(i, t)| format!("{i}\t{}\t{}\t{}\t{}\n", t.title, t.artist, t.album, t.year.map(|y| y.to_string()).unwrap_or_default()))
             .collect();
-        let prompt = format!(
+        let mut prompt = format!(
             "Below is a music library, one track per line: id, title, artist, album, year. Pick 12 to 25 {mood} songs that flow well \
              together, in play order, using only ids from the list. Answer only JSON: {{\"ids\": [ids], \"why\": \"one short sentence\"}}."
         );
+        if i18n::polish() {
+            prompt += " Write \"why\" in Polish.";
+        }
         cosmic::task::future(async move { Msg::AiDone(ipc::blocking(move || ai::ask(&prompt, Some(&list), &[], true)).await) })
     }
 }
@@ -800,7 +805,7 @@ impl cosmic::Application for App {
             ai: None,
             ai_req: None,
         };
-        let t = Task::batch([app.set_title("Iskra Player".into()), app.rescan()]);
+        let t = Task::batch([app.set_title(tr("Iskra Player").into()), app.rescan()]);
         (app, t)
     }
 
@@ -889,11 +894,11 @@ impl cosmic::Application for App {
             }
             Msg::Enqueue(i) => {
                 self.queue.push(i);
-                self.note = format!("Added {} to the queue", self.lib[i].title);
+                self.note = trf("Added {} to the queue", &[&self.lib[i].title]);
             }
             Msg::Dequeue(i) => {
                 if i == self.qpos {
-                    self.note = "That track is playing; skip it instead".into();
+                    self.note = tr("That track is playing; skip it instead").into();
                 } else if i < self.queue.len() {
                     self.queue.remove(i);
                     if i < self.qpos {
@@ -912,14 +917,14 @@ impl cosmic::Application for App {
             }
             Msg::Ai(_) => return self.mix("calm".into()),
             Msg::AiDone(r) => {
-                let label = "Play something calm";
+                let label = tr("Play something calm");
                 let res = r.and_then(|a| {
                     let ids: Vec<usize> = a.json["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_u64()).map(|v| v as usize).filter(|i| *i < self.lib.len()).collect();
-                    if ids.is_empty() { Err("The AI found nothing that fits.".to_string()) } else { Ok((ids, a.json["why"].as_str().unwrap_or_default().to_string())) }
+                    if ids.is_empty() { Err(tr("The AI found nothing that fits.").to_string()) } else { Ok((ids, a.json["why"].as_str().unwrap_or_default().to_string())) }
                 });
                 let t = match &res {
                     Ok((ids, why)) => {
-                        self.ai = Some(ai::State::Done(label, format!("{} songs. {why}", ids.len())));
+                        self.ai = Some(ai::State::Done(label, format!("{}. {why}", i18n::songs(ids.len()))));
                         self.update(Msg::Play(ids.clone(), 0))
                     }
                     Err(e) => {
@@ -957,9 +962,9 @@ impl cosmic::Application for App {
     fn view(&self) -> Element<'_, Msg> {
         let content: Element<Msg> = if self.lib.is_empty() {
             let msg = if self.scanning {
-                "Reading your music…".to_string()
+                tr("Reading your music…").to_string()
             } else {
-                format!("No music yet. Put songs (MP3, FLAC, M4A, Ogg, WAV) in {}.", music_dir().display())
+                trf("No music yet. Put songs (MP3, FLAC, M4A, Ogg, WAV) in {}.", &[&music_dir().display().to_string()])
             };
             widget::container(Col::new().spacing(16).align_x(Alignment::Center).push(style::icon(style::MUSIC).size(56)).push(style::body(msg))).center(Length::Fill).into()
         } else {
@@ -968,14 +973,14 @@ impl cosmic::Application for App {
                 View::Album(k) => {
                     let ids = self.album(k);
                     match ids.first().map(|i| &self.lib[*i]) {
-                        None => style::body("No such album").into(),
+                        None => style::body(tr("No such album")).into(),
                         Some(first) => {
                             let secs: u32 = ids.iter().map(|i| self.lib[*i].secs).sum();
                             let sub = format!(
-                                "{}{} · {} songs · {}",
+                                "{}{} · {} · {}",
                                 first.album_artist,
                                 first.year.map(|y| format!(" · {y}")).unwrap_or_default(),
-                                ids.len(),
+                                i18n::songs(ids.len()),
                                 time(secs)
                             );
                             Col::new()
@@ -987,7 +992,7 @@ impl cosmic::Application for App {
                     }
                 }
                 View::Artists => {
-                    let mut col = Col::new().spacing(2).push(style::title("Artists")).push(widget::Space::new().height(12));
+                    let mut col = Col::new().spacing(2).push(style::title(tr("Artists"))).push(widget::Space::new().height(12));
                     for a in self.artists() {
                         let n = self.artist(a).len();
                         let row = Row::new()
@@ -995,24 +1000,24 @@ impl cosmic::Application for App {
                             .align_y(Alignment::Center)
                             .push(style::icon(style::USER))
                             .push(widget::container(text(a.to_string()).size(14)).width(Length::Fill))
-                            .push(style::meta(format!("{n} songs")));
+                            .push(style::meta(i18n::songs(n)));
                         col = col.push(style::row(row, false, Some(Msg::Show(View::Artist(a.to_string())))));
                     }
                     col.into()
                 }
                 View::Artist(a) => {
                     let ids = self.artist(a);
-                    let sub = format!("{} songs", ids.len());
+                    let sub = i18n::songs(ids.len());
                     Col::new().spacing(24).push(self.header_line(a.clone(), sub, ids.clone(), None)).push(self.track_list(ids, true)).into()
                 }
-                View::Tracks => Col::new().spacing(12).push(style::title("Songs")).push(self.track_list(self.found(), true)).into(),
+                View::Tracks => Col::new().spacing(12).push(style::title(tr("Songs"))).push(self.track_list(self.found(), true)).into(),
                 View::Queue => {
-                    let mut col = Col::new().spacing(2).push(style::title("Queue")).push(widget::Space::new().height(12));
+                    let mut col = Col::new().spacing(2).push(style::title(tr("Queue"))).push(widget::Space::new().height(12));
                     if self.queue.is_empty() {
-                        col = col.push(style::meta("The queue is empty. Play an album, or add songs with +."));
+                        col = col.push(style::meta(tr("The queue is empty. Play an album, or add songs with +.")));
                     }
                     for (n, i) in self.queue.iter().enumerate() {
-                        let rm = style::tool(style::MINUS, "", "Remove from the queue", Kind::Quiet, Some(Msg::Dequeue(n)));
+                        let rm = style::tool(style::MINUS, "", tr("Remove from the queue"), Kind::Quiet, Some(Msg::Dequeue(n)));
                         col = col.push(self.song(*i, (n + 1).to_string(), n == self.qpos, false, rm, Msg::Play(self.queue.clone(), n)));
                     }
                     col.into()
