@@ -152,7 +152,7 @@ fn converse(history: &History, question: String, send: &mut impl FnMut(Event) ->
             *history.lock().unwrap() = messages;
         }
         return Ok(match stop {
-            Stop::MaxTokens => Event::Done(Some("The answer reached its length limit, or this chat is too long. Start a new one if it happens again.".into())),
+            Stop::MaxTokens => Event::Done(Some(crate::i18n::tr("The answer reached its length limit, or this chat is too long. Start a new one if it happens again.").into())),
             _ => Event::Done(None),
         });
     }

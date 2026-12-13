@@ -73,6 +73,13 @@ pub struct Window<'a> {
     pub title: &'a str,
 }
 
+/// An action's or setting's search words, English and Polish: one of them, or for a query of
+/// several words a phrase of them ("zrzut ekranu").
+fn word_score(q: &str, words: &str) -> Option<i32> {
+    let one = words.split(' ').filter_map(|w| score(q, w)).max().map(|s| s - 10);
+    one.or_else(|| (q.contains(' ') && words.contains(q)).then_some(50))
+}
+
 /// How well `q` (lower case) matches `text`: a prefix best, then a word start, then anywhere,
 /// then its letters in order (fuzzy). None: no match.
 pub fn score(q: &str, text: &str) -> Option<i32> {
@@ -91,32 +98,32 @@ pub fn score(q: &str, text: &str) -> Option<i32> {
     q.chars().filter(|c| !c.is_whitespace()).all(|c| chars.any(|x| x == c)).then_some(20 - t.len().min(19) as i32)
 }
 
-const ACTIONS: [(&str, &str, &str); 5] = [
-    ("Lock", "lock screen", "lock"),
-    ("Log out", "log out sign out logout", "logout"),
-    ("Restart", "restart reboot", "reboot"),
-    ("Shut down", "shut down power off poweroff turn off", "poweroff"),
-    ("Take a screenshot", "screenshot print screen capture", "screenshot"),
+pub const ACTIONS: [(&str, &str, &str); 5] = [
+    ("Lock", "lock screen zablokuj blokada ekran", "lock"),
+    ("Log out", "log out sign out logout wyloguj wylogowanie", "logout"),
+    ("Restart", "restart reboot uruchom ponownie restartuj zrestartuj", "reboot"),
+    ("Shut down", "shut down power off poweroff turn off wyłącz wylacz zamknij komputer", "poweroff"),
+    ("Take a screenshot", "screenshot print screen capture zrzut ekranu zdjęcie", "screenshot"),
 ];
 
 /// Settings pages, with words people search for: Iskra Settings' own, COSMIC Settings' for the rest.
-const SETTINGS: [(&str, &str, &str); 16] = [
-    ("Wi-Fi", "wifi wireless network internet", "cosmic-settings wifi"),
-    ("Network", "network ethernet vpn internet", "cosmic-settings network"),
-    ("Bluetooth", "bluetooth headphones", "cosmic-settings bluetooth"),
-    ("Sound", "sound audio volume speaker microphone", "cosmic-settings sound"),
-    ("Displays", "display screen monitor resolution scale", "cosmic-settings displays"),
-    ("Appearance", "appearance theme dark light colour color accent", "iskra-settings appearance"),
-    ("Wallpaper", "wallpaper background", "cosmic-settings wallpaper"),
-    ("Keyboard", "keyboard layout language shortcuts", "cosmic-settings keyboard"),
-    ("Mouse", "mouse pointer cursor", "cosmic-settings mouse"),
-    ("Power", "power battery suspend sleep", "cosmic-settings power"),
-    ("Users", "users accounts password", "cosmic-settings users"),
-    ("Date and time", "date time clock timezone", "cosmic-settings date-time"),
-    ("About", "about system version", "cosmic-settings about"),
-    ("History and privacy", "history privacy pause delete", "iskra-settings history"),
-    ("Drivers", "drivers gpu graphics nvidia amd intel", "iskra-settings drivers"),
-    ("Updates and snapshots", "updates update upgrade snapshots rollback", "iskra-settings updates"),
+pub const SETTINGS: [(&str, &str, &str); 16] = [
+    ("Wi-Fi", "wifi wireless network internet bezprzewodowa sieć", "cosmic-settings wifi"),
+    ("Network", "network ethernet vpn internet sieć siec", "cosmic-settings network"),
+    ("Bluetooth", "bluetooth headphones słuchawki", "cosmic-settings bluetooth"),
+    ("Sound", "sound audio volume speaker microphone dźwięk dzwiek głośność głośnik mikrofon", "cosmic-settings sound"),
+    ("Displays", "display screen monitor resolution scale ekrany monitor rozdzielczość skala", "cosmic-settings displays"),
+    ("Appearance", "appearance theme dark light colour color accent wygląd motyw ciemny jasny kolor", "iskra-settings appearance"),
+    ("Wallpaper", "wallpaper background tapeta tło", "cosmic-settings wallpaper"),
+    ("Keyboard", "keyboard layout language shortcuts klawiatura układ język skróty", "cosmic-settings keyboard"),
+    ("Mouse", "mouse pointer cursor mysz wskaźnik kursor", "cosmic-settings mouse"),
+    ("Power", "power battery suspend sleep zasilanie bateria uśpienie", "cosmic-settings power"),
+    ("Users", "users accounts password użytkownicy konta hasło", "cosmic-settings users"),
+    ("Date and time", "date time clock timezone data godzina czas zegar strefa", "cosmic-settings date-time"),
+    ("About", "about system version o systemie wersja", "cosmic-settings about"),
+    ("History and privacy", "history privacy pause delete historia prywatność wstrzymaj usuń", "iskra-settings history"),
+    ("Drivers", "drivers gpu graphics nvidia amd intel sterowniki grafika", "iskra-settings drivers"),
+    ("Updates and snapshots", "updates update upgrade snapshots rollback aktualizacje aktualizacja migawki przywracanie", "iskra-settings updates"),
 ];
 
 /// Everything the query finds. `files` are paths to match by name (recent files and names under
@@ -154,14 +161,14 @@ pub fn search(query: &str, apps: &[App], windows: &[Window], files: &[String], s
     }
     if q.len() >= 2 {
         for (name, words, what) in ACTIONS {
-            let s = score(&q, name).or_else(|| words.split(' ').filter_map(|w| score(&q, w)).max().map(|s| s - 10));
+            let s = score(&q, name).or_else(|| word_score(&q, words));
             if let Some(s) = s {
                 hits.push(hit(Source::Action, name, "Session", Run::Session(what), s));
             }
         }
         if settings {
             for (name, words, page) in SETTINGS {
-                let s = score(&q, name).or_else(|| words.split(' ').filter_map(|w| score(&q, w)).max().map(|s| s - 10));
+                let s = score(&q, name).or_else(|| word_score(&q, words));
                 if let Some(s) = s {
                     hits.push(hit(Source::Setting, name, "Settings", Run::Launch(page.to_string()), s));
                 }
@@ -446,5 +453,9 @@ mod tests {
         let hits = search("wifi", &apps, &[], &[], true);
         assert_eq!(hits[best(&hits)].run, Run::Launch("cosmic-settings wifi".into()));
         assert_eq!(decode("a%20b"), "a b");
+        for (typed, run) in [("zrzut ekranu", "screenshot"), ("wyłącz", "poweroff")] {
+            let hits = search(typed, &apps, &[], &[], true);
+            assert_eq!(hits[best(&hits)].run, Run::Session(run), "{typed}");
+        }
     }
 }

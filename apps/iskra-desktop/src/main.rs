@@ -8,12 +8,14 @@ mod battery;
 #[cfg(target_os = "linux")]
 mod blur;
 mod config;
+mod i18n;
 mod icons;
 mod procs;
 mod quick;
 mod runner;
 
 use config::Config;
+use i18n::{tr, trf};
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -99,7 +101,10 @@ impl Window {
 
 #[derive(Debug, Clone)]
 struct AppEntry {
+    /// As shown: `Name[pl]` in Polish.
     name: String,
+    /// The English name, which tells apps apart and matches windows to them.
+    en: String,
     exec: String,
     /// The .desktop file's Keywords (";"-separated), for the search.
     keywords: String,
@@ -299,6 +304,28 @@ enum Message {
     Sized(Id, iced::Size),
 }
 
+/// The search's own words in the user's language: runner.rs stays English, iskra-agent's
+/// `search` tool shares it.
+fn localize(hits: &mut [runner::Hit], query: &str) {
+    use runner::Source;
+    for h in hits {
+        match h.source {
+            Source::Action | Source::Setting => h.title = tr(&h.title).to_string(),
+            Source::Window => {
+                if let Some(app) = h.subtitle.strip_prefix("Switch to ") {
+                    h.subtitle = trf("Switch to {}", &[app]);
+                }
+                continue;
+            }
+            Source::Web if h.subtitle == "DuckDuckGo" => h.title = trf("Search the web for “{}”", &[query]),
+            Source::Ai => h.title = trf("Ask AI: {}", &[query]),
+            Source::File => continue, // the subtitle is its path
+            _ => {}
+        }
+        h.subtitle = tr(&h.subtitle).to_string();
+    }
+}
+
 /// Destroys a layer surface, and before it what blurs behind it.
 fn destroy(id: Id) -> Task<Message> {
     #[cfg(target_os = "linux")]
@@ -456,7 +483,7 @@ fn recent(n: usize) -> Vec<Recent> {
         // "faza1.docx — Iskra Writer": the document, then the app.
         let (title, app) = full.rsplit_once(" — ").or_else(|| full.rsplit_once(" - ")).unwrap_or((full, ""));
         let when = match e["open"].as_bool() {
-            Some(true) => "open now".to_string(),
+            Some(true) => tr("open now").to_string(),
             _ => ago(now.saturating_sub(e["until"].as_u64().unwrap_or(now))),
         };
         let state = if app.is_empty() { when } else { format!("{app} · {when}") };
@@ -472,10 +499,11 @@ fn recent(n: usize) -> Vec<Recent> {
 /// How long ago a window closed, `ms` milliseconds back.
 fn ago(ms: u64) -> String {
     match ms / 60_000 {
-        0 => "closed just now".into(),
-        m @ 1..=59 => format!("closed {m} min ago"),
-        m @ 60..=1439 => format!("closed {} h ago", m / 60),
-        m => format!("closed {} d ago", m / 1440),
+        0 => tr("closed just now").into(),
+        m @ 1..=59 => trf("closed {} min ago", &[&m.to_string()]),
+        m @ 60..=1439 => trf("closed {} h ago", &[&(m / 60).to_string()]),
+        1440..=2879 => tr("closed 1 d ago").into(),
+        m => trf("closed {} d ago", &[&(m / 1440).to_string()]),
     }
 }
 
@@ -532,10 +560,13 @@ fn apps() -> Vec<AppEntry> {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(s) = std::fs::read_to_string(entry.path()) else { continue };
             let (mut name, mut exec, mut hidden, mut keywords) = (None, None, false, String::new());
+            let (mut pl_name, mut pl_keywords) = (None, "");
             for line in s.lines() {
                 match line.split_once('=') {
                     Some(("name" | "Name", v)) if name.is_none() => name = Some(v.to_string()),
                     Some(("Keywords", v)) => keywords = v.to_string(),
+                    Some(("Name[pl]", v)) if pl_name.is_none() => pl_name = Some(v),
+                    Some(("Keywords[pl]", v)) => pl_keywords = v,
                     Some(("binary", v)) => exec = Some(v.to_string()),
                     Some(("Exec", v)) if exec.is_none() => {
                         let words: Vec<_> = v.split_whitespace().filter(|w| !w.starts_with('%')).collect();
@@ -549,10 +580,18 @@ fn apps() -> Vec<AppEntry> {
                 }
             }
             if let (Some(name), Some(exec), false) = (name, exec, hidden) {
-                if !out.iter().any(|a| a.name == name) {
+                if !out.iter().any(|a| a.en == name) {
                     let icon = svg::Handle::from_memory(icons::for_app(&name));
                     let kind = icons::kind(&name);
-                    out.push(AppEntry { name, exec, keywords, icon, kind });
+                    let en = name.clone();
+                    let name = match pl_name.filter(|_| i18n::polish()) {
+                        Some(pl) => {
+                            keywords = format!("{pl_keywords};{keywords};{en}");
+                            pl.to_string()
+                        }
+                        None => name,
+                    };
+                    out.push(AppEntry { name, en, exec, keywords, icon, kind });
                 }
             }
         }
@@ -565,7 +604,7 @@ fn apps() -> Vec<AppEntry> {
             if a.kind != kind {
                 return true;
             }
-            a.name = name.to_string();
+            (a.name, a.en) = (tr(name).to_string(), name.to_string());
             std::mem::take(&mut first)
         });
     }
@@ -632,11 +671,6 @@ mod clock_tests {
     }
 }
 
-const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-    "November", "December",
-];
-
 /// The time and date shown in the top bar.
 /// Iskra Settings' "Follow time of day": COSMIC's auto_switch needs cosmic-settings-daemon, which
 /// the image does not have, so the panel flips is_dark itself: light from 7:00 to 19:00.
@@ -656,10 +690,9 @@ fn clock() -> (String, String) {
     let t = local_now();
     let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
     let (_, month, day) = civil(days);
-    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     (
         format!("{:02}:{:02}", secs / 3600, secs / 60 % 60),
-        format!("{} {day} {}", DAYS[days.rem_euclid(7) as usize], &MONTHS[month as usize - 1][..3]),
+        i18n::short_date((days + 3).rem_euclid(7) as usize, day, month as usize - 1, i18n::polish()),
     )
 }
 
@@ -799,11 +832,6 @@ fn history_call(tool: &str, params: &str) -> Option<bool> {
     let mut line = String::new();
     BufReader::new(conn).read_line(&mut line).ok()?;
     serde_json::from_str::<serde_json::Value>(&line).ok()?["ok"]["paused"].as_bool()
-}
-
-/// Polish when the session's locale is.
-fn polish() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.starts_with("pl"))
 }
 
 /// What the top bar shows: CPU use (%), memory used and in all (tenths of a GiB), and the
@@ -1048,7 +1076,7 @@ impl App {
         match kind_of(w) {
             Kind::Other => {
                 let name = if w.app.is_empty() { &w.title } else { &w.app }.to_lowercase();
-                self.apps.iter().position(|a| !name.is_empty() && name.contains(&a.name.to_lowercase()))
+                self.apps.iter().position(|a| !name.is_empty() && name.contains(&a.en.to_lowercase()))
             }
             kind => self.apps.iter().position(|a| a.kind == kind),
         }
@@ -1262,7 +1290,7 @@ impl App {
         let Some(b) = self.battery else { return };
         let (warn, sleep) = self.battery_alerts.step(b);
         if warn {
-            battery::warn(b.percent, polish());
+            battery::warn(b.percent, i18n::polish());
         }
         // ponytail: a fake battery (tests) never suspends the machine it is shown on.
         if sleep && !fake {
@@ -1469,7 +1497,9 @@ impl App {
             .zip(&names)
             .map(|(w, name)| runner::Window { id: w.id, app: name, title: &w.title })
             .collect();
-        runner::search(&self.query, &apps, &windows, &self.files, true)
+        let mut hits = runner::search(&self.query, &apps, &windows, &self.files, true);
+        localize(&mut hits, self.query.trim());
+        hits
     }
 
     fn run(&mut self, run: runner::Run) -> Task<Message> {
@@ -1542,17 +1572,15 @@ impl App {
                     left = left.push(text(short(w.label(), 60)).size(12).color(white(0.6)));
                 }
             }
-            None => left = left.push(text("Desktop").size(13).font(bold)),
+            None => left = left.push(text(tr("Desktop")).size(13).font(bold)),
         }
 
         let mut right = row![].align_y(middle);
         if let Some(paused) = self.history_paused {
             // Ember while recording; grey with a slash while paused. The words show on hover.
-            let (handle, tip) = match (paused, polish()) {
-                (false, false) => (&self.icons.history_on, "History is recording. Click to pause."),
-                (true, false) => (&self.icons.history_off, "History is paused: nothing is recorded. Click to resume."),
-                (false, true) => (&self.icons.history_on, "Historia jest zapisywana. Kliknij, aby wstrzymać."),
-                (true, true) => (&self.icons.history_off, "Historia jest wstrzymana: nic nie jest zapisywane. Kliknij, aby wznowić."),
+            let (handle, tip) = match paused {
+                false => (&self.icons.history_on, tr("History is recording. Click to pause.")),
+                true => (&self.icons.history_off, tr("History is paused: nothing is recorded. Click to resume.")),
             };
             let button = button(container(icon(handle, 15.0)).center_x(30).center_y(TOP_H as f32)).padding(0).style(square(false)).on_press(Message::HistoryToggle);
             let mut item = row![].align_y(middle).spacing(4);
@@ -1567,7 +1595,7 @@ impl App {
                 container(filled(2.0, h, ACCENT)).height(16).align_y(alignment::Vertical::Bottom).into()
             }))
             .spacing(1);
-            let gb = |t: u64| format!("{}.{}", t / 10, t % 10);
+            let gb = |t: u64| i18n::decimal(format!("{}.{}", t / 10, t % 10));
             let mut stats = row![
                 graph,
                 text(format!("CPU {}%", st.cpu)).size(12),
@@ -1592,19 +1620,19 @@ impl App {
         let middle = alignment::Vertical::Center;
         let head = |s: &'static str, w: f32| text(s).size(11).color(white(0.55)).width(w);
         let mut body = column![
-            text("Processes").size(15),
-            row![text("Name").size(11).color(white(0.55)).width(Length::Fill), head("CPU", 48.0), head("Memory", 70.0), horizontal_space().width(58)]
+            text(tr("Processes")).size(15),
+            row![text(tr("Name")).size(11).color(white(0.55)).width(Length::Fill), head("CPU", 48.0), head(tr("Memory"), 70.0), horizontal_space().width(76)]
                 .align_y(middle),
         ]
         .spacing(4);
         for p in self.stats.iter().flat_map(|s| &s.top) {
             let name = if p.pids.len() > 1 { format!("{} ({})", p.name, p.pids.len()) } else { p.name.clone() };
-            let memory = if p.mib >= 1024 { format!("{:.1} GB", p.mib as f32 / 1024.0) } else { format!("{} MB", p.mib) };
+            let memory = if p.mib >= 1024 { i18n::decimal(format!("{:.1} GB", p.mib as f32 / 1024.0)) } else { format!("{} MB", p.mib) };
             let own = ["cosmic-comp", "iskra-desktop", "iskra-session", "session-start", "systemd", "iskra-agent"];
             let end: Element<'_, Message> = if own.contains(&p.name.as_str()) {
-                horizontal_space().width(58).into()
+                horizontal_space().width(76).into()
             } else {
-                button(text("End").size(12)).width(58).padding([4, 12]).style(flat(false)).on_press(Message::End(p.pids.clone())).into()
+                button(text(tr("End")).size(12)).width(76).padding([4, 12]).style(flat(false)).on_press(Message::End(p.pids.clone())).into()
             };
             let line = row![
                 text(short(&name, 30)).size(13).width(Length::Fill),
@@ -1647,7 +1675,7 @@ impl App {
             let title = match windows.iter().find(|w| w.active).or(windows.first()) {
                 Some(w) if !w.title.is_empty() => w.title.clone(),
                 Some(_) => name,
-                None => format!("Starting {name}…"),
+                None => trf("Starting {}…", &[&name]),
             };
             let more = if windows.len() > 1 { format!(" ({})", windows.len()) } else { String::new() };
             let face = row![icon(&handle, 20.0), label(short(&title, 22) + &more, if active { TEXT_1 } else { TEXT_2 })]
@@ -1669,11 +1697,11 @@ impl App {
         let mut right = row![].spacing(4).align_y(middle);
         if self.listening {
             let red = Color::from_rgb(1.0, 0.42, 0.45);
-            let sign = row![filled(8.0, 8.0, red), label("Listening".into(), TEXT_1)].spacing(6).align_y(middle);
+            let sign = row![filled(8.0, 8.0, red), label(tr("Listening").into(), TEXT_1)].spacing(6).align_y(middle);
             let sign = button(container(sign).padding([0, 12]).center_y(h)).padding(0).style(square(true));
             right = right.push(sign.on_press(Message::Launch("iskra-voice toggle".into())));
         }
-        let history = row![icon(&self.icons.history, 18.0), label("History".into(), TEXT_2)].spacing(8).align_y(middle);
+        let history = row![icon(&self.icons.history, 18.0), label(tr("History").into(), TEXT_2)].spacing(8).align_y(middle);
         let history = button(container(history).padding([0, 12]).center_y(h)).padding(0).style(pill(false));
         right = right.push(history.on_press(Message::Launch("iskra-history show".into())));
         let mut tray = row![].spacing(12).align_y(middle);
@@ -1708,9 +1736,8 @@ impl App {
         };
         let (handle, name, windows) = self.describe(tile);
         let about = match windows.len() {
-            0 => "Not running".to_string(),
-            1 => "1 window".to_string(),
-            count => format!("{count} windows"),
+            0 => tr("Not running").to_string(),
+            count => i18n::windows(count),
         };
         let mut body = column![row![
             icon(&handle, 36.0),
@@ -1738,7 +1765,7 @@ impl App {
             body = body.push(row![go, close].spacing(2).height(ROW_H as f32).align_y(alignment::Vertical::Center));
         }
         if windows.is_empty() {
-            let hint = text("Click to open").size(12).color(white(0.7));
+            let hint = text(tr("Click to open")).size(12).color(white(0.7));
             body = body.push(container(hint).height(ROW_H as f32).align_y(alignment::Vertical::Center));
         }
         let body = container(body).padding(12).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32));
@@ -1757,21 +1784,21 @@ impl App {
         let (shown, hidden) = (ids(false), ids(true));
         let mut out = Vec::new();
         if let Some(a) = tile.app {
-            let label = if windows.is_empty() { "Open" } else { "New window" };
+            let label = if windows.is_empty() { tr("Open") } else { tr("New window") };
             out.push((&self.icons.add, label, Message::Launch(self.apps[a].exec.clone())));
             // A laptop with two GPUs (iskra-hw.service, docs/GPU.md): PRIME offload.
             if std::path::Path::new("/run/iskra-hw/dgpu").exists() {
-                out.push((&self.icons.add, "Run on discrete GPU", Message::Launch(format!("iskra-hw run-dgpu {}", self.apps[a].exec))));
+                out.push((&self.icons.add, tr("Run on discrete GPU"), Message::Launch(format!("iskra-hw run-dgpu {}", self.apps[a].exec))));
             }
         }
         if !hidden.is_empty() {
-            out.push((&self.icons.window, "Restore", Message::Activate(hidden)));
+            out.push((&self.icons.window, tr("Restore"), Message::Activate(hidden)));
         }
         if !shown.is_empty() {
-            out.push((&self.icons.minimize, "Minimise", Message::Minimize(shown)));
+            out.push((&self.icons.minimize, tr("Minimise"), Message::Minimize(shown)));
         }
         if !windows.is_empty() {
-            let label = if windows.len() == 1 { "Close" } else { "Close all windows" };
+            let label = if windows.len() == 1 { tr("Close") } else { tr("Close all windows") };
             out.push((&self.icons.close, label, Message::CloseWindows(windows.iter().map(|w| w.id).collect())));
         }
         out
@@ -1829,18 +1856,18 @@ impl App {
             checkbox(name, on).size(17).text_size(13).on_toggle(move |v| Message::Switch(set(config.clone(), v)))
         };
         let heading = |name: &'static str| text(name).size(12).color(white(0.6));
-        let reset = button(text("Reset").size(13))
+        let reset = button(text(tr("Reset")).size(13))
             .padding([6, 12])
             .style(task(true, false))
             .on_press(Message::Switch(Config::default()));
         let body = column![
-            row![text("Taskbar").size(17), horizontal_space(), reset].align_y(middle),
-            heading("Taskbar"),
-            line("Height", format!("{} px", c.size), slide(32, 88, c.size, |c, size| Config { size, ..c })),
-            line("Background", format!("{}%", c.opacity), slide(0, 100, c.opacity, |c, opacity| Config { opacity, ..c })),
-            row![text("Colour").size(13).width(120), colors].spacing(12).height(32).align_y(middle),
-            switch("Blur behind it", c.blur, |c, blur| Config { blur, ..c }),
-            switch("Top bar with CPU, memory and processes", c.top_bar, |c, top_bar| Config { top_bar, ..c }),
+            row![text(tr("Taskbar")).size(17), horizontal_space(), reset].align_y(middle),
+            heading(tr("Taskbar")),
+            line(tr("Height"), format!("{} px", c.size), slide(32, 88, c.size, |c, size| Config { size, ..c })),
+            line(tr("Background"), format!("{}%", c.opacity), slide(0, 100, c.opacity, |c, opacity| Config { opacity, ..c })),
+            row![text(tr("Colour")).size(13).width(120), colors].spacing(12).height(32).align_y(middle),
+            switch(tr("Blur behind it"), c.blur, |c, blur| Config { blur, ..c }),
+            switch(tr("Top bar with CPU, memory and processes"), c.top_bar, |c, top_bar| Config { top_bar, ..c }),
         ]
         .spacing(8);
         container(body).padding(18).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
@@ -1877,9 +1904,9 @@ impl App {
             ai::Event::Done(note) => {
                 chat.note = note;
                 let empty = chat.turns.last().is_some_and(|t| t.text.trim().is_empty());
-                empty.then(|| "The assistant gave no answer.".to_string())
+                empty.then(|| tr("The assistant gave no answer.").to_string())
             }
-            ai::Event::Declined => Some("The assistant declined to answer this.".to_string()),
+            ai::Event::Declined => Some(tr("The assistant declined to answer this.").to_string()),
             ai::Event::Failed(why) => Some(why),
         };
         chat.busy = false;
@@ -1903,13 +1930,13 @@ impl App {
         };
         let mut header = row![
             icon(&self.icons.sparkles, 22.0),
-            column![text("Assistant").size(15), text(chat.model.as_deref().unwrap_or("not set up")).size(11).color(white(0.55))],
+            column![text(tr("Assistant")).size(15), text(chat.model.as_deref().unwrap_or(tr("not set up"))).size(11).color(white(0.55))],
             horizontal_space(),
         ]
         .spacing(10)
         .align_y(middle);
         if chat.model.is_some() {
-            header = header.push(small("New chat", Message::NewChat)).push(small("AI settings", Message::OpenAiSettings));
+            header = header.push(small(tr("New chat"), Message::NewChat)).push(small(tr("AI settings"), Message::OpenAiSettings));
         }
         let rule = container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
             background: Some(Background::Color(white(0.14))),
@@ -1919,12 +1946,12 @@ impl App {
         let note = chat.note.as_ref().map(|n| text(n.as_str()).size(12).color(Color::from_rgb(1.0, 0.78, 0.5)));
 
         if chat.model.is_none() {
-            let open = button(text("Open Settings › AI").size(13)).padding([8, 14]).style(task(true, true)).on_press(Message::OpenAiSettings);
+            let open = button(text(tr("Open Settings › AI")).size(13)).padding([8, 14]).style(task(true, true)).on_press(Message::OpenAiSettings);
             body = body
-                .push(text("Connect an AI").size(17))
-                .push(text("Choose a provider in Settings: Anthropic, OpenAI, Mistral, another one, or a model on this computer. Nothing is sent anywhere until you do.").size(13).color(white(0.8)))
+                .push(text(tr("Connect an AI")).size(17))
+                .push(text(tr("Choose a provider in Settings: Anthropic, OpenAI, Mistral, another one, or a model on this computer. Nothing is sent anywhere until you do.")).size(13).color(white(0.8)))
                 .push(open)
-                .push(text("Your key is kept on this computer, in ~/.config/iskra/keys, which only your user can read. It is only sent to the provider you chose.").size(12).color(white(0.6)))
+                .push(text(tr("Your key is kept on this computer, in ~/.config/iskra/keys, which only your user can read. It is only sent to the provider you chose.")).size(12).color(white(0.6)))
                 .push_maybe(note);
             return container(body).padding(16).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into();
         }
@@ -1932,11 +1959,11 @@ impl App {
         let mut list = Column::new().spacing(10).width(Length::Fill);
         if chat.turns.is_empty() {
             list = list
-                .push(text("Ask anything").size(17))
-                .push(text("The assistant can see and use the desktop only through its tools, and only if the model can call tools. What you write here is sent to the provider you chose in Settings › AI, unless it is a model on this computer.").size(13).color(white(0.7)));
+                .push(text(tr("Ask anything")).size(17))
+                .push(text(tr("The assistant can see and use the desktop only through its tools, and only if the model can call tools. What you write here is sent to the provider you chose in Settings › AI, unless it is a model on this computer.")).size(13).color(white(0.7)));
         }
         for turn in &chat.turns {
-            let words = if turn.text.is_empty() { "Thinking…" } else { turn.text.as_str() };
+            let words = if turn.text.is_empty() { tr("Thinking…") } else { turn.text.as_str() };
             let tint = if turn.user { Color { a: 0.28, ..ACCENT } } else { white(0.07) };
             let bubble = container(text(words).size(14)).padding([9, 12]).max_width(370).style(move |_: &Theme| {
                 container::Style {
@@ -1948,7 +1975,7 @@ impl App {
             let side = if turn.user { alignment::Horizontal::Right } else { alignment::Horizontal::Left };
             list = list.push(container(bubble).width(Length::Fill).align_x(side));
         }
-        let input = text_input("Ask the assistant", &chat.input)
+        let input = text_input(tr("Ask the assistant"), &chat.input)
             .id(chat.field.clone())
             .on_input(Message::Ask)
             .on_submit(Message::Send)
@@ -1972,12 +1999,12 @@ impl App {
             button(label).width(Length::Fill).height(ROW_H as f32).padding([9, 10]).style(flat(false)).on_press(message)
         };
         let body = column![];
-        let body = body.push(item(&self.icons.lock, "Lock", Message::Launch(LOCK.into())));
+        let body = body.push(item(&self.icons.lock, tr("Lock"), Message::Launch(LOCK.into())));
         let body = body
-            .push(item(&self.icons.moon, if polish() { "Uśpij" } else { "Sleep" }, Message::Launch(SUSPEND.into())))
-            .push(item(&self.icons.logout, "Log out", Message::LogOut))
-            .push(item(&self.icons.restart, "Restart", Message::Launch(REBOOT.into())))
-            .push(item(&self.icons.power, "Shut down", Message::Launch(POWEROFF.into())));
+            .push(item(&self.icons.moon, tr("Sleep"), Message::Launch(SUSPEND.into())))
+            .push(item(&self.icons.logout, tr("Log out"), Message::LogOut))
+            .push(item(&self.icons.restart, tr("Restart"), Message::Launch(REBOOT.into())))
+            .push(item(&self.icons.power, tr("Shut down"), Message::Launch(POWEROFF.into())));
         container(body).padding(8).width(Length::Fill).height(Length::Fill).style(glass(POPUP_R as f32)).into()
     }
 
@@ -1994,10 +2021,9 @@ impl App {
                 },
             )
         };
-        let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
         let mut body = column![
-            text(format!("{} {year}", MONTHS[month as usize - 1])).size(17),
-            Row::with_children(names.map(|n| cell(n.into(), white(0.6), false).into())),
+            text(format!("{} {year}", tr(i18n::MONTHS[month as usize - 1]))).size(17),
+            Row::with_children(i18n::WEEK.map(|n| cell(tr(n).into(), white(0.6), false).into())),
         ]
         .spacing(4);
         let mut day = first - weekday;
@@ -2020,7 +2046,7 @@ impl App {
         let heading = |t: &'static str| text(t).size(14).color(rgb(TEXT_2));
         let one_line = iced::widget::text::Wrapping::None;
 
-        let field = text_input("Ask, find a file or app, or type > for a command", &self.query)
+        let field = text_input(tr("Ask, find a file or app, or type > for a command"), &self.query)
             .id(self.search.clone())
             .on_input(Message::Query)
             .on_submit(Message::LaunchFirst)
@@ -2034,7 +2060,7 @@ impl App {
                 style.value = rgb(TEXT_1);
                 style
             });
-        let kbd = container(text("Enter").size(12).color(rgb(TEXT_2))).padding([2, 6]).style(|_: &Theme| container::Style {
+        let kbd = container(text(tr("Enter")).size(12).color(rgb(TEXT_2))).padding([2, 6]).style(|_: &Theme| container::Style {
             border: Border { color: rgb(LINE_STRONG), width: 1.0, radius: border::radius(6.0) },
             ..Default::default()
         });
@@ -2079,10 +2105,10 @@ impl App {
                         .into()
                 }))
                 .spacing(12);
-                body = body.push(heading("Pick up where you left off")).push(cards);
+                body = body.push(heading(tr("Pick up where you left off"))).push(cards);
             }
             let pinned = Row::with_children(self.pinned().into_iter().map(|a| {
-                let face = column![icon(&a.icon, 36.0), text(short(&a.name, 12)).size(12).color(rgb(TEXT_2)).wrapping(one_line)]
+                let face = column![icon(&a.icon, 36.0), text(short(&a.name, 14)).size(12).color(rgb(TEXT_2)).wrapping(one_line)]
                     .spacing(8)
                     .align_x(alignment::Horizontal::Center);
                 button(container(face).center_x(Length::Fill).padding([10, 0]))
@@ -2093,13 +2119,13 @@ impl App {
                     .into()
             }))
             .spacing(8);
-            body = body.push(heading("Pinned")).push(pinned);
+            body = body.push(heading(tr("Pinned"))).push(pinned);
             // AI, always in the ember tint: questions for the AI panel.
-            let mut ideas = vec!["Summarize what I did today".to_string()];
+            let mut ideas = vec![tr("Summarize what I did today").to_string()];
             if let Some(r) = self.recent.first() {
-                ideas.push(format!("Where was I in {}?", short(&r.title, 22)));
+                ideas.push(trf("Where was I in {}?", &[&short(&r.title, 22)]));
             }
-            ideas.push("Tidy my Downloads folder".into());
+            ideas.push(tr("Tidy my Downloads folder").into());
             let chips = Row::with_children(ideas.into_iter().map(|idea| {
                 button(text(idea.clone()).size(13).color(rgb(0xffd2b3)).wrapping(one_line))
                     .padding([8, 12])
@@ -2108,16 +2134,16 @@ impl App {
                     .into()
             }))
             .spacing(8);
-            body.push(heading("For right now")).push(chips).into()
+            body.push(heading(tr("For right now"))).push(chips).into()
         };
 
-        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
+        let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| tr("user").into());
         let round = |handle, message| button(container(icon(handle, 18.0)).center(36)).padding(0).style(square(false)).on_press(message);
         let who = button(row![icon(&self.icons.user, 18.0), text(user).size(13).color(rgb(TEXT_1))].spacing(10).align_y(middle))
             .padding([8, 10])
             .style(square(false))
             .on_press(Message::Launch(USER_SETTINGS.into()));
-        let all = button(text(if self.all_apps { "Back" } else { "All apps" }).size(13).color(rgb(TEXT_1)))
+        let all = button(text(if self.all_apps { tr("Back") } else { tr("All apps") }).size(13).color(rgb(TEXT_1)))
             .padding([8, 14])
             .style(quiet)
             .on_press(Message::AllApps);
@@ -2171,7 +2197,7 @@ impl App {
         let mut list = Column::new().spacing(2);
         for (i, hit) in self.hits.iter().enumerate() {
             if i == 0 || self.hits[i - 1].source != hit.source {
-                let label = text(hit.source.label()).size(11).color(white(0.5));
+                let label = text(tr(hit.source.label())).size(11).color(white(0.5));
                 list = list.push(container(label).padding([4, 12]).height((RUNNER_GROUP - 2) as f32).align_y(alignment::Vertical::Bottom));
             }
             let title = column![
@@ -2223,7 +2249,7 @@ impl App {
         let tile = |handle: &svg::Handle, label: &'static str, on: Option<bool>, message: fn(bool) -> Message| {
             let face = column![icon(handle, 20.0), text(label).size(12)].spacing(8);
             let lit = on == Some(true);
-            let tile = button(container(face).padding([10, 10]).width(Length::Fill).height(Length::Fill))
+            let tile = button(container(face).padding([10, 2]).width(Length::Fill).height(Length::Fill))
                 .width(Length::FillPortion(1))
                 .height(72)
                 .padding(0)
@@ -2245,8 +2271,8 @@ impl App {
         let toggles = row![
             tile(&self.icons.wifi, "Wi-Fi", self.wifi, Message::Wifi),
             tile(&self.icons.bluetooth, "Bluetooth", self.bluetooth, Message::Bluetooth),
-            tile(&self.icons.moon, "Night light", Some(self.night.is_some()), Message::Night),
-            tile(&self.icons.bell_off, "Do not disturb", Some(self.dnd), Message::Dnd),
+            tile(&self.icons.moon, tr("Night light"), Some(self.night.is_some()), Message::Night),
+            tile(&self.icons.bell_off, tr("Do not disturb"), Some(self.dnd), Message::Dnd),
         ]
         .spacing(4);
 
@@ -2259,7 +2285,7 @@ impl App {
         match self.volume {
             Some(v) => controls = controls.push(slide(&self.icons.volume, v, Message::Volume)),
             None => {
-                let none = row![icon(&self.icons.volume, 18.0), text("No sound device").size(12).color(white(0.6))];
+                let none = row![icon(&self.icons.volume, 18.0), text(tr("No sound device")).size(12).color(white(0.6))];
                 controls = controls.push(none.spacing(12).align_y(middle));
             }
         }
@@ -2267,9 +2293,9 @@ impl App {
             controls = controls.push(slide(&self.icons.sun, *b, Message::Brightness));
         }
 
-        let quiet = if self.dnd { "Do not disturb is on" } else { "No new notifications" };
+        let quiet = if self.dnd { tr("Do not disturb is on") } else { tr("No new notifications") };
         let body = column![
-            text("Notifications").size(17),
+            text(tr("Notifications")).size(17),
             container(text(quiet).size(13).color(white(0.55))).center(Length::Fill),
             container(horizontal_space()).width(Length::Fill).height(1).style(|_: &Theme| container::Style {
                 background: Some(Background::Color(white(0.12))),
