@@ -45,17 +45,20 @@ for s in "$MNT"/@snapshots/*; do
     [ -d "$s" ] && btrfs -q subvolume delete "$s"
 done
 rm -f "$MNT"/@snapshots/*.json
+# Nor is pacman's download cache (over 1 GiB): the installer starts @pkg empty.
+rm -rf "$MNT"/@pkg/pkg/*
 btrfs property set -ts "$S" ro true
 umount "$MNT"
 
 # (Before the shrink: ROOT, a loop device of the old size, no longer probes after the image is cut.)
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT")
-# Small enough for a stick: the file system shrinks to what it holds plus 1 GiB (the RAM overlay
+# Small enough for a stick: the file system shrinks to what it holds plus 2 GiB (the RAM overlay
 # takes the writes), then the root partition (the last one) and the image follow, and the GPT's
-# backup header moves to the new end.
+# backup header moves to the new end. Why 2: btrfs cannot shrink below its allocated chunks, and
+# half-empty data chunks and duplicated metadata are more than 1 GiB over what is used.
 mount "$ROOT" "$MNT"
 USED=$(btrfs filesystem usage -b "$MNT" | awk '/^ *Used:/{print $2; exit}')
-NEW=$(( (USED + (1 << 30)) / (1 << 20) + 1 ))   # MiB
+NEW=$(( (USED + (2 << 30)) / (1 << 20) + 1 ))   # MiB
 btrfs -q filesystem resize ${NEW}m "$MNT"
 umount "$MNT"
 echo ", $(( NEW * 2048 ))" | sfdisk -q --no-reread --no-tell-kernel --wipe never --wipe-partitions never -N 2 "$OUT"

@@ -26,9 +26,9 @@ it live: `@` is made a read-only subvolume and booted with a RAM overlay
 `ISKRA_INSTALL=<binary>` (e.g. from `orb -m r1-build sudo ib iskra-install`).
 
 Use it in UTM as a removable USB drive next to an empty disk, or write it to a USB stick (below).
-The script shrinks the file system to what it holds plus 1 GiB, cuts the root partition and the
-image to match and moves the GPT's backup header to the new end: the image is about 5 GB, so
-any 8 GB stick takes it. (The installer needs no space on the medium: the RAM overlay takes the
+The script drops pacman's download cache, shrinks the file system to what it holds plus 2 GiB, cuts
+the root partition and the image to match and moves the GPT's backup header to the new end: the image
+is about 7 GB (6.9 arm64, 7.0 x86_64), so an 8 GB stick takes it. (The installer needs no space on the medium: the RAM overlay takes the
 writes.)
 
 ## Write it to a stick
@@ -177,7 +177,6 @@ hypervisor it is a few minutes.
 
 ## Limits
 
-- The live image is not shrunk: 16 GB sparse, `dd` writes all of it.
 - The panel's clock follows the system time zone (`/etc/localtime`), daylight saving included. The
   fixed offset the installer still writes (`/etc/iskra/utc-offset`) is only a fallback when
   `/etc/localtime` is missing. (Removing that write from iskra-install waits until P1 is done.)
