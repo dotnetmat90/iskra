@@ -4,6 +4,7 @@
 //! selection ring that glides between cards). On the right: the selected moment with Restore
 //! all, Restore one and Summarize this session; Recently closed; and Pause / Delete this hour.
 
+use crate::i18n::{self, tr, trf};
 use std::collections::HashMap;
 use std::sync::mpsc;
 use std::os::fd::{AsFd, OwnedFd};
@@ -217,22 +218,22 @@ fn civil(z: i64) -> (i64, u32, u32) {
 pub fn when(t_ms: u64, now_ms: u64, tz: i64) -> String {
     let age = now_ms.saturating_sub(t_ms) / 1000;
     if age < 60 {
-        return "Just now".into();
+        return tr("Just now").into();
     }
     if age < 3600 {
         let m = age / 60;
-        return format!("{m} minute{} ago", if m == 1 { "" } else { "s" });
+        return if i18n::polish() { format!("{m} min temu") } else { format!("{m} minute{} ago", if m == 1 { "" } else { "s" }) };
     }
     let local = |ms: u64| ms as i64 / 1000 + tz;
     let (t, n) = (local(t_ms), local(now_ms));
     let (day, nday) = (t.div_euclid(86_400), n.div_euclid(86_400));
     let hm = format!("{}:{:02}", t.rem_euclid(86_400) / 3600, t.rem_euclid(3600) / 60);
     match nday - day {
-        0 => format!("Today {hm}"),
-        1 => format!("Yesterday {hm}"),
+        0 => trf("Today {}", &[&hm]),
+        1 => trf("Yesterday {}", &[&hm]),
         _ => {
             let (_, m, d) = civil(day);
-            let mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m as usize - 1];
+            let mon = [tr("Jan"), tr("Feb"), tr("Mar"), tr("Apr"), tr("May"), tr("Jun"), tr("Jul"), tr("Aug"), tr("Sep"), tr("Oct"), tr("Nov"), tr("Dec")][m as usize - 1];
             format!("{d} {mon} {hm}")
         }
     }
@@ -299,15 +300,18 @@ impl Ui {
                 let ids = self.session();
                 let titles: Vec<String> =
                     self.cards.iter().filter(|c| ids.contains(&c.id)).map(|c| format!("{} ({})", c.title, c.app)).collect();
-                let prompt = format!(
+                let mut prompt = format!(
                     "In two or three short sentences, say what I was doing in this work session, from its windows: {}",
                     titles.join("; ")
                 );
+                if i18n::polish() {
+                    prompt += ". Answer in Polish.";
+                }
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = tx.send(crate::ask_ai(&prompt).unwrap_or_else(|e| e));
                 });
-                self.summary = Some("Summarizing…".into());
+                self.summary = Some(tr("Summarizing…").into());
                 self.summarizing = Some(rx);
             }
             Act::Pause => {
@@ -535,13 +539,13 @@ impl Ui {
         let main_w = self.main_w();
 
         // The title and the search field.
-        text(pix, &self.fonts.bold, 28.0, "History", PAD, 40.0 + 30.0 + rise, col(TEXT_1, 1.0), 300.0, s, 0.0);
+        text(pix, &self.fonts.bold, 28.0, tr("History"), PAD, 40.0 + 30.0 + rise, col(TEXT_1, 1.0), 300.0, s, 0.0);
         let sw = (main_w - 200.0).min(460.0);
         let sr = Rect::from_xywh(PAD + main_w - sw, 40.0 + rise, sw, 44.0).unwrap();
         pix.fill_path(&rrect(sr, 14.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, ts, None);
         let edge = if self.query.is_empty() { LINE } else { EMBER };
         pix.stroke_path(&rrect(sr, 14.0), &paint(edge.0, edge.1, edge.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
-        let (label, tone) = if self.query.is_empty() { ("Search your history".to_string(), TEXT_3) } else { (self.query.clone(), TEXT_1) };
+        let (label, tone) = if self.query.is_empty() { (tr("Search your history").to_string(), TEXT_3) } else { (self.query.clone(), TEXT_1) };
         let tx = sr.x() + 16.0;
         let end = text(pix, &self.fonts.regular, 14.0, &label, tx, sr.y() + 27.0, col(tone, 1.0), sw - 32.0, s, 0.0);
         let cx = if self.query.is_empty() { tx } else { end + 2.0 };
@@ -576,18 +580,18 @@ impl Ui {
             text(pix, &self.fonts.regular, 12.0, &label, x, br.bottom() + 18.0, col(TEXT_4, 1.0), 60.0, s, 0.0);
         }
         let mut lx = br.right();
-        for (name, c) in [("Media", MEDIA), ("Research", RESEARCH), ("Writing", WRITING)] {
+        for (name, c) in [(tr("Media"), MEDIA), (tr("Research"), RESEARCH), (tr("Writing"), WRITING)] {
             lx -= measure(&self.fonts.regular, 12.0, name) + 22.0;
             pix.fill_path(&rrect(Rect::from_xywh(lx, br.y() - 16.0, 8.0, 8.0).unwrap(), 4.0), &paint(c.0, c.1, c.2, a), FillRule::Winding, ts, None);
             text(pix, &self.fonts.regular, 12.0, name, lx + 12.0, br.y() - 8.0, col(TEXT_3, 1.0), 100.0, s, 0.0);
         }
-        text(pix, &self.fonts.bold, 14.0, "Today", PAD, br.y() - 8.0, col(TEXT_2, 1.0), 100.0, s, 0.0);
+        text(pix, &self.fonts.bold, 14.0, tr("Today"), PAD, br.y() - 8.0, col(TEXT_2, 1.0), 100.0, s, 0.0);
         self.buttons.push((br, Act::Scrub(day_start)));
 
         self.side(pix, a, rise, ts);
 
         if self.shown.is_empty() {
-            let msg = if self.cards.is_empty() { "Nothing here yet: the windows you use will show up here." } else { "No match" };
+            let msg = if self.cards.is_empty() { tr("Nothing here yet: the windows you use will show up here.") } else { tr("No match") };
             text(pix, &self.fonts.regular, 16.0, msg, PAD, TOP + 40.0, col(TEXT_3, 1.0), main_w, s, 0.0);
             return;
         }
@@ -613,32 +617,32 @@ impl Ui {
                     let edge = if hover { LINE_STRONG } else { LINE };
                     pix.fill_path(&rrect(r, 14.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, tsy, Some(clip));
                     pix.stroke_path(&rrect(r, 14.0), &paint(edge.0, edge.1, edge.2, a), &Stroke { width: 1.0, ..Default::default() }, tsy, Some(clip));
-                    let tr = Rect::from_xywh(r.x() + 8.0, r.y() + 8.0, CW - 16.0, TH - 8.0).unwrap();
+                    let shot = Rect::from_xywh(r.x() + 8.0, r.y() + 8.0, CW - 16.0, TH - 8.0).unwrap();
                     let initial = self.cards[i].app.chars().next().unwrap_or('?').to_string();
                     match self.thumb(id, &thumb_path, s).cloned() {
                         Some(t) => {
                             let mut p = Paint::default();
                             p.anti_alias = true;
                             p.shader = Pattern::new(t.as_ref(), SpreadMode::Pad, FilterQuality::Nearest, a,
-                                Transform::from_translate((tr.x() * s).round(), ((tr.y() + off) * s).round()));
-                            pix.fill_path(&rrect(tr, 8.0), &p, FillRule::Winding, tsy, Some(clip));
+                                Transform::from_translate((shot.x() * s).round(), ((shot.y() + off) * s).round()));
+                            pix.fill_path(&rrect(shot, 8.0), &p, FillRule::Winding, tsy, Some(clip));
                         }
                         None => {
                             // No picture: the activity colour, quietly, under the app's initial.
                             let c = self.cards[i].color;
-                            pix.fill_path(&rrect(tr, 8.0), &paint(SURFACE_1.0, SURFACE_1.1, SURFACE_1.2, a), FillRule::Winding, tsy, Some(clip));
-                            pix.fill_path(&rrect(tr, 8.0), &paint(c.0, c.1, c.2, 0.18 * a), FillRule::Winding, tsy, Some(clip));
+                            pix.fill_path(&rrect(shot, 8.0), &paint(SURFACE_1.0, SURFACE_1.1, SURFACE_1.2, a), FillRule::Winding, tsy, Some(clip));
+                            pix.fill_path(&rrect(shot, 8.0), &paint(c.0, c.1, c.2, 0.18 * a), FillRule::Winding, tsy, Some(clip));
                             let iw = measure(&self.fonts.bold, 54.0, &initial);
-                            text(pix, &self.fonts.bold, 54.0, &initial, tr.x() + (tr.width() - iw) / 2.0, tr.y() + off + tr.height() / 2.0 + 20.0,
+                            text(pix, &self.fonts.bold, 54.0, &initial, shot.x() + (shot.width() - iw) / 2.0, shot.y() + off + shot.height() / 2.0 + 20.0,
                                 (TEXT_2.0, TEXT_2.1, TEXT_2.2, a), CW, s, clip_top);
                         }
                     }
                     let c = &self.cards[i];
                     if !c.open {
-                        let bw = measure(&self.fonts.bold, 12.0, "closed") + 16.0;
-                        let br = Rect::from_xywh(tr.right() - bw - 8.0, tr.y() + 8.0, bw, 20.0).unwrap();
+                        let bw = measure(&self.fonts.bold, 12.0, tr("closed")) + 16.0;
+                        let br = Rect::from_xywh(shot.right() - bw - 8.0, shot.y() + 8.0, bw, 20.0).unwrap();
                         pix.fill_path(&rrect(br, 10.0), &paint(BG.0, BG.1, BG.2, 0.8 * a), FillRule::Winding, tsy, Some(clip));
-                        text(pix, &self.fonts.bold, 12.0, "closed", br.x() + 8.0, br.y() + off + 14.0, (TEXT_2.0, TEXT_2.1, TEXT_2.2, a), bw, s, clip_top);
+                        text(pix, &self.fonts.bold, 12.0, tr("closed"), br.x() + 8.0, br.y() + off + 14.0, (TEXT_2.0, TEXT_2.1, TEXT_2.2, a), bw, s, clip_top);
                     }
                     let title = if c.title.is_empty() { c.app.clone() } else { c.title.clone() };
                     let sub = format!("{}  ·  {}", c.app, when(c.until, now, self.tz));
@@ -693,7 +697,7 @@ impl Ui {
         let mut y = 40.0 + rise;
         let moment_h = 380.0;
         section(pix, y, moment_h);
-        text(pix, &self.fonts.bold, 16.0, "This moment", x + 16.0, y + 30.0, tone(TEXT_1), inner, s, 0.0);
+        text(pix, &self.fonts.bold, 16.0, tr("This moment"), x + 16.0, y + 30.0, tone(TEXT_1), inner, s, 0.0);
         let pic = Rect::from_xywh(x + 16.0, y + 44.0, inner, 120.0).unwrap();
         pix.fill_path(&rrect(pic, 8.0), &paint(SURFACE_3.0, SURFACE_3.1, SURFACE_3.2, a), FillRule::Winding, ts, None);
         if let Some(sum) = self.summary.clone() {
@@ -714,15 +718,15 @@ impl Ui {
             }
         }
         if let Some(c) = self.current() {
-            let (title, state) = (c.title.clone(), format!("{}  ·  {}{}", c.app, when(c.until, crate::now(), self.tz), if c.open { "  ·  open" } else { "" }));
+            let (title, state) = (c.title.clone(), format!("{}  ·  {}{}", c.app, when(c.until, crate::now(), self.tz), if c.open { tr("  ·  open") } else { "" }));
             text(pix, &self.fonts.bold, 14.0, &title, x + 16.0, pic.bottom() + 24.0, tone(TEXT_1), inner, s, 0.0);
             text(pix, &self.fonts.regular, 12.0, &state, x + 16.0, pic.bottom() + 42.0, tone(TEXT_3), inner, s, 0.0);
             let n = self.session().len();
-            let all = if n > 1 { format!("Restore all ({n})") } else { "Restore all".into() };
+            let all = if n > 1 { trf("Restore all ({})", &[&n.to_string()]) } else { tr("Restore all").into() };
             y = pic.bottom() + 58.0;
             self.button(pix, Rect::from_xywh(x + 16.0, y, inner, 44.0).unwrap(), &all, 0, Act::RestoreAll, a, ts);
-            self.button(pix, Rect::from_xywh(x + 16.0, y + 52.0, inner, 40.0).unwrap(), "Restore one", 1, Act::RestoreOne, a, ts);
-            let ai = if self.summarizing.is_some() { "Summarizing…" } else { "Summarize this session" };
+            self.button(pix, Rect::from_xywh(x + 16.0, y + 52.0, inner, 40.0).unwrap(), tr("Restore one"), 1, Act::RestoreOne, a, ts);
+            let ai = if self.summarizing.is_some() { tr("Summarizing…") } else { tr("Summarize this session") };
             self.button(pix, Rect::from_xywh(x + 16.0, y + 100.0, inner, 40.0).unwrap(), ai, 2, Act::Summarize, a, ts);
         }
 
@@ -732,14 +736,14 @@ impl Ui {
             self.closed.iter().filter_map(|id| self.cards.iter().find(|c| c.id == *id)).take(3).map(|c| (c.id, c.title.clone(), c.until)).collect();
         let closed_h = 56.0 + closed.len().max(1) as f32 * 44.0;
         section(pix, y, closed_h);
-        text(pix, &self.fonts.bold, 14.0, "Recently closed", x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
+        text(pix, &self.fonts.bold, 14.0, tr("Recently closed"), x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
         let kbd = "Super+Shift+T";
         let kw = measure(&self.fonts.regular, 12.0, kbd) + 12.0;
         let kr = Rect::from_xywh(x + SIDE - 16.0 - kw, y + 12.0, kw, 22.0).unwrap();
         pix.stroke_path(&rrect(kr, 6.0), &paint(LINE_STRONG.0, LINE_STRONG.1, LINE_STRONG.2, a), &Stroke { width: 1.0, ..Default::default() }, ts, None);
         text(pix, &self.fonts.regular, 12.0, kbd, kr.x() + 6.0, kr.y() + 15.0, tone(TEXT_2), kw, s, 0.0);
         if closed.is_empty() {
-            text(pix, &self.fonts.regular, 13.0, "Nothing closed yet", x + 16.0, y + 72.0, tone(TEXT_3), inner, s, 0.0);
+            text(pix, &self.fonts.regular, 13.0, tr("Nothing closed yet"), x + 16.0, y + 72.0, tone(TEXT_3), inner, s, 0.0);
         }
         for (n, (id, title, until)) in closed.into_iter().enumerate() {
             let row = Rect::from_xywh(x + 8.0, y + 44.0 + n as f32 * 44.0, SIDE - 16.0, 44.0).unwrap();
@@ -756,13 +760,13 @@ impl Ui {
         // Privacy.
         y += closed_h + 16.0;
         section(pix, y, 128.0);
-        text(pix, &self.fonts.bold, 14.0, "Privacy", x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
-        let note = if self.paused { "Recording is paused." } else { "Private windows and password apps are never recorded." };
+        text(pix, &self.fonts.bold, 14.0, tr("Privacy"), x + 16.0, y + 28.0, tone(TEXT_2), inner, s, 0.0);
+        let note = if self.paused { tr("Recording is paused.") } else { tr("Private windows and password apps are never recorded.") };
         text(pix, &self.fonts.regular, 12.0, note, x + 16.0, y + 50.0, tone(TEXT_3), inner, s, 0.0);
         let half = (inner - 8.0) / 2.0;
-        let pause = if self.paused { "Resume" } else { "Pause" };
+        let pause = if self.paused { tr("Resume") } else { tr("Pause") };
         self.button(pix, Rect::from_xywh(x + 16.0, y + 68.0, half, 44.0).unwrap(), pause, 1, Act::Pause, a, ts);
-        self.button(pix, Rect::from_xywh(x + 24.0 + half, y + 68.0, half, 44.0).unwrap(), "Delete this hour", 3, Act::DeleteHour, a, ts);
+        self.button(pix, Rect::from_xywh(x + 24.0 + half, y + 68.0, half, 44.0).unwrap(), tr("Delete this hour"), 3, Act::DeleteHour, a, ts);
     }
 
     fn card_x0(&self) -> f32 {

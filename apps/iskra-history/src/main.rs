@@ -12,6 +12,7 @@
 mod capture;
 mod gen;
 mod history;
+mod i18n;
 mod overlay;
 mod probe;
 mod store;
@@ -54,7 +55,7 @@ pub fn ask_ai(prompt: &str) -> Result<String, String> {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     match v["text"].as_str() {
         Some(t) => Ok(t.trim().to_string()),
-        None => Err("The AI could not answer. Set it up in the Hub's ask bar first.".into()),
+        None => Err(i18n::tr("The AI could not answer. Set it up in the Hub's ask bar first.").into()),
     }
 }
 
