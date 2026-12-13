@@ -2,6 +2,9 @@
 //! systemd-boot entry per snapshot (with the kernel and initramfs it was taken with, kept on the
 //! ESP), rollback, and hourly snapshots of /home. Design and layout: docs/ROLLBACK.md.
 
+mod i18n;
+
+use i18n::{tr, trf};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -441,14 +444,13 @@ fn sync_entries() -> R<()> {
             continue;
         }
         let id = r["id"].as_u64().unwrap_or(0);
-        let desc: String = r["description"].as_str().unwrap_or("").chars().take(48).collect();
         let name = format!("iskra-snap-{id}.conf");
         write_atomic(
             &format!("{ENTRIES}/{name}"),
             &format!(
-                "title Snapshot {id}, {}: {desc}\nsort-key {MAIN}-snap\nversion {id}\nlinux /{STORE}/{k}\ninitrd /{STORE}/{i}\n\
+                "title {}\nsort-key {MAIN}-snap\nversion {id}\nlinux /{STORE}/{k}\ninitrd /{STORE}/{i}\n\
                  options {} rootflags=subvol=@snapshots/{id} ro systemd.volatile=overlay systemd.mask=systemd-remount-fs.service\n",
-                r["when"].as_str().unwrap_or(""),
+                title(id, r["when"].as_str().unwrap_or(""), r["description"].as_str().unwrap_or("")),
                 base.join(" ")
             ),
         )?;
@@ -461,6 +463,20 @@ fn sync_entries() -> R<()> {
         }
     }
     Ok(())
+}
+
+/// The boot menu's line for a snapshot. Our own descriptions are translated (the records keep
+/// English); others (a pacman command line, the user's text) stay as they are.
+// ponytail: the Polish has no diacritics on purpose: firmware menu fonts often lack
+// them, so check that before rewording.
+fn title(id: u64, when: &str, desc: &str) -> String {
+    let desc = match desc {
+        "snapshot now" => tr("snapshot now").to_string(),
+        "as installed" => tr("as installed").to_string(),
+        "from Settings" => tr("from Settings").to_string(),
+        d => d.strip_prefix("before rollback to ").map_or_else(|| d.to_string(), |n| trf("before rollback to {}", &[n])),
+    };
+    trf("Snapshot {}, {}: {}", &[&id.to_string(), when, &desc.chars().take(48).collect::<String>()])
 }
 
 /// Boot assessment: the system's entry gets TRIES boots; systemd-bless-boot clears the counter
