@@ -1,5 +1,6 @@
 //! Decoding, editing and saving pictures, and their EXIF.
 
+use crate::i18n::tr;
 use cosmic::widget::image::Handle;
 use image::codecs::{gif, webp};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, RgbaImage, imageops};
@@ -142,7 +143,7 @@ fn svg(path: &Path) -> Result<RgbaImage, String> {
     let s = tree.size();
     let k = 2048. / s.width().max(s.height());
     let (w, h) = (((s.width() * k).ceil() as u32).max(1), ((s.height() * k).ceil() as u32).max(1));
-    let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("empty SVG")?;
+    let mut pm = tiny_skia::Pixmap::new(w, h).ok_or(tr("empty SVG"))?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pm.as_mut());
     let mut px = pm.take();
     for p in px.chunks_exact_mut(4) {
@@ -153,12 +154,12 @@ fn svg(path: &Path) -> Result<RgbaImage, String> {
             }
         }
     }
-    RgbaImage::from_raw(w, h, px).ok_or_else(|| "bad SVG raster".into())
+    RgbaImage::from_raw(w, h, px).ok_or_else(|| tr("bad SVG raster").into())
 }
 
 pub fn load(path: &Path) -> Result<Pic, String> {
     let frames = decode(path)?;
-    let (width, height) = frames.first().map(|(i, _)| i.dimensions()).ok_or("no frames")?;
+    let (width, height) = frames.first().map(|(i, _)| i.dimensions()).ok_or(tr("no frames"))?;
     let frames = frames
         .into_iter()
         .map(|(i, d)| {
@@ -249,7 +250,7 @@ pub fn save(path: &Path, ops: &[Op]) -> Result<PathBuf, String> {
                 g.set_repeat(gif::Repeat::Infinite).map_err(e)?;
                 g.encode_frames(frames.into_iter().map(|(i, d)| image::Frame::from_parts(i, 0, 0, image::Delay::from_saturating_duration(d)))).map_err(e)
             }
-            _ if frames.len() > 1 => Err("Saving animated WebP is not supported; the file was not changed".into()),
+            _ if frames.len() > 1 => Err(tr("Saving animated WebP is not supported; the file was not changed").into()),
             image::ImageFormat::Jpeg => {
                 let rgb = DynamicImage::ImageRgba8(frames.into_iter().next().unwrap().0).into_rgb8();
                 image::codecs::jpeg::JpegEncoder::new_with_quality(f, 92).encode_image(&rgb).map_err(e)

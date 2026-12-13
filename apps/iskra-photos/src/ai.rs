@@ -76,6 +76,24 @@ pub fn scratch(app: &str) -> PathBuf {
     d
 }
 
+/// This file's own strings, not an app's i18n.rs, so they work in every app that includes it.
+/// The values stay English for agents; only the panel shows them in Polish.
+fn shown(s: &str) -> String {
+    let polish = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.to_lowercase().starts_with("pl"));
+    if !polish {
+        return s.into();
+    }
+    match s {
+        "Asking the AI…" => "Pytam AI…".into(),
+        NO_KEY => "Dodaj klucz AI w Ustawienia › AI".into(),
+        "the AI's answer could not be read" => "Nie udało się odczytać odpowiedzi AI".into(),
+        _ => match s.strip_prefix("no answer from the AI: ") {
+            Some(e) => format!("Brak odpowiedzi od AI: {e}"),
+            None => s.into(),
+        },
+    }
+}
+
 /// The AI answer in a side panel: what was asked, then the answer (or why there is none).
 pub fn view<'a, M: 'a>(s: Option<&State>) -> cosmic::Element<'a, M> {
     use super::style;
@@ -83,9 +101,9 @@ pub fn view<'a, M: 'a>(s: Option<&State>) -> cosmic::Element<'a, M> {
     use cosmic::widget::{self, text};
     let (title, body, color) = match s {
         None => return widget::Space::new().into(),
-        Some(State::Asking(t)) => (*t, "Asking the AI…".to_string(), style::TEXT_3),
+        Some(State::Asking(t)) => (*t, shown("Asking the AI…"), style::TEXT_3),
         Some(State::Done(t, a)) => (*t, a.clone(), style::TEXT_1),
-        Some(State::Failed(t, e)) => (*t, e.clone(), style::DANGER),
+        Some(State::Failed(t, e)) => (*t, shown(e), style::DANGER),
     };
     let col = widget::column::with_capacity(2)
         .spacing(8)

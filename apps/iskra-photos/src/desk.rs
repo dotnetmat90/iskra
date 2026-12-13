@@ -1,5 +1,6 @@
 //! The desktop around a picture: the trash, the wallpaper (cosmic-bg), other apps for a file.
 
+use crate::i18n::{self, tr, trf};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,7 +14,7 @@ pub fn trash(p: &Path) -> Result<(), String> {
     let t = home().join(".local/share/Trash");
     let (files, info) = (t.join("files"), t.join("info"));
     std::fs::create_dir_all(&files).and_then(|_| std::fs::create_dir_all(&info)).map_err(|e| e.to_string())?;
-    let name = p.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
+    let name = p.file_name().ok_or(tr("no file name"))?.to_string_lossy().into_owned();
     let abs = std::path::absolute(p).map_err(|e| e.to_string())?;
     let enc: String = abs
         .to_string_lossy()
@@ -57,7 +58,7 @@ pub fn set_wallpaper(file: &Path) -> Result<(), String> {
     // cosmic-bg shows still JPEG/PNG/WebP/BMP/TIFF; a GIF, SVG or ICO left the desktop plain grey.
     let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if !["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"].contains(&ext.as_str()) {
-        return Err(format!("the desktop cannot show .{ext} pictures as wallpaper (use JPEG, PNG or WebP)"));
+        return Err(trf("the desktop cannot show .{} pictures as wallpaper (use JPEG, PNG or WebP)", &[&ext]));
     }
     let entry = format!(
         "(\n    output: \"all\",\n    source: Path({file:?}),\n    filter_by_theme: false,\n    rotation_frequency: 3600,\n    \
@@ -80,16 +81,18 @@ pub fn apps_for(mime: &str, me: &str) -> Vec<(String, String)> {
                 continue;
             }
             let (mut name, mut exec, mut mimes, mut hidden) = (None, None, "", false);
+            let mut name_pl = None;
             for l in s.lines().skip_while(|l| l.trim() != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('[')) {
                 match l.split_once('=') {
                     Some(("Name", v)) => name = Some(v),
+                    Some(("Name[pl]", v)) if i18n::polish() => name_pl = Some(v),
                     Some(("Exec", v)) => exec = Some(v),
                     Some(("MimeType", v)) => mimes = v,
                     Some(("NoDisplay" | "Hidden", "true")) => hidden = true,
                     _ => {}
                 }
             }
-            if let (Some(n), Some(x), false) = (name, exec, hidden)
+            if let (Some(n), Some(x), false) = (name_pl.or(name), exec, hidden)
                 && mimes.split(';').any(|m| m == mime)
                 && !out.iter().any(|(o, _)| o == n)
             {

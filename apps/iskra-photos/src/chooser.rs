@@ -78,6 +78,8 @@ impl Chooser {
             .spacing(8)
             .push(text::caption(self.dir.to_string_lossy().into_owned()))
             .push(widget::scrollable(list).height(Length::Fixed(380.)));
-        widget::dialog().title(title).control(body).secondary_action(button::standard("Cancel").on_press(f(Pick::Cancel))).into()
+        // Not an app's i18n.rs: several apps include this file.
+        let pl = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.to_lowercase().starts_with("pl"));
+        widget::dialog().title(title).control(body).secondary_action(button::standard(if pl { "Anuluj" } else { "Cancel" }).on_press(f(Pick::Cancel))).into()
     }
 }

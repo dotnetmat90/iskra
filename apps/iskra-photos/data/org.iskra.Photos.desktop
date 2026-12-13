@@ -10,6 +10,7 @@ Exec=iskra-photos %f
 Icon=image-viewer
 Categories=Graphics;Viewer;Photography;
 Keywords=photo;picture;image;viewer;slideshow;zdjęcia;obraz;
+Keywords[pl]=zdjęcie;zdjęcia;obraz;obrazy;obrazek;przeglądarka;pokaz slajdów;galeria;photo;picture;image;
 MimeType=image/png;image/jpeg;image/webp;image/gif;image/tiff;image/bmp;image/vnd.microsoft.icon;image/svg+xml;
 StartupNotify=true
 StartupWMClass=org.iskra.Photos
