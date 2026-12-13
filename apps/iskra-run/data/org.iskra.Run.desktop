@@ -10,5 +10,6 @@ Exec=iskra-run open %f
 Icon=wine
 Categories=System;Emulator;
 Keywords=windows;exe;msi;wine;
+Keywords[pl]=windows;exe;msi;wine;programy;gry;instalator;instalacja;
 MimeType=application/x-ms-dos-executable;application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-installer;
 StartupNotify=true

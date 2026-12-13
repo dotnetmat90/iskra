@@ -598,8 +598,9 @@ pub fn write_launcher(app: &App) -> Res<()> {
     for (i, e) in app.entries.iter().enumerate() {
         let wm = Path::new(&e.exe).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nComment=Windows app ({}), with Iskra Run\nExec={me} run {} {i}\nIcon={}\nCategories=Wine;\nStartupWMClass={wm}\nX-Iskra-Run={}\n",
+            "[Desktop Entry]\nType=Application\nName={}\nComment=Windows app ({}), with Iskra Run\nComment[pl]=Program Windows ({}), przez Iskra Run\nExec={me} run {} {i}\nIcon={}\nCategories=Wine;\nStartupWMClass={wm}\nX-Iskra-Run={}\n",
             esc(&e.name),
+            esc(&app.name),
             esc(&app.name),
             app.id,
             e.icon.clone().unwrap_or_else(|| "wine".into()),

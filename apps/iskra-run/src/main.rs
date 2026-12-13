@@ -2,6 +2,7 @@
 //! <file>` is what a double click on an .exe/.msi runs; the rest is a JSON CLI for AI agents.
 
 mod core;
+mod i18n;
 mod ui;
 
 use serde_json::{json, Value};
