@@ -2,6 +2,7 @@
 //! iskra-agent, the launcher). See docs/GPU.md.
 
 mod gui;
+mod i18n;
 
 use iskra_hw::{self as hw, Gpu, Nvidia};
 use serde_json::json;

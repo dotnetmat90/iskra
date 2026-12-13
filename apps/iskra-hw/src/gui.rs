@@ -5,6 +5,8 @@
 #[path = "../../iskra-photos/src/style.rs"]
 mod style;
 
+use crate::i18n::{tr, trf};
+
 use cosmic::app::Task;
 use cosmic::iced::Length;
 use cosmic::widget::{self, button, settings, text};
@@ -72,22 +74,24 @@ impl cosmic::Application for Ui {
                         .args(["iskra-hw", "apply", "--nvidia", arg])
                         .args(&pci)
                         .output()
-                        .map_err(|e| format!("pkexec: {e}"))
+                        .map_err(|e| trf("Could not change the driver: {}", &[&format!("pkexec: {e}")]))
                         .and_then(|o| {
                             let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
                             let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
                             match (o.status.success(), v["error"].as_str(), o.status.code()) {
                                 (true, _, _) => Ok(v["reboot"].as_bool().unwrap_or(false)),
-                                (false, Some(e), _) => Err(e.to_string()),
+                                // The command's own words are English: say in the user's language what failed.
+                                (false, Some(e), _) if e.contains("(offline?") => Err(trf("Offline? Connect to the internet, run `sudo pacman -Syu` and try again.\n{}", &[e])),
+                                (false, Some(e), _) => Err(trf("Could not change the driver: {}", &[e])),
                                 // pkexec: 126 the password dialog was dismissed, 127 not authorized.
-                                (false, None, Some(126)) => Err("Cancelled.".into()),
-                                (false, None, _) if !stderr.is_empty() => Err(stderr),
-                                (false, None, _) => Err("Not authorized.".into()),
+                                (false, None, Some(126)) => Err(tr("Cancelled.").into()),
+                                (false, None, _) if !stderr.is_empty() => Err(trf("Could not change the driver: {}", &[&stderr])),
+                                (false, None, _) => Err(tr("Not authorized.").into()),
                             }
                         });
                     let _ = tx.send(r);
                 });
-                return cosmic::task::future(async move { Msg::Done(rx.await.unwrap_or(Err("stopped".into()))) });
+                return cosmic::task::future(async move { Msg::Done(rx.await.unwrap_or(Err(tr("The change was interrupted.").into()))) });
             }
             Msg::Done(r) => {
                 self.busy = false;
@@ -105,14 +109,15 @@ impl cosmic::Application for Ui {
 
     fn view(&self) -> Element<'_, Msg> {
         let sp = cosmic::theme::spacing();
-        let mut page = widget::Column::new().spacing(sp.space_m).push(text::title2("Drivers"));
+        let mut page = widget::Column::new().spacing(sp.space_m).push(text::title2(tr("Drivers")));
 
-        let mut list = settings::section().title("Graphics");
+        let mut list = settings::section().title(tr("Graphics"));
         for g in &self.gpus {
-            let role = if hw::hybrid(&self.gpus) { if g.boot_vga { " · runs the desktop" } else { " · for apps you choose" } } else { "" };
-            list = list.add(settings::item::builder(g.label()).description(format!(
-                "Driver in use: {}{role}",
-                g.driver.as_deref().unwrap_or("none")
+            let role = if hw::hybrid(&self.gpus) { if g.boot_vga { tr(" · runs the desktop") } else { tr(" · for apps you choose") } } else { "" };
+            let label = g.label().replacen("Other ", &format!("{} ", tr("Other")), 1);
+            list = list.add(settings::item::builder(label).description(trf(
+                "Driver in use: {}{}",
+                &[g.driver.as_deref().unwrap_or(tr("none")), role],
             )).control(widget::Space::new().width(1)));
         }
         page = page.push(list);
@@ -120,34 +125,34 @@ impl cosmic::Application for Ui {
         if hw::default_nvidia(&self.gpus).is_some() {
             let turing = self.gpus.iter().any(Gpu::nvidia_turing_plus);
             let mut nv = settings::section().title("NVIDIA");
-            let prop = settings::item::builder("NVIDIA driver (nvidia-open, proprietary)").description(if turing {
-                "Recommended. Best performance and power saving, CUDA and NVENC. Graphics libraries by NVIDIA."
+            let prop = settings::item::builder(tr("NVIDIA driver (nvidia-open, proprietary)")).description(if turing {
+                tr("Recommended. Best performance and power saving, CUDA and NVENC. Graphics libraries by NVIDIA.")
             } else {
-                "Not available: NVIDIA's current driver supports GeForce GTX 16xx / RTX 20xx (Turing) and newer."
+                tr("Not available: NVIDIA's current driver supports GeForce GTX 16xx / RTX 20xx (Turing) and newer.")
             });
             nv = if turing { nv.add(prop.radio(Nvidia::Proprietary, self.picked, Msg::Choose)) } else { nv.add(prop.control(widget::Space::new().width(1))) };
             nv = nv.add(
-                settings::item::builder("Open-source driver (Nouveau + NVK, Mesa)")
-                    .description("Fully open. Slower on older cards; no CUDA.")
+                settings::item::builder(tr("Open-source driver (Nouveau + NVK, Mesa)"))
+                    .description(tr("Fully open. Slower on older cards; no CUDA."))
                     .radio(Nvidia::Open, self.picked, Msg::Choose),
             );
             page = page.push(nv);
-            let label = if self.busy { "Applying…" } else { "Apply changes" };
+            let label = if self.busy { tr("Applying…") } else { tr("Apply changes") };
             let can = !self.busy && self.picked != self.current;
             page = page.push(button::suggested(label).on_press_maybe(can.then_some(Msg::Apply)));
         } else {
-            page = page.push(text::body("AMD and Intel graphics use the open-source Mesa drivers, which are built in. There is nothing to choose."));
+            page = page.push(text::body(tr("AMD and Intel graphics use the open-source Mesa drivers, which are built in. There is nothing to choose.")));
         }
         match &self.result {
             Some(Ok(true)) => {
-                page = page.push(text::heading("Done. Restart to use the new driver.")).push(button::standard("Restart now").on_press(Msg::Reboot))
+                page = page.push(text::heading(tr("Done. Restart to use the new driver."))).push(button::standard(tr("Restart now")).on_press(Msg::Reboot))
             }
-            Some(Ok(false)) => page = page.push(text::heading("Done. Nothing else to do.")),
+            Some(Ok(false)) => page = page.push(text::heading(tr("Done. Nothing else to do."))),
             Some(Err(e)) => page = page.push(text::heading(format!("⚠ {e}"))),
             None => {}
         }
         if hw::hybrid(&self.gpus) {
-            page = page.push(text::body("To run an app on the discrete GPU, right-click it in the taskbar: \"Run on discrete GPU\"."));
+            page = page.push(text::body(tr("To run an app on the discrete GPU, right-click it in the taskbar: \"Run on discrete GPU\".")));
         }
         widget::container(widget::scrollable(page).id(widget::Id::new("drivers")))
             .padding(sp.space_l)

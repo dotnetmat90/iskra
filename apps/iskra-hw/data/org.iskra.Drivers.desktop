@@ -7,4 +7,5 @@ Comment[pl]=Sterowniki grafiki: NVIDIA lub otwarte
 Exec=iskra-hw
 Icon=jockey
 Keywords=nvidia;amd;intel;gpu;graphics;driver;nouveau;additional;
+Keywords[pl]=nvidia;amd;intel;gpu;grafika;karta graficzna;sterownik;sterowniki;nouveau;dodatkowe;
 Categories=Settings;System;
