@@ -42,8 +42,6 @@ const CARD_ROWS: usize = 8;
 const PINNED: [Kind; 5] = [Kind::Files, Kind::Web, Kind::Terminal, Kind::Editor, Kind::Settings];
 /// How long an app may take to open its window before the dock stops waiting for it.
 const STARTING: Duration = Duration::from_secs(45);
-/// The taskbar's start button and search box, before the apps.
-const START_W: u32 = 48;
 /// The corners of popups and cards.
 const POPUP_R: u32 = 8;
 /// The top bar, as macOS has it: the active app, CPU and memory, and the busiest processes.
@@ -1058,7 +1056,7 @@ impl App {
 
     /// Where something `w` wide starts, centred above tile `n` but on the screen.
     fn above_tile(&self, n: usize, w: u32) -> i32 {
-        let middle = (START_W + n as u32 * (PILL_W + PILL_GAP) + PILL_W / 2) as i32;
+        let middle = (self.config.size + n as u32 * (PILL_W + PILL_GAP) + PILL_W / 2) as i32;
         (middle - w as i32 / 2).min(self.screen.0 as i32 - w as i32).max(0)
     }
 
@@ -1640,7 +1638,8 @@ impl App {
                 }
             })
             .on_press(Message::Toggle(Popup::Launcher));
-        let start = mouse_area(container(spark).center_x(START_W as f32).center_y(size)).on_right_press(Message::Toggle(Popup::Power));
+        // As wide as the bar is tall: the same margin on all four sides.
+        let start = mouse_area(container(spark).center_x(size).center_y(size)).on_right_press(Message::Toggle(Popup::Power));
 
         let pills = Row::with_children(self.tiles().iter().enumerate().map(|(n, tile)| {
             let (handle, name, windows) = self.describe(tile);
