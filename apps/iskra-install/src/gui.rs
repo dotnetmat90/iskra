@@ -602,7 +602,15 @@ impl Ui {
                     ),
                     Some(Ok(())) => (
                         self.t("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.").into(),
-                        widget::Space::new().into(),
+                        // Secure Boot on: MokManager's one question at the next start (docs/SECURE-BOOT.md).
+                        match std::fs::read_to_string(ii::MOK_CODE) {
+                            Ok(code) => col()
+                                .spacing(8)
+                                .push(text(self.t("Secure Boot is on. At the next start a blue screen asks once to trust this computer's key: choose “Enroll MOK”, “Continue”, “Yes”, type this code and choose “Reboot”.")).size(14))
+                                .push(text(code.trim().to_string()).size(28).class(cosmic::theme::Text::Color(TEXT_1)))
+                                .into(),
+                            Err(_) => widget::Space::new().into(),
+                        },
                     ),
                     Some(Err(e)) => (
                         self.tr_err(e),
@@ -973,6 +981,7 @@ const PL: &[(&str, &str)] = &[
     ("Check everything. \"Install now\" starts writing to the disk; it cannot be undone.", "Sprawdź wszystko. „Zainstaluj teraz” zaczyna zapis na dysku; tego nie da się cofnąć."),
     ("This takes a few minutes. Do not turn the computer off.", "To potrwa kilka minut. Nie wyłączaj komputera."),
     ("Iskra Linux is installed", "Iskra Linux jest zainstalowany"),
+    ("Secure Boot is on. At the next start a blue screen asks once to trust this computer's key: choose “Enroll MOK”, “Continue”, “Yes”, type this code and choose “Reboot”.", "Secure Boot jest włączony. Przy następnym uruchomieniu niebieski ekran raz poprosi o zaufanie kluczowi tego komputera: wybierz „Enroll MOK”, „Continue”, „Yes”, wpisz ten kod i wybierz „Reboot”."),
     ("Remove the installation medium (or in UTM, the live image's drive), then restart. Snapshot 1, \"as installed\", is in the boot menu.", "Wyjmij nośnik instalacyjny (w UTM: odłącz dysk z obrazem live) i uruchom komputer ponownie. Migawka 1, „as installed”, jest w menu startowym."),
     ("The installation stopped", "Instalacja została przerwana"),
     ("The disk may be partly written. Fix the cause and install again.", "Dysk mógł zostać częściowo zapisany. Usuń przyczynę i zainstaluj ponownie."),

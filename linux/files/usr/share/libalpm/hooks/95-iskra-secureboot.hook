@@ -1,0 +1,15 @@
+# After mkinitcpio has copied a new kernel to /boot (90-mkinitcpio-install.hook) and before
+# iskra-snap arms the fallback (zz-): sign it and systemd-boot with this computer's key, so the PC
+# still starts with Secure Boot on (iskra-secureboot, docs/SECURE-BOOT.md). Without a key it does nothing.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/systemd/boot/efi/systemd-boot*.efi
+Target = usr/share/iskra/secureboot/*
+
+[Action]
+Description = Signing the kernel and systemd-boot for Secure Boot...
+When = PostTransaction
+Exec = /usr/bin/iskra-secureboot sign

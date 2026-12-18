@@ -33,7 +33,8 @@ writes.)
 
 ## Write it to a stick
 
-Turn Secure Boot off first (ASUS: F2 → Security → Secure Boot Control → Disabled), then:
+Secure Boot can stay on (x86_64, docs/SECURE-BOOT.md): at the first start a blue screen asks once to
+enrol `ISKRA.cer` from the stick. Then:
 
 - **Windows:** Rufus. Pick the image, partition scheme GPT, target UEFI (non-CSM). When Rufus
   asks, choose **DD Image mode** (not ISO mode). Everything on the stick is erased.
@@ -50,9 +51,10 @@ works unchanged: `linux/build-image.sh` makes the same btrfs layout for both edi
 
 ## Before you start (PCs)
 
-- **Secure Boot must be off.** Iskra's boot loader and kernel aren't signed yet, so with Secure
-  Boot on the firmware won't start the stick. On ASUS laptops: F2 at power-on → Security →
-  Secure Boot Control → Disabled. (Signing is decision D4 in docs/SONNET-PLAN.md.)
+- **Secure Boot can stay on.** The stick starts through a Microsoft-signed shim. On a new PC a
+  blue screen (MokManager) asks once to trust Iskra's key, and once more after the install for
+  this computer's own key. Some newer PCs also need "Allow Microsoft 3rd-party UEFI CA" switched on
+  in the BIOS. docs/SECURE-BOOT.md has the steps.
 - **x86_64 status (2026-12-09):** the x86_64 image is still ext4, so `build-live.sh` can't make an
   x86_64 live medium from it yet. Tasks T1.1–T1.4 in docs/SONNET-PLAN.md fix that. The arm64 path
   works and is tested.

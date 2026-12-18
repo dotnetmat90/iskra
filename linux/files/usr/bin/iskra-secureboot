@@ -1,0 +1,75 @@
+#!/bin/bash
+# Secure Boot for Iskra Linux on PCs (docs/SECURE-BOOT.md). The firmware starts shim (signed by
+# Microsoft, from Fedora), shim starts systemd-boot, systemd-boot starts the kernel: both of those
+# are signed with this computer's own key, which shim trusts once it is enrolled (MokManager).
+#
+#   iskra-secureboot setup        make this computer's key (if there is none), then sign
+#   iskra-secureboot sign         sign systemd-boot and the kernels, put shim in front (pacman hook)
+#   iskra-secureboot enroll [CER] queue the key for MokManager; prints the code it will ask for
+#   iskra-secureboot keygen DIR NAME   a new key and certificate in DIR (db.key, db.crt, db.der)
+#   iskra-secureboot status
+#
+# ISKRA_SB_KEYS (default /etc/iskra/secureboot), ISKRA_ESP and ISKRA_BOOT override the folders
+# (build-live.sh signs the live medium with them). No key: sign does nothing.
+set -euo pipefail
+KEYS=${ISKRA_SB_KEYS:-/etc/iskra/secureboot}
+SHIM=/usr/share/iskra/secureboot
+SBSIGN=/usr/lib/systemd/systemd-sbsign
+SDBOOT=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+# The ESP: /efi when Iskra shares Windows' ESP (the installer's "alongside"), else /boot.
+ESP=${ISKRA_ESP:-$( [ -d /efi/EFI ] && echo /efi || echo /boot )}
+BOOT=${ISKRA_BOOT:-/boot}
+
+keygen() {
+    install -d -m 700 "$1"
+    openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -sha256 -days 36500 \
+        -subj "/CN=$2/" -keyout "$1/db.key" -out "$1/db.crt" 2>/dev/null
+    openssl x509 -in "$1/db.crt" -outform DER -out "$1/db.der"
+    chmod 600 "$1/db.key"
+}
+
+signed() {  # signed SRC DST: DST is SRC signed with this computer's key, replaced in one step
+    "$SBSIGN" sign --private-key="$KEYS/db.key" --certificate="$KEYS/db.crt" --output="$2.new" "$1" >/dev/null
+    mv -f "$2.new" "$2"
+}
+
+sign() {
+    [ -f "$KEYS/db.key" ] || exit 0
+    [ -f "$SHIM/shimx64.efi" ] || { echo "iskra-secureboot: no shim in $SHIM" >&2; exit 1; }
+    # Kernels: from the package, as mkinitcpio copies them (vmlinuz-<pkgbase>).
+    for k in /usr/lib/modules/*/vmlinuz; do
+        [ -f "$k" ] && [ -f "${k%/vmlinuz}/pkgbase" ] || continue
+        signed "$k" "$BOOT/vmlinuz-$(cat "${k%/vmlinuz}/pkgbase")"
+    done
+    # shim in systemd-boot's place: "Linux Boot Manager" (bootctl's boot entry) and the fallback
+    # EFI/BOOT/BOOTX64.EFI both start shim, which starts grubx64.efi next to it (systemd-boot).
+    # EFI/BOOT is left alone when another system's loader is there.
+    for d in "$ESP/EFI/systemd" "$ESP/EFI/BOOT"; do
+        if [ "$d" = "$ESP/EFI/systemd" ]; then f="$d/systemd-bootx64.efi"; else f="$d/BOOTX64.EFI"; fi
+        [ -d "$d" ] || continue
+        [ -f "$f" ] && ! cmp -s "$f" "$SHIM/shimx64.efi" && ! grep -qa 'systemd-boot' "$f" && continue
+        signed "$SDBOOT" "$d/grubx64.efi"
+        cp -f "$SHIM/mmx64.efi" "$d/mmx64.efi"
+        cp -f "$SHIM/shimx64.efi" "$f"
+    done
+    sync
+}
+
+enroll() {
+    local cer=${1:-$KEYS/db.der} code
+    # MokManager asks for this code once, at the next start. Digits only: any keyboard layout.
+    code=$(od -An -N8 -tu1 /dev/urandom | tr -s ' ' '\n' | grep . | awk '{printf "%d", $1 % 10}')
+    mokutil --import "$cer" --hash-file <(mokutil --generate-hash="$code") >/dev/null
+    echo "$code"
+}
+
+case "${1:-}" in
+    setup) [ -f "$KEYS/db.key" ] || keygen "$KEYS" "Iskra Linux $(cat /etc/machine-id 2>/dev/null | cut -c1-8)"; sign ;;
+    sign) sign ;;
+    enroll) enroll "${2:-}" ;;
+    keygen) keygen "$2" "$3" ;;
+    status)
+        mokutil --sb-state 2>/dev/null || echo "Secure Boot state unknown (no EFI variables)"
+        [ -f "$KEYS/db.der" ] && { echo "This computer's key: $KEYS/db.der"; mokutil --test-key "$KEYS/db.der" 2>/dev/null || true; } || echo "No key yet (iskra-secureboot setup)" ;;
+    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

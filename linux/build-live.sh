@@ -40,6 +40,24 @@ install -Dm644 "$REPO/apps/iskra-install/data/org.iskra.Install.desktop" "$S/usr
 if [ -n "${ISKRA_INSTALL:-}" ]; then install -Dm755 "$ISKRA_INSTALL" "$S/usr/bin/iskra-install"; fi
 [ -x "$S/usr/bin/iskra-install" ] || { echo "no /usr/bin/iskra-install in the image: build it (ib iskra-install) and set ISKRA_INSTALL" >&2; exit 1; }
 
+# x86_64: Secure Boot (docs/SECURE-BOOT.md). shim starts systemd-boot and the kernel signed with the
+# live key: ISKRA_SB_KEYS=<folder with db.key, db.crt, db.der> for a release, else a test key made
+# once next to the output and reused. Its certificate goes on the ESP as ISKRA.cer, for MokManager's
+# "Enroll key from disk". The key never enters the image: it is on a tmpfs while signing.
+if [ -f "$S/usr/share/iskra/secureboot/shimx64.efi" ]; then
+    K=${ISKRA_SB_KEYS:-$(dirname "$OUT")/iskra-sb-live-test}
+    if [ ! -f "$K/db.key" ]; then
+        bash "$HERE/files/usr/bin/iskra-secureboot" keygen "$K" "Iskra Linux live (test key)"
+        echo "build-live.sh: made a TEST key in $K; set ISKRA_SB_KEYS for a release" >&2
+    fi
+    mount "$ESP" "$S/boot"
+    mkdir -p "$S/mnt/iskra-sb"; mount -t tmpfs -o mode=700 tmpfs "$S/mnt/iskra-sb"
+    cp "$K/db.key" "$K/db.crt" "$S/mnt/iskra-sb/"
+    arch-chroot "$S" env ISKRA_SB_KEYS=/mnt/iskra-sb ISKRA_ESP=/boot iskra-secureboot sign
+    cp "$K/db.der" "$S/boot/ISKRA.cer"
+    umount "$S/mnt/iskra-sb" "$S/boot"; rmdir "$S/mnt/iskra-sb"
+fi
+
 # The image's snapshot 1 is of no use on a live medium; the installer takes its own.
 for s in "$MNT"/@snapshots/*; do
     [ -d "$s" ] && btrfs -q subvolume delete "$s"

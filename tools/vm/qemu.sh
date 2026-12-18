@@ -5,6 +5,7 @@
 #   NAME.qmp (screenshots: tools/vm/shot.sh), NAME.serial, NAME.qemu.log. Prints the QEMU pid.
 # Example: tools/vm/qemu.sh x86_64 live -drive file=live.img,format=raw,if=virtio,readonly=on \
 #            -drive file=disk.qcow2,format=qcow2,if=virtio
+# SECBOOT=1 (x86_64): Secure Boot on, Microsoft's keys enrolled. MEM, CPUS, VGA, VMDIR as below.
 set -eu
 ARCH=$1; N=$2; shift 2; W=${VMDIR:-/home/mattryznar/scratch/vm}; mkdir -p "$W"
 common=(-m "${MEM:-4096}" -smp "${CPUS:-4}" -device qemu-xhci -device usb-kbd -device usb-tablet
@@ -16,11 +17,15 @@ case $ARCH in
           cmd=(qemu-system-aarch64 -M virt -accel tcg,thread=multi -cpu max,pauth-impdef=on
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd
             -drive "if=pflash,format=raw,file=$W/$N.vars" -device virtio-gpu-pci) ;;
-  x86_64) [ -f "$W/$N.vars" ] || cp /usr/share/OVMF/OVMF_VARS_4M.fd "$W/$N.vars"
+  x86_64) # SECBOOT=1: Secure Boot on, with Microsoft's keys enrolled (as a PC from the shop).
+          if [ -n "${SECBOOT:-}" ]; then code=OVMF_CODE_4M.secboot.fd vars=OVMF_VARS_4M.ms.fd m=q35,smm=on
+            sb=(-global driver=cfi.pflash01,property=secure,value=on)
+          else code=OVMF_CODE_4M.fd vars=OVMF_VARS_4M.fd m=q35 sb=(); fi
+          [ -f "$W/$N.vars" ] || cp "/usr/share/OVMF/$vars" "$W/$N.vars"
           # An x86 guest on an arm64 host: multi-threaded TCG does not keep x86's memory ordering
           # (cosmic-comp segfaults every few minutes), so one TCG thread.
-          cmd=(qemu-system-x86_64 -machine q35 -accel tcg,thread=single -cpu max
-            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
+          cmd=(qemu-system-x86_64 -machine "$m" "${sb[@]}" -accel tcg,thread=single -cpu max
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/$code
             -drive "if=pflash,format=raw,file=$W/$N.vars" -device "${VGA:-VGA}") ;;
   *) echo "ARCH: arm64 or x86_64" >&2; exit 2 ;;
 esac

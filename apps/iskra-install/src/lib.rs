@@ -49,6 +49,9 @@ const RUN: &str = "/run/iskra-install";
 const MAPPER: &str = "iskra-root";
 /// The live medium's boot entry (linux/build-live.sh); its linux/initrd lines name the kernel.
 const LIVE_ENTRY: &str = "loader/entries/iskra-live.conf";
+/// The code MokManager asks for at the first start (Secure Boot on): written after a successful
+/// install, shown on the window's last page. Not a secret beyond that one start.
+pub const MOK_CODE: &str = "/run/iskra-mok-code";
 
 // --- what can be chosen ------------------------------------------------------------------------
 
@@ -595,6 +598,18 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
         }
     }
 
+    // Secure Boot (docs/SECURE-BOOT.md), on a PC: a key of this computer's own signs systemd-boot
+    // and the kernel, and shim (signed by Microsoft) starts them. With Secure Boot on, the key is
+    // queued for MokManager, which asks for MOK_CODE once at the next start; the window shows it.
+    let _ = fs::remove_file(MOK_CODE);
+    if Path::new(&format!("{root}/usr/share/iskra/secureboot/shimx64.efi")).exists() {
+        chroot(&root, &["iskra-secureboot", "setup"], None)?;
+        if secure_boot_on() {
+            let code = sh("iskra-secureboot", &["enroll", &format!("{root}/etc/iskra/secureboot/db.der")], None)?;
+            fs::write(MOK_CODE, code.trim()).map_err(|e| format!("{MOK_CODE}: {e}"))?;
+        }
+    }
+
     // Snapshot 1, "as installed", with its boot entry (iskra-snap, docs/ROLLBACK.md).
     step("snapshot", 0.0);
     chroot(&root, &["iskra-snap", "create", "--desc", "as installed"], None)?;
@@ -604,6 +619,11 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     let _ = sh("sync", &[], None);
     step("finish", 1.0);
     Ok(())
+}
+
+/// The firmware's SecureBoot variable: 4 bytes of attributes, then 1 when Secure Boot is on.
+fn secure_boot_on() -> bool {
+    fs::read("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c").is_ok_and(|v| v.get(4) == Some(&1))
 }
 
 /// Unmount everything this installer mounted and close the LUKS volume.

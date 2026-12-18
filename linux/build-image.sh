@@ -58,6 +58,18 @@ chmod 755 "$MNT"  # the tarball leaves / at 555
 # Our files: the session, key bindings, wallpaper, COSMIC apps in Iskra's colours.
 # Owned by root, and without touching the modes of /, /etc or /usr.
 tar -C "$HERE/files" --owner=0 --group=0 -cf - . | tar -C "$MNT" --no-overwrite-dir -xpf -
+# x86_64: Secure Boot (docs/SECURE-BOOT.md). Fedora's shim, signed by Microsoft (UEFI CA 2011 and
+# 2023), and its MokManager: iskra-secureboot puts them in front of systemd-boot. Pinned: the package's
+# SHA-256 is checked before anything is unpacked.
+if [ "$ARCH" = x86_64 ]; then
+    SHIM_V=16.1-7 SHIM_SHA=0a119f3488e5da27ca55c1864ee8e131afa5ecf27689385ba09b805eb00dd608
+    SHIM_RPM="${PKGCACHE:-/var/tmp}/shim-x64-$SHIM_V.x86_64.rpm"
+    [ -f "$SHIM_RPM" ] || { mkdir -p "$(dirname "$SHIM_RPM")"; curl -sfL -o "$SHIM_RPM.part" "https://kojipkgs.fedoraproject.org/packages/shim/${SHIM_V%-*}/${SHIM_V#*-}/x86_64/shim-x64-$SHIM_V.x86_64.rpm" && mv "$SHIM_RPM.part" "$SHIM_RPM"; }
+    echo "$SHIM_SHA  $SHIM_RPM" | sha256sum -c --quiet
+    SHIM_T=$(mktemp -d); bsdtar -xf "$SHIM_RPM" -C "$SHIM_T"
+    for f in shimx64.efi mmx64.efi; do install -Dm644 "$SHIM_T/usr/lib/efi/shim/$SHIM_V/EFI/fedora/$f" "$MNT/usr/share/iskra/secureboot/$f"; done
+    rm -rf "$SHIM_T"
+fi
 # As user settings: /usr/share/cosmic holds the packages' own defaults (pacman refuses to overwrite).
 # The sources: the panel laid out as in the cookbook (its Cargo.toml patches by relative path),
 # the agent API and dictation as they are.
@@ -92,7 +104,7 @@ if [ "$ARCH" = x86_64 ]; then
     PAC="pacman --disable-sandbox"  # pacman's Landlock sandbox fails on kernels without Landlock (OrbStack's, for one)
     KEYRING=archlinux
     # The bootstrap has no kernel: linux + mkinitcpio, the Intel/AMD microcode for PCs, GPU drivers and firmware.
-    PACKAGES='linux mkinitcpio intel-ucode amd-ucode linux-firmware vulkan-radeon vulkan-intel vulkan-nouveau intel-media-driver sof-firmware wireless-regdb wine wine-mono wine-gecko xorg-xwayland'
+    PACKAGES='linux mkinitcpio intel-ucode amd-ucode linux-firmware vulkan-radeon vulkan-intel vulkan-nouveau intel-media-driver sof-firmware wireless-regdb mokutil wine wine-mono wine-gecko xorg-xwayland'
     # Wine's own wine.desktop opens any .exe without asking (Iskra Run asks first): never installed.
     PRE='sed -i "s|^#NoExtract *=.*|NoExtract = usr/share/applications/wine.desktop|" /etc/pacman.conf'
     TOOLCHAIN='rust pkgconf'; CARGOENV=''
