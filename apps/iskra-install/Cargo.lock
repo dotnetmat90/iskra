@@ -1412,6 +1412,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "enumn"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f9ed6b3789237c8a0c1c505af1c7eb2c560df6186f01b098c3a1064ea532f38"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2606,11 +2617,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "iskra-hw"
+version = "0.1.0"
+dependencies = [
+ "libcosmic",
+ "serde",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "iskra-install"
 version = "0.1.0"
 dependencies = [
  "fatfs",
+ "iskra-hw",
  "libcosmic",
+ "nt-hive",
  "serde",
  "serde_json",
 ]
@@ -3321,6 +3344,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cbd044e85df3d939d8e32a1c35a3b737c7d0a4eeb7acd737bd207644e00f4e5f"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "nt-hive"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39f2d1dac9c1dd47ef51de60ff6794e2e163272124489bc93ec7b6a63348bbe9"
+dependencies = [
+ "bitflags 2.13.2",
+ "enumn",
+ "memoffset",
+ "thiserror 2.0.21",
+ "zerocopy",
 ]
 
 [[package]]

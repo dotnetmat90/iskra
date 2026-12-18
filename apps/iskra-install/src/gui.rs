@@ -11,6 +11,8 @@ use cosmic::app::Task;
 use cosmic::iced::{Alignment, Background, Color, Length};
 use cosmic::widget::{self, button, text};
 use cosmic::{executor, ApplicationExt, Core, Element};
+use iskra_install::detect::Detected;
+use iskra_install::suggest::{self as sg, Layout, Why};
 use iskra_install::{self as ii, size_text, Config, Disk, Plan};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -72,8 +74,13 @@ enum Msg {
     Next,
     Install,
     Quick,
-    Progress(String, u32),
-    Finished(Result<(), String>),
+    /// What this PC has (T14.1), found in the background as the window opens.
+    Detected(Box<Detected>),
+    Layout(Layout),
+    Bring(usize, bool),
+    /// From the install job with this number; an older (cancelled) job's are ignored.
+    Progress(u64, String, u32),
+    Finished(u64, Result<(), String>),
     Reboot,
     Opened(cosmic::iced::window::Id),
 }
@@ -98,6 +105,14 @@ struct Ui {
     error: Option<String>,
     progress: (String, u32),
     result: Option<Result<(), String>>,
+    detected: Option<Detected>,
+    layout: Layout,
+    /// Quick install's folders to bring over: (name, size, ticked, their Windows paths).
+    bring: Vec<(String, u64, bool, Vec<String>)>,
+    /// The running install job's number, and its stdin while it waits for the account (T14.3:
+    /// partitioning and the copy start once the disk is confirmed). Dropping it stops the job.
+    job: u64,
+    early: Option<std::process::ChildStdin>,
 }
 
 impl Ui {
@@ -165,6 +180,90 @@ impl Ui {
         }
     }
 
+    /// The Windows on the chosen disk.
+    fn windows(&self) -> Option<ii::windows::Windows> {
+        self.detected.as_ref()?.windows.iter().find(|w| w.disk == self.cfg.disk).cloned()
+    }
+
+    /// Quick install's choices from the rules (T14.2), for `disk` or the obvious one.
+    fn suggest(&mut self, disk: Option<&str>) {
+        self.stop_early();
+        let Some(d) = &self.detected else { return };
+        let s = sg::suggest(d, disk);
+        self.cfg.disk = s.disk.unwrap_or_default();
+        self.layout = s.layout;
+        self.set_bring(s.bring);
+    }
+
+    /// One tick per folder name (every Windows user's Documents together), all ticked.
+    fn set_bring(&mut self, folders: Vec<ii::windows::Folder>) {
+        self.bring.clear();
+        for f in folders {
+            match self.bring.iter_mut().find(|b| b.0 == f.name) {
+                Some(b) => {
+                    b.1 += f.size;
+                    b.3.push(f.path);
+                }
+                None => self.bring.push((f.name, f.size, true, vec![f.path])),
+            }
+        }
+    }
+
+    /// The Quick page's state into the choice install gets.
+    fn quick_cfg(&mut self) {
+        self.cfg.alongside = self.layout == Layout::NextToWindows;
+        self.cfg.encrypt = false;
+        self.cfg.bring = self.bring.iter().filter(|b| b.2).flat_map(|b| b.3.clone()).collect();
+        self.cfg.bring_from = if self.cfg.bring.is_empty() { String::new() } else { self.windows().map(|w| w.part).unwrap_or_default() };
+    }
+
+    /// Stop a job that waits for the account (its stdin closes: it stops, and next to Windows
+    /// it takes its partitions away again).
+    fn stop_early(&mut self) {
+        if self.early.take().is_some() {
+            self.job += 1;
+            self.progress = (String::new(), 0);
+        }
+        self.understood = false;
+    }
+
+    /// Run the install as root; `early`: with only the disk chosen, the account to follow.
+    fn start(&mut self, early: bool) -> Task<Msg> {
+        self.job += 1;
+        self.progress = (String::new(), 0);
+        match install(self.cfg.clone(), early, self.job) {
+            Ok((t, stdin)) => {
+                self.early = stdin;
+                t
+            }
+            Err(e) => {
+                self.error = Some(self.tr_err(&e));
+                self.understood = false;
+                Task::none()
+            }
+        }
+    }
+
+    /// A sentence for a rule's reason.
+    fn why(&self, w: &Why) -> String {
+        match w {
+            Why::NoOtherSystem => self.t("There is no other system on this disk.").into(),
+            Why::WindowsHasRoom(b) => self.tf("Windows stays as it is; Iskra uses {} of free space. A menu at startup picks the system.", size_text(*b)),
+            Why::WindowsNoRoom(b) => self.tf("There is no free space outside Windows. To keep it, shrink it in Windows' Disk Management first (it has {} free).", size_text(*b)),
+            Why::BitLocker => self.t("Windows is encrypted with BitLocker: it stays as it is, and its files cannot be read.").into(),
+            Why::ReplaceErases => self.t("Replacing Windows erases its files first. To keep them, install next to Windows.").into(),
+            Why::NoFilesFound => self.t("The Windows user folders are empty.").into(),
+            Why::Gpu(name) => self.tf("It fits this PC's graphics card: {}.", name.clone()),
+            Why::Ram(b) => self.tf("This PC has {} of memory.", size_text(*b)),
+            Why::TooLittleRam(b) => self.tf("This PC has {} of memory; a local model needs 8 GB. AI in the cloud still works.", size_text(*b)),
+        }
+    }
+
+    /// A translated sentence with one value in it.
+    fn tf(&self, en: &'static str, v: String) -> String {
+        self.t(en).replace("{}", &v)
+    }
+
     /// The library's messages, in Polish where they are known.
     fn tr_err(&self, e: &str) -> String {
         if !self.pl() {
@@ -218,9 +317,19 @@ impl cosmic::Application for Ui {
             error: None,
             progress: (String::new(), 0),
             result: None,
+            detected: None,
+            layout: Layout::Whole,
+            bring: vec![],
+            job: 0,
+            early: None,
         };
         let t = ui.retitle();
-        (ui, t)
+        // ponytail: ISKRA_INSTALL_PAGE=quick opens on Quick install, for screenshots.
+        if std::env::var("ISKRA_INSTALL_PAGE").as_deref() == Ok("quick") {
+            ui.quick = true;
+            ui.page = Page::Quick;
+        }
+        (ui, Task::batch([t, detect()]))
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Msg> {
@@ -277,6 +386,39 @@ impl Ui {
                     self.cfg.disk = d.path.clone();
                     self.cfg.alongside = !self.quick && d.no_alongside.is_none();
                 }
+                if self.quick {
+                    let disk = self.cfg.disk.clone();
+                    self.suggest(Some(&disk));
+                }
+            }
+            Msg::Detected(d) => {
+                // Windows' language, while the user has not got past the first page.
+                let lang = sg::suggest(&d, None).language;
+                if !d.disks.is_empty() {
+                    self.disks = d.disks.clone();
+                }
+                self.detected = Some(*d);
+                if let (Page::Language, Some(l)) = (self.page, lang) {
+                    if l != self.cfg.language {
+                        if let Some(i) = ii::LANGUAGES.iter().position(|x| x.0 == l) {
+                            return self.update_page(Msg::Language(i));
+                        }
+                    }
+                }
+                if self.page == Page::Quick && !self.understood {
+                    self.suggest(None);
+                }
+            }
+            Msg::Layout(l) => {
+                self.stop_early();
+                self.layout = l;
+                let w = self.windows();
+                self.set_bring(sg::bring(w.as_ref(), l).0);
+            }
+            Msg::Bring(i, b) => {
+                if let Some(f) = self.bring.get_mut(i) {
+                    f.2 = b;
+                }
             }
             Msg::Alongside(b) => self.cfg.alongside = b,
             Msg::Encrypt(b) => self.cfg.encrypt = b,
@@ -301,7 +443,18 @@ impl Ui {
             Msg::Password(s) => self.cfg.password = s,
             Msg::Password2(s) => self.password2 = s,
             Msg::Hostname(s) => self.cfg.hostname = s,
-            Msg::Understood(b) => self.understood = b,
+            Msg::Understood(b) => {
+                self.understood = b;
+                if self.page == Page::Quick {
+                    if !b {
+                        self.stop_early();
+                    } else if self.disk().is_some() && self.detected.is_some() {
+                        // T14.3: the disk is confirmed, so partitioning and the copy start now.
+                        self.quick_cfg();
+                        return self.start(true);
+                    }
+                }
+            }
             Msg::Back => {
                 let i = PAGES.iter().position(|p| *p == self.page).unwrap_or(0);
                 if self.page == Page::Installing {
@@ -312,6 +465,8 @@ impl Ui {
                         self.disks = ii::disks().unwrap_or_default();
                     }
                 } else if self.page == Page::Quick {
+                    self.stop_early();
+                    self.understood = false;
                     self.page = Page::Language;
                 } else if i > 0 {
                     self.page = PAGES[i - 1];
@@ -319,7 +474,9 @@ impl Ui {
             }
             Msg::Quick => {
                 self.quick = true;
-                self.disks = ii::disks().unwrap_or_default();
+                if self.detected.is_none() {
+                    self.disks = ii::disks().unwrap_or_default();
+                }
                 // Whole disk, no encryption, the computer name "iskra"; the drivers are the
                 // recommended ones (install runs iskra-hw apply either way).
                 self.cfg.alongside = false;
@@ -327,6 +484,7 @@ impl Ui {
                 self.cfg.disk = ii::quick_disk(&self.disks).unwrap_or_default();
                 self.understood = false;
                 self.page = Page::Quick;
+                self.suggest(None);
             }
             Msg::Next => {
                 if let Err(e) = self.check() {
@@ -354,6 +512,7 @@ impl Ui {
             }
             Msg::Install => {
                 if self.page == Page::Quick {
+                    self.quick_cfg();
                     if let Err(e) = self.check() {
                         self.error = Some(e);
                         return Task::none();
@@ -370,12 +529,28 @@ impl Ui {
                     return Task::none();
                 }
                 self.page = Page::Installing;
-                self.progress = (String::new(), 0);
                 self.result = None;
-                return install(self.cfg.clone());
+                // The early job only waits for the account: send it the whole choice.
+                if let Some(mut stdin) = self.early.take() {
+                    let line = serde_json::to_string(&self.cfg).unwrap_or_default() + "\n";
+                    if stdin.write_all(line.as_bytes()).is_ok() {
+                        return Task::none();
+                    }
+                }
+                return self.start(false);
             }
-            Msg::Progress(step, pct) => self.progress = (step, pct),
-            Msg::Finished(r) => self.result = Some(r),
+            Msg::Progress(job, step, pct) if job == self.job => self.progress = (step, pct),
+            Msg::Finished(job, r) if job == self.job => {
+                self.early = None;
+                if self.page == Page::Installing {
+                    self.result = Some(r);
+                } else if let Err(e) = r {
+                    // The early start failed before "Install": say so, and let it be ticked again.
+                    self.error = Some(self.tr_err(&e));
+                    self.understood = false;
+                }
+            }
+            Msg::Progress(..) | Msg::Finished(..) => {}
             Msg::Reboot => {
                 let _ = Command::new("systemctl").arg("reboot").spawn();
             }
@@ -628,43 +803,81 @@ impl Ui {
         }
     }
 
-    /// Quick install, in two columns so that it fits a 1280×800 screen without scrolling: on the
-    /// left what will be set up and the disk (chosen only when it is the obvious one), on the
-    /// right the account and the confirmation.
+    /// Quick install, the smart page (T14.4), in two columns so that it fits a 1280×800 screen
+    /// without scrolling: on the left what the rules suggest for this PC, each with its one-line
+    /// why and changeable; on the right the account and the confirmation, which starts the copy.
     fn quick_page(&self) -> Element<'_, Msg> {
-        let line = |k: &'static str, v: String| -> Element<Msg> {
+        // A suggestion: its name on the left, the choice and why on the right.
+        let item = |k: &'static str, v: Element<'static, Msg>| -> Element<'static, Msg> {
             widget::row::with_capacity(2)
-                .push(text(self.t(k)).size(14).width(Length::Fixed(130.)).class(cosmic::theme::Text::Color(TEXT_3)))
-                .push(text(v).size(14).class(cosmic::theme::Text::Color(TEXT_1)))
+                .push(text(self.t(k)).size(13).width(Length::Fixed(108.)).class(cosmic::theme::Text::Color(TEXT_3)))
+                .push(widget::container(v).width(Length::Fill))
                 .into()
         };
-        let lang = ii::LANGUAGES.iter().find(|l| l.0 == self.cfg.language).map_or("", |l| l.1);
-        let kb = ii::KEYMAPS.iter().find(|k| k.0 == self.cfg.keymap).map_or("", |k| k.2);
-        let about = widget::column::with_capacity(6)
-            .spacing(6)
-            .push(line("Language", lang.into()))
-            .push(line("Keyboard", kb.into()))
-            .push(line("Time zone", self.cfg.timezone.replace('_', " ")))
-            .push(line("Drivers", self.t("Recommended for this computer").into()))
-            .push(line("Computer name", self.cfg.hostname.clone()))
-            .push(style::meta(self.t("To change any of these, encrypt the disk or keep another system, use Advanced setup.")));
-        // The disks: all usable ones when there is no obvious one, else just that one.
-        let mut disks = widget::column::with_capacity(4).spacing(8);
-        for (i, d) in self.disks.iter().enumerate().filter(|(_, d)| d.refused.is_none()) {
-            let name = format!("{}  ·  {}  ·  {}", if d.model.is_empty() { self.t("Disk") } else { &d.model }, size_text(d.size), d.path);
-            let desc = if d.parts.is_empty() {
-                self.t("Empty").to_string()
-            } else {
-                format!("{} {}", self.t("Deleted:"), d.parts.iter().map(|p| format!("{} {}", part_name(p), size_text(p.size))).collect::<Vec<_>>().join(", "))
-            };
-            disks = disks.push(card(name, desc, d.path == self.cfg.disk, Some(Msg::Disk(i))));
+        let value = |v: String, why: String| -> Element<'static, Msg> {
+            widget::column::with_capacity(2).spacing(2).push(text(v).size(14).class(cosmic::theme::Text::Color(TEXT_1))).push(style::meta(why)).into()
+        };
+        let mut left = widget::column::with_capacity(8).spacing(14);
+        let Some(d) = &self.detected else {
+            left = left.push(style::meta(self.t("Looking at this computer…")));
+            return self.quick_columns(left);
+        };
+        // Where: the disk (only when there is no obvious one), then how.
+        if ii::quick_disk(&self.disks).is_none() {
+            let mut disks = widget::column::with_capacity(4).spacing(8);
+            for (i, x) in self.disks.iter().enumerate().filter(|(_, x)| x.refused.is_none()) {
+                let name = format!("{}  ·  {}", if x.model.is_empty() { self.t("Disk") } else { &x.model }, size_text(x.size));
+                disks = disks.push(card(name, x.path.clone(), x.path == self.cfg.disk, Some(Msg::Disk(i))));
+            }
+            left = left.push(item("Disk", disks.into()));
         }
-        let left = widget::column::with_capacity(3)
-            .spacing(16)
-            .push(about)
-            .push(text(self.t("The whole disk is erased:")).size(14).font(style::BOLD).class(cosmic::theme::Text::Color(style::DANGER)))
-            .push(disks);
-        let mut right = widget::column::with_capacity(6)
+        if !self.cfg.disk.is_empty() {
+            let s = sg::suggest(d, Some(&self.cfg.disk));
+            let has_win = s.windows.is_some();
+            let chip = |l: Layout, label: &'static str| -> Element<'static, Msg> {
+                let possible = sg::layout_possible(d, &self.cfg.disk, l);
+                style::chip(self.t(label), if self.layout == l { Kind::On } else { Kind::Secondary }, possible.then_some(Msg::Layout(l)))
+            };
+            let mut chips = widget::row::with_capacity(2).spacing(8);
+            if has_win {
+                chips = chips.push(chip(Layout::NextToWindows, "Next to Windows")).push(chip(Layout::ReplaceWindows, "Replace Windows"));
+            } else {
+                chips = chips.push(chip(Layout::Whole, "The whole disk"));
+            }
+            let why = if self.layout == s.layout { self.why(&s.layout_why) } else if self.layout == Layout::ReplaceWindows { self.t("Windows and everything on this disk is erased.").into() } else { String::new() };
+            left = left.push(item("Install", widget::column::with_capacity(2).spacing(6).push(chips).push(style::meta(why)).into()));
+            if has_win {
+                let mut c = widget::column::with_capacity(4).spacing(0);
+                for (i, (name, size, on, _)) in self.bring.iter().enumerate() {
+                    c = c.push(self.tick_owned(format!("{}  ·  {}", self.t(folder_name(name)), size_text(*size)), *on, move |b| Msg::Bring(i, b)));
+                }
+                if self.bring.is_empty() {
+                    let why = sg::bring(s.windows.as_ref(), self.layout).1.map(|w| self.why(&w)).unwrap_or_default();
+                    c = c.push(value(self.t("Nothing").into(), why));
+                }
+                left = left.push(item("Bring over", c.into()));
+            }
+            let (drv, why) = match d.nvidia {
+                Some(iskra_hw::Nvidia::Proprietary) => ("NVIDIA's driver", d.gpus.iter().find(|g| g.nvidia_turing_plus()).map(|g| g.name.clone()).unwrap_or_default()),
+                Some(_) => ("The open NVIDIA driver", self.t("This card is older than the GeForce RTX 20 series.").into()),
+                None => ("Built in", self.t("Intel, AMD and virtual graphics need nothing extra.").into()),
+            };
+            left = left.push(item("Graphics", value(self.t(drv).into(), why)));
+            let ai = match &s.model {
+                Some(m) => self.tf("{}, when you turn AI on", m.clone()),
+                None => self.t("AI in the cloud, when you turn it on").into(),
+            };
+            left = left.push(item("Local AI", value(ai, self.why(&s.model_why))));
+            if !s.apps.is_empty() {
+                let apps = s.apps.iter().map(|(w, i)| format!("{w} → {i}")).collect::<Vec<_>>().join(", ");
+                left = left.push(item("Your apps", value(apps, self.t("What you used on Windows, and what does it here.").into())));
+            }
+        }
+        self.quick_columns(left)
+    }
+
+    fn quick_columns<'a>(&'a self, left: widget::Column<'a, Msg, cosmic::Theme>) -> Element<'a, Msg> {
+        let mut right = widget::column::with_capacity(8)
             .spacing(12)
             .push(self.field("Your name", widget::text_input("Anna Kowalska", &self.cfg.full_name).on_input(Msg::FullName)))
             .push(self.field("Password", widget::secure_input("", &self.cfg.password, Some(Msg::Show), !self.show).on_input(Msg::Password)))
@@ -672,12 +885,26 @@ impl Ui {
         if !self.cfg.user.is_empty() {
             right = right.push(style::meta(format!("{} {}", self.t("You log in as"), self.cfg.user)));
         }
-        right = right.push(self.ai_choice()).push(self.tick("I understand that everything on this disk is deleted", self.understood, Msg::Understood));
-        widget::row::with_capacity(2)
-            .spacing(32)
-            .push(left.width(Length::FillPortion(1)))
-            .push(right.width(Length::FillPortion(1)))
-            .into()
+        let ok = if self.layout == Layout::NextToWindows { "I have a backup and want to install now" } else { "I understand that everything on this disk is deleted" };
+        right = right.push(self.ai_choice()).push(self.tick(ok, self.understood, Msg::Understood));
+        if self.early.is_some() {
+            let p = if self.progress.1 >= 60 { self.t("The system is copied; it finishes when you press Install now.").to_string() } else { format!("{} ({} %)", self.t("Copying the system in the meantime"), self.progress.1) };
+            right = right.push(style::meta(p));
+        }
+        widget::row::with_capacity(2).spacing(32).push(left.width(Length::FillPortion(1))).push(right.width(Length::FillPortion(1))).into()
+    }
+
+    /// `tick` with a label made at run time (a folder and its size).
+    fn tick_owned<'a>(&self, label: String, on: bool, msg: impl Fn(bool) -> Msg + 'a) -> Element<'a, Msg> {
+        let b = widget::container(if on { Element::from(style::icon(style::CHECK).size(16)) } else { widget::Space::new().into() }).center(Length::Fixed(22.));
+        let st = move |_: &cosmic::Theme| widget::container::Style {
+            background: on.then_some(Background::Color(EMBER)),
+            border: cosmic::iced::Border { color: if on { EMBER } else { style::LINE_STRONG }, width: 2., radius: 6.0.into() },
+            icon_color: Some(style::ON_EMBER),
+            ..Default::default()
+        };
+        let r = widget::row::with_capacity(2).spacing(12).height(Length::Fill).align_y(Alignment::Center).push(b.class(cosmic::theme::Container::custom(st))).push(text(label).size(14).class(cosmic::theme::Text::Color(TEXT_1)));
+        button::custom(r).padding([0, 12]).height(40).width(Length::Fill).class(style::class(Kind::Row, 12.)).on_press(msg(!on)).into()
     }
 
     /// AI is off until the user turns it on in Settings; this only decides whether it is then
@@ -837,58 +1064,89 @@ fn step_name(key: &str) -> &'static str {
         "copy" => "Copying the system…",
         "configure" => "Setting up your account and settings…",
         "bootloader" => "Installing the boot loader…",
+        "bring" => "Bringing over your files from Windows…",
         "snapshot" => "Taking the first snapshot…",
         "finish" => "Finishing…",
         _ => "Starting…",
     }
 }
 
-/// Run the install as root (pkexec asks unless polkit allows it, as on the live medium) and turn
-/// its JSON lines into messages.
-fn install(cfg: Config) -> Task<Msg> {
+/// Run this binary as root: pkexec asks unless polkit allows it, as on the live medium.
+fn as_root(args: &[&str]) -> Result<std::process::Child, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let root = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().any(|l| l.starts_with("Uid:\t0\t"));
+    let mut cmd = if root { Command::new(&me) } else { Command::new("pkexec") };
+    if !root {
+        cmd.arg(&me);
+    }
+    cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("pkexec: {e}"))
+}
+
+/// What this PC has, as root (so Windows can be looked into), else as the user.
+fn detect() -> Task<Msg> {
+    let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let fake = std::env::var_os("ISKRA_INSTALL_DETECTED").is_some();
+        let found = (!fake).then(|| as_root(&["detect", "--json"])).and_then(Result::ok).and_then(|c| c.wait_with_output().ok()).and_then(|o| {
+            let v: Value = serde_json::from_slice(&o.stdout).ok()?;
+            serde_json::from_value::<Detected>(v.get("detected")?.clone()).ok()
+        });
+        let _ = tx.send(Msg::Detected(Box::new(found.unwrap_or_else(ii::detect::detect))));
+    });
+    cosmic::task::future(async move { rx.await.unwrap_or(Msg::Detected(Box::default())) })
+}
+
+/// Start the install job number `job` and turn its JSON lines into messages. `early`: only the
+/// disk is chosen; the returned stdin takes the whole choice later (or is dropped to stop it).
+fn install(cfg: Config, early: bool, job: u64) -> Result<(Task<Msg>, Option<std::process::ChildStdin>), String> {
+    let mut args = vec!["--config-stdin", "--yes", "--json"];
+    if early {
+        args.push("--early");
+    }
+    let mut child = as_root(&args)?;
+    let mut stdin = child.stdin.take().unwrap();
+    let line = serde_json::to_string(&cfg).map_err(|e| e.to_string())? + "\n";
+    stdin.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+    let stdin = if early { Some(stdin) } else { None };
     let (tx, rx) = cosmic::iced::futures::channel::mpsc::unbounded();
     std::thread::spawn(move || {
         let send = |m: Msg| {
             let _ = tx.unbounded_send(m);
         };
-        let r = (|| -> Result<(), String> {
-            let me = std::env::current_exe().map_err(|e| e.to_string())?;
-            let root = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().any(|l| l.starts_with("Uid:\t0\t"));
-            let mut cmd = if root { Command::new(&me) } else { Command::new("pkexec") };
-            if !root {
-                cmd.arg(&me);
+        let mut error = None;
+        for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+            let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            if let Some(p) = v.get("progress") {
+                send(Msg::Progress(job, p["step"].as_str().unwrap_or("").into(), p["percent"].as_u64().unwrap_or(0) as u32));
+            } else if let Some(e) = v["error"].as_str() {
+                error = Some(e.to_string());
             }
-            let mut child = cmd
-                .args(["--config-stdin", "--yes", "--json"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("pkexec: {e}"))?;
-            let cfg = serde_json::to_string(&cfg).map_err(|e| e.to_string())?;
-            child.stdin.take().unwrap().write_all(cfg.as_bytes()).map_err(|e| e.to_string())?;
-            let mut error = None;
-            for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
-                let v: Value = serde_json::from_str(&line).unwrap_or_default();
-                if let Some(p) = v.get("progress") {
-                    send(Msg::Progress(p["step"].as_str().unwrap_or("").into(), p["percent"].as_u64().unwrap_or(0) as u32));
-                } else if let Some(e) = v["error"].as_str() {
-                    error = Some(e.to_string());
-                }
-            }
-            let mut stderr = String::new();
-            let _ = child.stderr.take().unwrap().read_to_string(&mut stderr);
-            let status = child.wait().map_err(|e| e.to_string())?;
-            match (status.success(), error) {
-                (true, _) => Ok(()),
-                (false, Some(e)) => Err(e),
-                (false, None) if matches!(status.code(), Some(126 | 127)) => Err("not authorized".into()),
-                (false, None) => Err(stderr.trim().to_string()),
-            }
-        })();
-        send(Msg::Finished(r));
+        }
+        let mut stderr = String::new();
+        let _ = child.stderr.take().unwrap().read_to_string(&mut stderr);
+        let r = match child.wait().map(|s| (s.success(), s.code())) {
+            Err(e) => Err(e.to_string()),
+            Ok((true, _)) => Ok(()),
+            Ok((false, _)) if error.is_some() => Err(error.unwrap_or_default()),
+            Ok((false, Some(126 | 127))) => Err("not authorized".into()),
+            Ok((false, _)) => Err(stderr.trim().to_string()),
+        };
+        send(Msg::Finished(job, r));
     });
-    cosmic::task::stream::<Msg, Msg>(rx).map(cosmic::Action::App)
+    Ok((cosmic::task::stream::<Msg, Msg>(rx).map(cosmic::Action::App), stdin))
+}
+
+/// Windows' folder names, as the Iskra home has them (lib.rs home_folder, in English here).
+fn folder_name(n: &str) -> &'static str {
+    match n {
+        "Desktop" => "Desktop",
+        "Documents" => "Documents",
+        "Downloads" => "Downloads",
+        "Music" => "Music",
+        "Pictures" => "Pictures",
+        "Videos" => "Videos",
+        _ => "Other",
+    }
 }
 
 const PL: &[(&str, &str)] = &[
@@ -999,6 +1257,43 @@ const PL: &[(&str, &str)] = &[
     ("Installing the boot loader…", "Instalowanie programu rozruchowego…"),
     ("Taking the first snapshot…", "Tworzenie pierwszej migawki…"),
     ("Finishing…", "Kończenie…"),
+    ("Bringing over your files from Windows…", "Przenoszenie plików z Windows…"),
+    ("Looking at this computer…", "Sprawdzam ten komputer…"),
+    ("Next to Windows", "Obok Windows"),
+    ("Replace Windows", "Zamiast Windows"),
+    ("The whole disk", "Cały dysk"),
+    ("Windows and everything on this disk is erased.", "Windows i wszystko na tym dysku zostanie usunięte."),
+    ("Bring over", "Przenieś"),
+    ("Nothing", "Nic"),
+    ("Graphics", "Grafika"),
+    ("NVIDIA's driver", "Sterownik NVIDIA"),
+    ("The open NVIDIA driver", "Otwarty sterownik NVIDIA"),
+    ("This card is older than the GeForce RTX 20 series.", "Ta karta jest starsza niż seria GeForce RTX 20."),
+    ("Built in", "Wbudowana"),
+    ("Intel, AMD and virtual graphics need nothing extra.", "Grafika Intel, AMD i wirtualna nie potrzebuje niczego więcej."),
+    ("Local AI", "Lokalna AI"),
+    ("{}, when you turn AI on", "{}, gdy włączysz AI"),
+    ("AI in the cloud, when you turn it on", "AI w chmurze, gdy ją włączysz"),
+    ("Your apps", "Twoje programy"),
+    ("What you used on Windows, and what does it here.", "Czego używasz w Windows i co robi to tutaj."),
+    ("The system is copied; it finishes when you press Install now.", "System jest skopiowany; reszta po kliknięciu „Zainstaluj teraz”."),
+    ("Copying the system in the meantime", "W międzyczasie kopiuję system"),
+    ("There is no other system on this disk.", "Na tym dysku nie ma innego systemu."),
+    ("Windows stays as it is; Iskra uses {} of free space. A menu at startup picks the system.", "Windows zostaje bez zmian; Iskra zajmie {} wolnego miejsca. Przy starcie wybierasz system."),
+    ("There is no free space outside Windows. To keep it, shrink it in Windows' Disk Management first (it has {} free).", "Poza Windows nie ma wolnego miejsca. Aby go zachować, najpierw zmniejsz go w Zarządzaniu dyskami Windows (ma {} wolne)."),
+    ("Windows is encrypted with BitLocker: it stays as it is, and its files cannot be read.", "Windows jest zaszyfrowany BitLockerem: zostaje bez zmian, a jego plików nie da się odczytać."),
+    ("Replacing Windows erases its files first. To keep them, install next to Windows.", "Zastąpienie Windows najpierw usuwa jego pliki. Aby je zachować, zainstaluj obok Windows."),
+    ("The Windows user folders are empty.", "Foldery użytkownika w Windows są puste."),
+    ("It fits this PC's graphics card: {}.", "Pasuje do karty graficznej tego komputera: {}."),
+    ("This PC has {} of memory.", "Ten komputer ma {} pamięci."),
+    ("This PC has {} of memory; a local model needs 8 GB. AI in the cloud still works.", "Ten komputer ma {} pamięci; model lokalny potrzebuje 8 GB. AI w chmurze działa."),
+    ("Desktop", "Pulpit"),
+    ("Documents", "Dokumenty"),
+    ("Downloads", "Pobrane"),
+    ("Music", "Muzyka"),
+    ("Pictures", "Obrazy"),
+    ("Videos", "Wideo"),
+    ("Other", "Inne"),
     ("Starting…", "Rozpoczynanie…"),
 ];
 
@@ -1022,6 +1317,8 @@ const PL_ERRORS: &[(&str, &str)] = &[
     ("the live medium has no EFI system partition", "na nośniku instalacyjnym nie ma partycji systemowej EFI"),
     ("the system to copy is not", "system do skopiowania nie pochodzi z nośnika instalacyjnego Iskra Linux"),
     ("no free space", "brak wolnego miejsca"),
+    ("files cannot be brought over", "nie da się przenieść plików z dysku, który zostanie wymazany"),
+    ("the disk choice changed", "wybór dysku zmienił się po rozpoczęciu kopiowania"),
 ];
 
 #[cfg(test)]
@@ -1033,7 +1330,7 @@ mod tests {
     fn every_key_has_a_polish_text() {
         let src = include_str!("gui.rs").split("const PL:").next().unwrap();
         let mut want: Vec<&str> = STEPS.iter().chain(&QUICK_STEPS).copied().collect();
-        for pre in ["self.t(\"", "self.field(\"", "self.tick(\"", "line(\"", "b(\"", "=> \""] {
+        for pre in ["self.t(\"", "self.tf(\"", "item(\"", "chip(Layout::NextToWindows, \"", "chip(Layout::ReplaceWindows, \"", "chip(Layout::Whole, \"", "=> (\"", "self.field(\"", "self.tick(\"", "line(\"", "b(\"", "=> \""] {
             for (i, _) in src.match_indices(pre) {
                 let rest = &src[i + pre.len()..];
                 // A literal with escaped quotes is cut short here: match it by its start.

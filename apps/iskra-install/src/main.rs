@@ -4,11 +4,13 @@ mod gui;
 
 use iskra_install::{self as ii, Config};
 use serde_json::json;
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 
 const HELP: &str = "iskra-install                       the installer window
 iskra-install list [--json]         languages, keyboard layouts, time zones, disks
 iskra-install keyboard LAYOUT       try a keyboard layout now, in this session
+iskra-install detect [--json]       what this PC has (GPUs, memory, disks, Windows) and what the
+                                    installer suggests; Windows is looked into only as root
 iskra-install --disk /dev/vdX --user NAME [options]          show what would be done
 iskra-install --disk /dev/vdX --user NAME [options] --yes    install (erases what it shows)
   --alongside            keep the disk's partitions, use its largest free space
@@ -19,6 +21,8 @@ iskra-install --disk /dev/vdX --user NAME [options] --yes    install (erases wha
   Secrets are read from stdin, never from the command line: line 1 the user's password,
   line 2 the disk passphrase (with --encrypt).
 iskra-install --config-stdin [--yes]  the whole choice as JSON on stdin (the window, iskra-agent)
+iskra-install --config-stdin --early --yes  line 1 the disk choice: partitioning and the copy start
+                                    at once; line 2 the whole choice finishes (EOF stops it)
 --json: answers and progress as JSON lines";
 
 fn main() {
@@ -76,11 +80,22 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
             return Ok(());
         }
         Some("keyboard") => return ii::preview_keyboard(a.get(1).ok_or("give a layout, e.g. pl")?),
+        Some("detect") => {
+            let d = ii::detect::detect();
+            let v = json!({ "detected": d, "suggestion": ii::suggest::suggest(&d, None) });
+            println!("{}", if json_out { v.to_string() } else { serde_json::to_string_pretty(&v).unwrap_or_default() });
+            return Ok(());
+        }
         _ => {}
     }
-    let mut cfg = if flag("--config-stdin") {
-        let mut s = String::new();
-        std::io::stdin().read_to_string(&mut s).map_err(|e| e.to_string())?;
+    let early = flag("--early");
+    let mut lines = std::io::stdin().lock().lines();
+    let mut cfg = if early {
+        let l = lines.next().and_then(Result::ok).ok_or("--early: no first line")?;
+        serde_json::from_str::<Config>(&l).map_err(|e| format!("configuration: {e}"))?
+    } else if flag("--config-stdin") {
+        // The same lock as `lines`: a second stdin() would wait for it forever.
+        let s = lines.by_ref().map_while(Result::ok).collect::<Vec<_>>().join("\n");
         serde_json::from_str::<Config>(&s).map_err(|e| format!("configuration: {e}"))?
     } else {
         let mut c = Config {
@@ -97,7 +112,6 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
             ..Default::default()
         };
         if flag("--yes") {
-            let mut lines = std::io::stdin().lock().lines();
             c.password = lines.next().and_then(Result::ok).unwrap_or_default();
             if c.encrypt {
                 c.passphrase = lines.next().and_then(Result::ok).unwrap_or_default();
@@ -114,7 +128,8 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
             cfg.passphrase = "--------".into();
         }
     }
-    let plan = ii::plan(&cfg)?;
+    // An early start has no account yet: stand-ins for the check (install_then does the same).
+    let plan = ii::plan(&if early { Config { user: "user".into(), password: "-".into(), ..cfg.clone() } } else { cfg.clone() })?;
     if !flag("--yes") {
         if json_out {
             println!("{}", json!({ "plan": plan }));
@@ -128,7 +143,18 @@ fn cli(a: &[&str], json_out: bool) -> ii::R<()> {
         print_plan(&plan);
     }
     let mut last = (String::new(), u32::MAX);
-    ii::install(&cfg, &mut |p| {
+    let mut rest = || -> ii::R<Config> {
+        if !early {
+            return Ok(cfg.clone());
+        }
+        // The system is copied: the rest waits for the account (scripts wait for this line).
+        if json_out {
+            println!("{}", json!({ "waiting": true }));
+        }
+        let l = lines.next().and_then(Result::ok).ok_or("cancelled")?;
+        serde_json::from_str::<Config>(&l).map_err(|e| format!("configuration: {e}"))
+    };
+    ii::install_then(&cfg, &mut rest, &mut |p| {
         // One line per change.
         if (p.step, p.percent) == (last.0.as_str(), last.1) {
             return;
