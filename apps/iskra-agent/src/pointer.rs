@@ -59,12 +59,11 @@ impl Pointer {
         self.0.lock().unwrap().emit(events).map_err(|e| e.to_string())
     }
 
-    /// Moves to (x, y) in screen pixels of a screen `size`.
+    /// Moves to (x, y) on a screen of `size`, both in logical pixels.
     pub fn move_to(&self, x: i32, y: i32, size: (i32, i32)) -> Result<(), String> {
-        let scale = |v: i32, max: i32| (v.clamp(0, max.max(1) - 1) as i64 * MAX as i64 / (max.max(2) - 1) as i64) as i32;
         self.emit(&[
-            InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, scale(x, size.0)),
-            InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, scale(y, size.1)),
+            InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_X.0, to_abs(x, size.0)),
+            InputEvent::new(EventType::ABSOLUTE.0, AbsoluteAxisCode::ABS_Y.0, to_abs(y, size.1)),
         ])
     }
 
@@ -87,6 +86,11 @@ impl Pointer {
     pub fn scroll(&self, clicks: i32) -> Result<(), String> {
         self.emit(&[InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_WHEEL.0, -clicks)])
     }
+}
+
+/// A screen coordinate (0..size) as the tablet's 0..MAX.
+fn to_abs(v: i32, size: i32) -> i32 {
+    (v.clamp(0, size.max(1) - 1) as i64 * MAX as i64 / (size.max(2) - 1) as i64) as i32
 }
 
 /// A key's evdev code (US positions, as layouts keep Ctrl/Alt/letters for shortcuts).
@@ -151,8 +155,18 @@ fn key_code(name: &str) -> Option<KeyCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::key_code;
+    use super::{key_code, to_abs, MAX};
     use evdev::KeyCode as K;
+
+    #[test]
+    fn logical_coordinates_span_the_tablet() {
+        // 2560×1600 at 200% is 1280×800 logical: the middle of that is the middle of the screen,
+        // wherever the compositor's scale puts the pixels.
+        assert_eq!((to_abs(0, 1280), to_abs(1279, 1280), to_abs(799, 800)), (0, MAX, MAX));
+        assert!((to_abs(640, 1280) - MAX / 2).abs() <= 20);
+        assert!((to_abs(400, 800) - MAX / 2).abs() <= 25);
+        assert_eq!((to_abs(-5, 800), to_abs(5000, 800)), (0, MAX));
+    }
 
     #[test]
     fn names_to_keys() {

@@ -34,8 +34,8 @@ pub struct Shot {
     pub png: Vec<u8>,
 }
 
-/// `window`: the identifier of a window, or None for the whole screen.
-pub fn shoot(window: Option<&str>) -> Result<Shot, String> {
+/// `window`: the identifier of a window, or None for the whole screen. `fit`: shrink to this size.
+pub fn shoot(window: Option<&str>, fit: Option<(u32, u32)>) -> Result<Shot, String> {
     let err = |e: &dyn std::fmt::Display| e.to_string();
     let conn = Connection::connect_to_env().map_err(|e| err(&e))?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| err(&e))?;
@@ -103,6 +103,10 @@ pub fn shoot(window: Option<&str>) -> Result<Shot, String> {
     session.destroy();
     buffer.destroy();
     pool.destroy();
+    let (w, h, pixels) = match fit {
+        Some((fw, fh)) if fw > 0 && fh > 0 && fw < w && fh < h => (fw, fh, shrink(&pixels, (w, h), (fw, fh))),
+        _ => (w, h, pixels),
+    };
     let mut png = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut png, w, h);
@@ -171,5 +175,39 @@ impl Dispatch<frame::ExtImageCopyCaptureFrameV1, ()> for State {
             frame::Event::Failed { .. } => state.ready = Some(false),
             _ => {}
         }
+    }
+}
+
+/// RGBA pixels averaged down from `from` to `to` (each a smaller or equal width and height).
+fn shrink(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let (w, h, tw, th) = (from.0 as usize, from.1 as usize, to.0 as usize, to.1 as usize);
+    let mut out = Vec::with_capacity(tw * th * 4);
+    for y in 0..th {
+        let rows = y * h / th..(y + 1) * h / th;
+        for x in 0..tw {
+            let cols = x * w / tw..(x + 1) * w / tw;
+            let n = (rows.len() * cols.len()) as u32;
+            let mut sum = [0u32; 4];
+            for r in rows.clone() {
+                for c in cols.clone() {
+                    for (s, p) in sum.iter_mut().zip(&pixels[(r * w + c) * 4..]) {
+                        *s += *p as u32;
+                    }
+                }
+            }
+            out.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shrinks_to_the_logical_size() {
+        // 4×2 to 2×1: each output pixel is the average of its 2×2 block.
+        let px = |v: u8| [v, v, v, 255];
+        let from: Vec<u8> = [0, 100, 10, 10, 200, 100, 30, 30].into_iter().flat_map(px).collect();
+        assert_eq!(super::shrink(&from, (4, 2), (2, 1)), [px(100), px(20)].concat());
     }
 }

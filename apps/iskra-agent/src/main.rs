@@ -57,15 +57,15 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ("ai_settings", "The AI switches: European AI only (eu_only), cloud use, the chosen models and which providers are European. eu_only=true turns European AI only on. It cannot be turned off here: the user does that in Settings › AI.",
             json!({"eu_only": {"type": "boolean", "description": "true: turn European AI only on (false is refused)"}}), vec![]),
         ("open", "Open a URL in the browser or a file/folder in its app (xdg-open).", json!({"target": s("URL or absolute path")}), vec!["target"]),
-        ("screenshot", "Take a screenshot of the whole screen, or of one window by id. Returns the image.",
+        ("screenshot", "Take a screenshot of the whole screen, or of one window by id. Returns the image. Without save_to the whole screen is at its logical size, so its coordinates are pointer_click's.",
             json!({"window_id": int("Optional window id"), "save_to": s("Optional file to also save the PNG to, or a folder ending in / (~/ is the home folder)")}), vec![]),
         ("clipboard_get", "Read the text on the clipboard.", json!({}), vec![]),
         ("clipboard_set", "Put text on the clipboard.", json!({"text": s("Text to copy")}), vec!["text"]),
         ("type_text", "Type text into the focused window, as if typed on the keyboard (any language).", json!({"text": s("Text to type")}), vec!["text"]),
         ("press_keys", "Press a key or combination in the focused window, e.g. ctrl+c, ctrl+shift+t, Return, alt+F4, super.", json!({"keys": s("The combination")}), vec!["keys"]),
-        ("pointer_click", "Click at (x, y) in screen pixels (from a full-screen screenshot), or where the pointer is.",
+        ("pointer_click", "Click at (x, y) in logical pixels (as a full-screen screenshot without save_to shows them), or where the pointer is.",
             json!({"x": int("X"), "y": int("Y"), "button": {"type": "string", "enum": ["left", "right", "middle"]}, "count": int("1, or 2 for a double click")}), vec![]),
-        ("pointer_move", "Move the pointer to (x, y) in screen pixels.", json!({"x": int("X"), "y": int("Y")}), vec!["x", "y"]),
+        ("pointer_move", "Move the pointer to (x, y) in logical pixels.", json!({"x": int("X"), "y": int("Y")}), vec!["x", "y"]),
         ("scroll", "Scroll by wheel steps (positive is down), at (x, y) if given.", json!({"clicks": int("Steps"), "x": int("X"), "y": int("Y")}), vec!["clicks"]),
         ("recent_changes", "What happened on the desktop (windows opened, closed, focused, minimized, renamed) since a sequence number.",
             json!({"since": int("Last seq you saw; 0 for all kept")}), vec![]),
@@ -397,7 +397,13 @@ impl Daemon {
                     Some(id) => Some(self.wl.identifier(id as u64).ok_or(format!("no window {id}"))?),
                     None => None,
                 };
-                let shot = capture::shoot(identifier.as_deref())?;
+                // To look at (no save_to): the whole screen at its logical size, so that a point in the
+                // picture is a point for pointer_click. A saved screenshot keeps every pixel.
+                let fit = (identifier.is_none() && st("save_to").is_none()).then(|| {
+                    let (w, h) = self.wl.snap.lock().unwrap().screen;
+                    (w.max(0) as u32, h.max(0) as u32)
+                });
+                let shot = capture::shoot(identifier.as_deref(), fit)?;
                 let n = self.shots.fetch_add(1, Ordering::Relaxed);
                 // A folder ("~/Pictures/") gets a file named by the time.
                 let path = match st("save_to") {

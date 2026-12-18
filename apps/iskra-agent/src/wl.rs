@@ -10,7 +10,8 @@ use cosmic_protocols::toplevel_management::v1::client::zcosmic_toplevel_manager_
 use serde_json::{json, Value};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_output, wl_registry, wl_seat};
-use wayland_client::{event_created_child, Connection, Dispatch, QueueHandle, WEnum};
+use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, QueueHandle};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1 as xom, zxdg_output_v1 as xo};
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
     ext_foreign_toplevel_handle_v1 as eth, ext_foreign_toplevel_list_v1 as etl,
 };
@@ -174,7 +175,10 @@ pub fn run(shared: Arc<Shared>) -> Result<(), Box<dyn std::error::Error>> {
     let manager: ctm::ZcosmicToplevelManagerV1 = globals.bind(&qh, 1..=4, ())?;
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ())?;
     let _list: etl::ExtForeignToplevelListV1 = globals.bind(&qh, 1..=1, ())?;
-    let _output: wl_output::WlOutput = globals.bind(&qh, 1..=4, ())?;
+    // The logical size (what 200% makes of 2560×1600 is 1280×800) is what the pointer and screenshots use.
+    let output: wl_output::WlOutput = globals.bind(&qh, 1..=4, ())?;
+    let outputs: xom::ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ())?;
+    let _xdg_output = outputs.get_xdg_output(&output, &qh, ());
     *shared.ctl.lock().unwrap() = Some(Ctl { conn: conn.clone(), manager, seat, handles: Vec::new() });
     let mut state = State { shared, info, tops: Vec::new(), next: 1, screen: (0, 0) };
     loop {
@@ -190,16 +194,17 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
     fn event(_: &mut Self, _: &wl_seat::WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
-impl Dispatch<wl_output::WlOutput, ()> for State {
-    fn event(state: &mut Self, _: &wl_output::WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, .. } = event {
-            if flags.contains(wl_output::Mode::Current) {
-                state.screen = (width, height);
-                state.publish();
-            }
+impl Dispatch<xo::ZxdgOutputV1, ()> for State {
+    fn event(state: &mut Self, _: &xo::ZxdgOutputV1, event: xo::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xo::Event::LogicalSize { width, height } = event {
+            state.screen = (width, height);
+            state.publish();
         }
     }
 }
+
+delegate_noop!(State: ignore wl_output::WlOutput);
+delegate_noop!(State: xom::ZxdgOutputManagerV1);
 
 impl Dispatch<ctm::ZcosmicToplevelManagerV1, ()> for State {
     fn event(_: &mut Self, _: &ctm::ZcosmicToplevelManagerV1, _: ctm::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
