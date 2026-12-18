@@ -483,7 +483,7 @@ impl App {
         let cats = templates::CATEGORIES;
         let mut nav = widget::Column::new().spacing(2).width(Length::Fixed(180.0));
         for (i, c) in cats.iter().chain(std::iter::once(&tr("My templates"))).enumerate() {
-            nav = nav.push(style::row(text(if i < cats.len() { c.to_string() } else { tr("My templates").to_string() }).size(style::FS_CONTROL), i == cat, Some(Message::TemplateCat(i))));
+            nav = nav.push(style::row(text(if i < cats.len() { tr(c).to_string() } else { tr("My templates").to_string() }).size(style::FS_CONTROL), i == cat, Some(Message::TemplateCat(i))));
         }
         let card = |thumb: Option<&cosmic::widget::image::Handle>, name: String, msg: Message| -> Element<'_, Message> {
             let img: Element<'_, Message> = match thumb {
@@ -496,7 +496,7 @@ impl App {
         let mut cards: Vec<Element<'_, Message>> = Vec::new();
         if cat < cats.len() {
             for (i, t) in templates::all().iter().enumerate().filter(|(_, t)| t.category == cats[cat]) {
-                cards.push(tooltip(card(self.thumbs.get(t.id), t.name.to_string(), Message::Template(i)), text::body(t.description), tooltip::Position::Bottom).into());
+                cards.push(tooltip(card(self.thumbs.get(t.id), tr(t.name).to_string(), Message::Template(i)), text::body(tr(t.description)), tooltip::Position::Bottom).into());
             }
         } else {
             for (i, (name, p)) in templates::user().into_iter().enumerate() {

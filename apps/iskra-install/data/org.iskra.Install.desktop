@@ -7,3 +7,5 @@ Comment[pl]=Zainstaluj Iskra Linux na dysku tego komputera
 Exec=iskra-install
 Icon=system-software-install
 Categories=System;
+Keywords=install;installer;disk;
+Keywords[pl]=instalacja;instalator;zainstaluj;dysk;

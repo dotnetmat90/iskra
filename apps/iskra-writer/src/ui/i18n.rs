@@ -23,6 +23,11 @@ pub fn tr(s: &'static str) -> &'static str {
     if polish() { TABLE.get(s).copied().unwrap_or(s) } else { s }
 }
 
+/// `tr` for a name from a document (a built-in style): unknown ones stay as they are.
+pub fn tr_any(s: &str) -> &str {
+    if polish() { TABLE.get(s).copied().unwrap_or(s) } else { s }
+}
+
 /// `tr`, then each `{}` replaced by the next argument.
 pub fn trf(s: &'static str, args: &[&str]) -> String {
     let mut out = String::new();
@@ -300,6 +305,46 @@ pub const PL: &[(&str, &str)] = &[
     ("Up", "W górę"),
     ("Home folder", "Katalog domowy"),
     ("File name", "Nazwa pliku"),
+    // Template gallery and built-in style names
+    ("Blank", "Puste"),
+    ("Letters", "Listy"),
+    ("CV", "CV"),
+    ("Reports", "Raporty"),
+    ("Business", "Firmowe"),
+    ("School", "Szkolne"),
+    ("Design", "Ozdobne"),
+    ("Blank document", "Pusty dokument"),
+    ("An empty A4 page.", "Pusta strona A4."),
+    ("Letter (formal)", "List (oficjalny)"),
+    ("A formal business letter with sender, recipient and subject line.", "Oficjalny list z nadawcą, odbiorcą i tematem."),
+    ("Cover letter", "List motywacyjny"),
+    ("A job application letter with a name banner and contact line.", "List do podania o pracę z nagłówkiem z nazwiskiem i danymi kontaktowymi."),
+    ("CV — modern", "CV — nowoczesne"),
+    ("Two-column CV with a tinted sidebar for contact details and skills.", "Dwukolumnowe CV z kolorowym paskiem na kontakt i umiejętności."),
+    ("CV — classic", "CV — klasyczne"),
+    ("A traditional one-column serif CV with dates aligned right.", "Tradycyjne jednokolumnowe CV z datami po prawej."),
+    ("Report", "Raport"),
+    ("Title page, headings, a data table and page numbers.", "Strona tytułowa, nagłówki, tabela z danymi i numery stron."),
+    ("Newsletter", "Biuletyn"),
+    ("A masthead, lead story and two columns of short items.", "Winieta, główny artykuł i dwie kolumny krótkich wiadomości."),
+    ("Meeting notes", "Notatki ze spotkania"),
+    ("Details, attendees, decisions and an action-item table.", "Szczegóły, uczestnicy, decyzje i tabela zadań."),
+    ("Agenda", "Plan spotkania"),
+    ("A timed meeting agenda with leads for each item.", "Plan spotkania z godzinami i osobami prowadzącymi."),
+    ("Memo", "Notatka służbowa"),
+    ("An internal memo with To / From / Date / Subject fields.", "Notatka wewnętrzna z polami Do / Od / Data / Temat."),
+    ("Invoice", "Faktura"),
+    ("An invoice with line items, VAT and totals.", "Faktura z pozycjami, VAT i sumami."),
+    ("Quote / estimate", "Oferta / wycena"),
+    ("A price quote with scope, line items, totals and terms.", "Wycena z zakresem prac, pozycjami, sumami i warunkami."),
+    ("Essay", "Esej"),
+    ("Double-spaced essay with a running header and references.", "Esej z podwójnym odstępem, nagłówkiem strony i bibliografią."),
+    ("Thesis title page", "Strona tytułowa pracy"),
+    ("A university thesis title page followed by an abstract page.", "Strona tytułowa pracy dyplomowej i strona ze streszczeniem."),
+    ("Certificate", "Dyplom"),
+    ("A landscape certificate with a framed, centred layout.", "Poziomy dyplom w ramce, wyśrodkowany."),
+    ("Subtitle", "Podtytuł"),
+    ("Quote", "Cytat"),
 ];
 
 #[cfg(test)]
@@ -360,6 +405,8 @@ mod tests {
         }
         want.extend(super::super::chrome::actions().map(|(_, l)| l.to_string()));
         want.extend(super::super::chrome::AI_CHIPS.iter().map(|s| s.to_string()));
+        want.extend(crate::templates::CATEGORIES.iter().map(|s| s.to_string()));
+        want.extend(crate::templates::all().iter().flat_map(|t| [t.name.to_string(), t.description.to_string()]));
         assert!(want.len() > 150, "the scan found only {} keys", want.len());
         let missing: Vec<_> = want.iter().filter(|k| !k.is_empty() && !PL.iter().any(|(e, _)| e == k)).collect();
         assert!(missing.is_empty(), "no Polish entry for: {missing:?}");

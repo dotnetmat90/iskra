@@ -51,7 +51,7 @@ pub fn from_rows(r: &[Vec<String>], kind: CKind) -> Option<Chart> {
     if body.is_empty() || c0 >= w || !body.iter().any(|row| row[c0..].iter().any(|v| num(v).is_some())) {
         return None;
     }
-    let series: Vec<(String, Vec<f64>)> = (c0..w).map(|c| (if header { r[0][c].clone() } else { format!("Series{}", c - c0 + 1) }, body.iter().map(|row| num(&row[c]).unwrap_or(0.0)).collect())).collect();
+    let series: Vec<(String, Vec<f64>)> = (c0..w).map(|c| (if header { r[0][c].clone() } else { crate::i18n::trf("Series{}", &[&(c - c0 + 1).to_string()]) }, body.iter().map(|row| num(&row[c]).unwrap_or(0.0)).collect())).collect();
     let cats = if cats { body.iter().map(|row| row[0].clone()).collect() } else { (1..=body.len()).map(|i| i.to_string()).collect() };
     Some(Chart { kind, title: None, cats, series })
 }
@@ -110,7 +110,7 @@ pub fn read(bytes: &[u8]) -> Option<Chart> {
     })?;
     let mut c = Chart { kind, title: root.child("chart").and_then(|c| c.child("title")).map(|t| t.text()).filter(|t| !t.is_empty()), cats: vec![], series: vec![] };
     for (i, s) in group.children("ser").enumerate() {
-        let name = s.child("tx").map(|t| t.text()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
+        let name = s.child("tx").map(|t| t.text()).filter(|n| !n.is_empty()).unwrap_or_else(|| crate::i18n::trf("Series{}", &[&(i + 1).to_string()]));
         let vals: Vec<f64> = pts(s.child("val")).iter().map(|v| v.parse().unwrap_or(0.0)).collect();
         if i == 0 {
             c.cats = pts(s.child("cat"));

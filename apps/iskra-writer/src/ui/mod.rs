@@ -443,7 +443,7 @@ impl App {
     }
 
     fn refresh_styles(&mut self) {
-        self.styles = self.ed.doc.set.styles.iter().filter(|s| s.quick && s.kind == StyleKind::Para).map(|s| (s.id.clone(), display_name(&s.name))).collect();
+        self.styles = self.ed.doc.set.styles.iter().filter(|s| s.quick && s.kind == StyleKind::Para).map(|s| (s.id.clone(), i18n::tr_any(&display_name(&s.name)).to_string())).collect();
     }
 
     /// First-page thumbnails of the templates (built-in ones once, user ones when new).
@@ -763,7 +763,7 @@ impl App {
 
     fn open_files(&mut self, purpose: Purpose) {
         let dir = self.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
-        let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+        let stem = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Untitled").into());
         let name = match purpose {
             Purpose::SaveAs => format!("{stem}.docx"),
             Purpose::ExportPdf => format!("{stem}.pdf"),
@@ -831,7 +831,7 @@ impl App {
             Then::Template(i) => {
                 let t = &crate::templates::all()[i];
                 self.load((t.build)(), None);
-                self.status = trf("New document from “{}”", &[&t.name]);
+                self.status = trf("New document from “{}”", &[tr(t.name)]);
                 self.after_edit()
             }
             // A template becomes a new untitled document, so saving never overwrites it.

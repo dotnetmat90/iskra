@@ -10,6 +10,7 @@ Exec=iskra-grid %f
 Icon=x-office-spreadsheet
 Categories=Office;Spreadsheet;
 Keywords=spreadsheet;excel;xlsx;xls;ods;csv;table;chart;grid;arkusz;tabela;kalkulacyjny;wykres;budżet;
+Keywords[pl]=arkusz;arkusz kalkulacyjny;tabela;wykres;budżet;faktura;excel;xlsx;xls;ods;csv;
 MimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.oasis.opendocument.spreadsheet;text/csv;text/tab-separated-values;
 StartupNotify=true
 StartupWMClass=org.iskra.Grid

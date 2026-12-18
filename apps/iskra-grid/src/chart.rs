@@ -85,7 +85,7 @@ impl Chart {
     pub fn refresh(&mut self, wb: &Workbook) {
         let mut d = Data::default();
         for (i, s) in self.series.iter().enumerate() {
-            let name = s.name_ref.as_deref().and_then(|r| cells_of(wb, r)).and_then(|v| v.first().map(shown)).filter(|n| !n.is_empty()).unwrap_or_else(|| if s.cache.0.is_empty() { format!("Series{}", i + 1) } else { s.cache.0.clone() });
+            let name = s.name_ref.as_deref().and_then(|r| cells_of(wb, r)).and_then(|v| v.first().map(shown)).filter(|n| !n.is_empty()).unwrap_or_else(|| if s.cache.0.is_empty() { crate::i18n::trf("Series{}", &[&(i + 1).to_string()]) } else { s.cache.0.clone() });
             let vals: Vec<f64> = match s.vals_ref.as_deref().and_then(|r| cells_of(wb, r)) {
                 Some(v) => v.iter().map(|x| if let crate::model::Value::Num(n) = x { *n } else { 0.0 }).collect(),
                 None => s.cache.2.clone(),

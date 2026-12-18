@@ -67,7 +67,7 @@ pub fn parse(a: &Answer) -> Result<Vec<DraftSlide>, String> {
         })
         .collect();
     if slides.is_empty() {
-        return Err("The AI did not answer with slides.".into());
+        return Err(crate::i18n::tr("The AI did not answer with slides.").into());
     }
     Ok(slides)
 }
@@ -86,7 +86,7 @@ pub fn outline(deck: &Deck) -> String {
 /// Asks, and reads the answer. `ask` is `ai::ask` with `json=true`; tests pass a stub.
 pub fn run(source: &str, ask: impl FnOnce(&str, &str) -> Result<Answer, String>) -> Result<Vec<DraftSlide>, String> {
     if source.trim().is_empty() {
-        return Err("There is no text to make slides from.".into());
+        return Err(crate::i18n::tr("There is no text to make slides from.").into());
     }
     parse(&ask(PROMPT, source)?)
 }

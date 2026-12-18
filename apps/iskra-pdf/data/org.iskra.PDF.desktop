@@ -10,6 +10,7 @@ Exec=iskra-pdf %f
 Icon=document-viewer
 Categories=Office;Viewer;Graphics;
 Keywords=pdf;document;viewer;reader;
+Keywords[pl]=pdf;dokument;przeglądarka;czytnik;
 MimeType=application/pdf;
 StartupNotify=true
 StartupWMClass=org.iskra.PDF

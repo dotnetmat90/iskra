@@ -113,6 +113,7 @@ pub const PL: &[(&str, &str)] = &[
     ("Type a value or a formula", "Wpisz wartość lub formułę"),
     ("Sheet name", "Nazwa arkusza"),
     ("Sheet{}", "Arkusz{}"),
+    ("Series{}", "Seria{}"),
     ("Sum {}", "Suma {}"),
     ("Average {}", "Średnia {}"),
     ("Count {}", "Liczba {}"),

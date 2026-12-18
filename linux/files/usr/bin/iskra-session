@@ -3,6 +3,8 @@
 # Iskra's shell. Its log: ~/.local/state/iskra-session.log. See docs/LINUX-DESKTOP.md.
 # cosmic-comp runs without a command: given one, it runs in kiosk mode, with no key bindings.
 export XDG_CURRENT_DESKTOP=COSMIC XDG_SESSION_TYPE=wayland
+# greetd does not load the system language: without this every app is in English.
+[ -r /etc/locale.conf ] && { set -a; . /etc/locale.conf; set +a; }
 # Where Vulkan is only lavapipe (software, as in UTM's VM), COSMIC apps draw through OpenGL, on
 # the GPU (virgl) instead of the CPU. A GPU driver with Vulkan (RADV, ANV, NVK, NVIDIA) is a
 # loaded module: the x86_64 image has every Vulkan driver installed, so the files do not tell.

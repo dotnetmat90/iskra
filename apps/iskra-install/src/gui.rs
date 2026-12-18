@@ -170,6 +170,11 @@ impl Ui {
         if !self.pl() {
             return e.to_string();
         }
+        // The free-space reason starts with the number, so it has no fixed start.
+        if let Some((free, rest)) = e.split_once(" GB free; at least ") {
+            let need = rest.split_whitespace().next().unwrap_or("");
+            return format!("wolne {free} GB; potrzeba co najmniej {need} GB wolnego miejsca (najpierw zmniejsz partycję drugiego systemu)");
+        }
         PL_ERRORS.iter().find(|(en, _)| e.starts_with(en)).map_or(e.to_string(), |(_, p)| p.to_string())
     }
 }
@@ -189,7 +194,8 @@ impl cosmic::Application for Ui {
 
     fn init(core: Core, _: ()) -> (Self, Task<Msg>) {
         // Polish first when the system already speaks it.
-        let lang = if std::env::var("LANG").unwrap_or_default().starts_with("pl") { "pl_PL.UTF-8" } else { "en_US.UTF-8" };
+        let system = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).unwrap_or_default();
+        let lang = if system.to_lowercase().starts_with("pl") { "pl_PL.UTF-8" } else { "en_US.UTF-8" };
         let mut cfg = Config { language: lang.into(), ..Default::default() }.filled();
         if let Some(tz) = ii::detected_timezone() {
             cfg.timezone = tz;
@@ -1002,4 +1008,33 @@ const PL_ERRORS: &[(&str, &str)] = &[
     ("the disk has an MBR partition table", "dysk ma tablicę partycji MBR, nie GPT"),
     ("the disk has no EFI system partition", "na dysku nie ma partycji systemowej EFI"),
     ("not authorized", "Brak uprawnień administratora."),
+    ("installing needs root", "instalacja wymaga uprawnień administratora"),
+    ("not started from the Iskra Linux live medium", "system nie został uruchomiony z nośnika instalacyjnego Iskra Linux"),
+    ("the live medium has no EFI system partition", "na nośniku instalacyjnym nie ma partycji systemowej EFI"),
+    ("the system to copy is not", "system do skopiowania nie pochodzi z nośnika instalacyjnego Iskra Linux"),
+    ("no free space", "brak wolnego miejsca"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every literal the window translates has a Polish entry.
+    #[test]
+    fn every_key_has_a_polish_text() {
+        let src = include_str!("gui.rs").split("const PL:").next().unwrap();
+        let mut want: Vec<&str> = STEPS.iter().chain(&QUICK_STEPS).copied().collect();
+        for pre in ["self.t(\"", "self.field(\"", "self.tick(\"", "line(\"", "b(\"", "=> \""] {
+            for (i, _) in src.match_indices(pre) {
+                let rest = &src[i + pre.len()..];
+                // A literal with escaped quotes is cut short here: match it by its start.
+                want.push(rest.split('"').next().unwrap());
+            }
+        }
+        assert!(want.len() > 60, "the scan found only {} keys", want.len());
+        // Partition names (fs_name): the same in every language.
+        want.retain(|k| !["EFI", "Windows (NTFS)", "?"].contains(k));
+        let missing: Vec<_> = want.iter().filter(|k| !PL.iter().any(|(e, _)| e == *k || (k.ends_with('\\') && e.starts_with(k.trim_end_matches('\\'))))).collect();
+        assert!(missing.is_empty(), "no Polish entry for: {missing:?}");
+    }
+}

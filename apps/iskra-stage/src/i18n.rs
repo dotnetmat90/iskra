@@ -185,6 +185,9 @@ pub const PL: &[(&str, &str)] = &[
     ("Slide {}", "Slajd {}"),
     ("Cancel", "Anuluj"),
     ("Untitled", "Bez tytułu"),
+    ("cannot open .{} files yet", "plików .{} nie można jeszcze otwierać"),
+    ("The AI did not answer with slides.", "AI nie odpowiedziało slajdami."),
+    ("Series{}", "Seria{}"),
 ];
 
 #[cfg(test)]
@@ -226,7 +229,7 @@ mod tests {
     fn every_ui_string_has_a_polish_entry() {
         let mut want = Vec::new();
         for src in [include_str!("ui/mod.rs"), include_str!("ui/present.rs"), include_str!("templates.rs"),
-            include_str!("io/mod.rs"), include_str!("render.rs")] {
+            include_str!("io/mod.rs"), include_str!("render.rs"), include_str!("draft.rs"), include_str!("chart.rs")] {
             want.extend(keys(src));
         }
         want.extend(crate::themes::layout_names().iter().map(|s| s.to_string()));

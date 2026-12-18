@@ -10,6 +10,7 @@ Exec=iskra-writer %f
 Icon=accessories-text-editor
 Categories=Office;WordProcessor;
 Keywords=word;docx;odt;rtf;document;writer;pdf;edytor;tekst;dokument;
+Keywords[pl]=edytor;tekst;dokument;pismo;list;pisanie;word;docx;odt;rtf;pdf;
 MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;text/markdown;
 StartupNotify=true
 StartupWMClass=org.iskra.Writer

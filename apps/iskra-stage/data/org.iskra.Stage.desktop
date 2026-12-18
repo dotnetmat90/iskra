@@ -10,6 +10,7 @@ Exec=iskra-stage %f
 Icon=x-office-presentation
 Categories=Office;Presentation;
 Keywords=presentation;slides;powerpoint;pptx;ppt;odp;deck;stage;prezentacja;slajdy;pokaz;
+Keywords[pl]=prezentacja;prezentacje;slajdy;pokaz;powerpoint;pptx;ppt;odp;
 MimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.openxmlformats-officedocument.presentationml.slideshow;application/vnd.openxmlformats-officedocument.presentationml.template;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;
 StartupNotify=true
 StartupWMClass=org.iskra.Stage

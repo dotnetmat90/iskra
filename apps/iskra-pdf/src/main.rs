@@ -10,6 +10,9 @@ mod ipc;
 #[path = "../../iskra-photos/src/style.rs"]
 mod style;
 mod annot;
+mod i18n;
+
+use i18n::{count, tr, tr_err, trf};
 
 use chooser::{Chooser, Pick};
 use cosmic::app::{Core, Task};
@@ -382,7 +385,7 @@ impl App {
         };
         self.hits_gen += 1;
         self.hit = self.hits.iter().position(|h| h.page >= self.page).unwrap_or(0);
-        self.note = if q.is_empty() { String::new() } else { format!("{} matches for “{q}”", self.hits.len()) };
+        self.note = if q.is_empty() { String::new() } else { trf("{} matches for “{}”", &[&q, &self.hits.len().to_string()]) };
         if let Some(w) = self.waiting.take() {
             let hits: Vec<Value> = self.hits.iter().take(200).map(|h| json!({"page": h.page + 1, "text": h.context})).collect();
             w.reply(Ok(json!({"query": q, "count": self.hits.len(), "hits": hits, "shown": (!self.hits.is_empty()).then_some(self.hit + 1)})));
@@ -404,7 +407,7 @@ impl App {
     }
 
     fn fail(&mut self, e: String) {
-        self.note = format!("Error: {e}");
+        self.note = format!("{}: {}", tr("Error"), tr_err(&e));
     }
 
     /// The characters of page `i`, from the search cache or extracted now.
@@ -418,7 +421,7 @@ impl App {
 
     fn add_mark(&mut self, a: Annot) -> Msg {
         self.marks.push(a);
-        self.note = "Not saved yet: Save (Ctrl+S) writes your marks into the PDF".into();
+        self.note = tr("Not saved yet: Save (Ctrl+S) writes your marks into the PDF").into();
         self.hits_gen += 1;
         Msg::Tool(self.tool)
     }
@@ -645,22 +648,22 @@ impl cosmic::Application for App {
 
     fn dialog(&self) -> Option<Element<'_, Msg>> {
         match self.dialog.as_ref()? {
-            Dialog::Open(c) => Some(c.view("Open a PDF", Msg::Pick)),
+            Dialog::Open(c) => Some(c.view(tr("Open a PDF"), Msg::Pick)),
             Dialog::Print(p) => Some(
                 widget::dialog()
-                    .title("Print to file")
-                    .body("Saves the document as a PDF file.")
-                    .control(widget::text_input("File", p.as_str()).on_input(Msg::PrintPath))
-                    .primary_action(button::suggested("Save").on_press(Msg::Print(ipc::expand(p))))
-                    .secondary_action(button::standard("Cancel").on_press(Msg::CloseDialog))
+                    .title(tr("Print to file"))
+                    .body(tr("Saves the document as a PDF file."))
+                    .control(widget::text_input(tr("File"), p.as_str()).on_input(Msg::PrintPath))
+                    .primary_action(button::suggested(tr("Save")).on_press(Msg::Print(ipc::expand(p))))
+                    .secondary_action(button::standard(tr("Cancel")).on_press(Msg::CloseDialog))
                     .into(),
             ),
             Dialog::Note(i, _, t) => Some(
                 widget::dialog()
-                    .title(format!("Note on page {}", i + 1))
-                    .control(widget::text_input("Write a note", t.as_str()).on_input(Msg::NoteText).on_submit(|_| Msg::AddNote))
-                    .primary_action(button::suggested("Add note").on_press_maybe((!t.trim().is_empty()).then_some(Msg::AddNote)))
-                    .secondary_action(button::standard("Cancel").on_press(Msg::CloseDialog))
+                    .title(trf("Note on page {}", &[&(i + 1).to_string()]))
+                    .control(widget::text_input(tr("Write a note"), t.as_str()).on_input(Msg::NoteText).on_submit(|_| Msg::AddNote))
+                    .primary_action(button::suggested(tr("Add note")).on_press_maybe((!t.trim().is_empty()).then_some(Msg::AddNote)))
+                    .secondary_action(button::standard(tr("Cancel")).on_press(Msg::CloseDialog))
                     .into(),
             ),
         }
@@ -729,7 +732,7 @@ impl cosmic::Application for App {
                             Some(t) => format!("{t} ({n}) — Iskra PDF"),
                             None => format!("{n} — Iskra PDF"),
                         };
-                        let n = format!("{n} · {} pages", d.len());
+                        let n = format!("{n} · {}", count(d.len(), ["page", "pages"], ["strona", "strony", "stron"]));
                         self.set_header_title(n);
                         self.doc = Some(d);
                         self.error = None;
@@ -741,7 +744,7 @@ impl cosmic::Application for App {
                     }
                     Err(e) => {
                         self.doc = None;
-                        self.error = Some(format!("Cannot open {}: {e}", self.path.as_deref().map(name).unwrap_or_default()));
+                        self.error = Some(trf("Cannot open {}: {}", &[&self.path.as_deref().map(name).unwrap_or_default(), &tr_err(&e)]));
                         if let Some(w) = self.waiting.take() {
                             w.reply(Err(e));
                         }
@@ -840,7 +843,7 @@ impl cosmic::Application for App {
                         let chars = self.chars_of(i);
                         let boxes = annot::select(&chars, start.1, end.1);
                         if boxes.is_empty() {
-                            self.note = "No text there to highlight".into();
+                            self.note = tr("No text there to highlight").into();
                             return Task::none();
                         }
                         self.add_mark(Annot { page: i, mark: Mark::Highlight(boxes), saved: false })
@@ -895,7 +898,7 @@ impl cosmic::Application for App {
                 match &r {
                     Ok(_) => {
                         self.marks.iter_mut().for_each(|m| m.saved = true);
-                        self.note = format!("Saved {n} {} into the PDF", if n == 1 { "mark" } else { "marks" });
+                        self.note = trf("Saved {} into the PDF", &[&count(n, ["mark", "marks"], ["zaznaczenie", "zaznaczenia", "zaznaczeń"])]);
                     }
                     Err(e) => self.fail(e.clone()),
                 }
@@ -906,7 +909,7 @@ impl cosmic::Application for App {
             Msg::EditInWriter => {
                 let (Some(p), Some(d)) = (self.path.clone(), self.doc.clone()) else { return Task::none() };
                 let texts = self.texts.clone();
-                self.note = "Opening the text in Iskra Writer…".into();
+                self.note = tr("Opening the text in Iskra Writer…").into();
                 return cosmic::task::future(async move {
                     let r = ipc::blocking(move || {
                         let pages: Vec<String> = (0..d.len())
@@ -926,7 +929,7 @@ impl cosmic::Application for App {
                 if matches!(self.ai, Some(ai::State::Asking(_))) {
                     return Task::none();
                 }
-                self.ai = Some(ai::State::Asking("Summary"));
+                self.ai = Some(ai::State::Asking(tr("Summary")));
                 let t = self.keep(|a| {
                     a.right = true;
                     a.text_view = None;
@@ -958,8 +961,9 @@ impl cosmic::Application for App {
                     return Task::none();
                 }
                 self.ai = Some(match &r {
-                    Ok(a) => ai::State::Done("Summary", a.text.clone()),
-                    Err(e) => ai::State::Failed("Summary", e.clone()),
+                    Ok(a) => ai::State::Done(tr("Summary"), a.text.clone()),
+                    // The agent still gets the English in the reply below.
+                    Err(e) => ai::State::Failed(tr("Summary"), if e == ai::NO_KEY { tr("Add your AI key in Settings › AI").into() } else if e.starts_with("This PDF has no text") { tr("This PDF has no text to summarize (it may be scanned images).").into() } else { e.clone() }),
                 });
                 if let Some(q) = self.ai_req.take() {
                     q.reply(r.map(|a| json!({"summary": a.text})));
@@ -1014,7 +1018,7 @@ impl cosmic::Application for App {
             }
             Msg::Copy(p) => {
                 let i = p.unwrap_or(self.page);
-                self.note = format!("Copied the text of page {}", i + 1);
+                self.note = trf("Copied the text of page {}", &[&(i + 1).to_string()]);
                 return self.text_of(i, Msg::Clip);
             }
             Msg::Clip(t) => return cosmic::iced::clipboard::write(t),
@@ -1064,7 +1068,7 @@ impl cosmic::Application for App {
             }
             Msg::Printed(r) => {
                 match &r {
-                    Ok(p) => self.note = format!("Saved {}", p.display()),
+                    Ok(p) => self.note = trf("Saved {}", &[&p.display().to_string()]),
                     Err(e) => self.fail(e.clone()),
                 }
                 if let Some(w) = self.waiting.take() {
@@ -1114,55 +1118,55 @@ impl cosmic::Application for App {
         let on = |m: Msg| d.is_some().then_some(m);
         let mode = |t: Tool| if self.tool == t { Kind::On } else { Kind::Quiet };
         let flip = |t: Tool| Msg::Tool(if self.tool == t { Tool::None } else { t });
-        let zoom = if d.is_some() { if self.zoom == Zoom::Width { "Fit".to_string() } else { format!("{}%", self.percent()) } } else { String::new() };
+        let zoom = if d.is_some() { if self.zoom == Zoom::Width { tr("Fit").to_string() } else { format!("{}%", self.percent()) } } else { String::new() };
         let mut tools = vec![
-            style::tool(style::FOLDER, "", "Open a PDF (Ctrl+O)", Kind::Quiet, Some(Msg::ShowOpen)),
-            widget::search_input("Find (Ctrl+F)", self.query.as_str())
+            style::tool(style::FOLDER, "", tr("Open a PDF (Ctrl+O)"), Kind::Quiet, Some(Msg::ShowOpen)),
+            widget::search_input(tr("Find (Ctrl+F)"), self.query.as_str())
                 .id(SEARCH_ID.clone())
                 .width(Length::Fixed(200.))
                 .on_input(Msg::Query)
                 .on_submit(|_| Msg::Search)
                 .into(),
-            style::tool(style::ZOOM_OUT, "", "Zoom out (Ctrl+-)", Kind::Quiet, on(Msg::ZoomStep(false))),
+            style::tool(style::ZOOM_OUT, "", tr("Zoom out (Ctrl+-)"), Kind::Quiet, on(Msg::ZoomStep(false))),
             cosmic::widget::tooltip(
                 button::custom(widget::container(text(zoom).size(13)).center_x(Length::Fixed(44.)).center_y(Length::Fixed(44.)))
                     .padding(0)
                     .class(style::class(Kind::Quiet, 12.))
                     .on_press_maybe(on(Msg::Zoom(if self.zoom == Zoom::Width { Zoom::Page } else { Zoom::Width }))),
-                text(if self.zoom == Zoom::Width { "Fit page" } else { "Fit width (Ctrl+0)" }).size(12),
+                text(if self.zoom == Zoom::Width { tr("Fit page") } else { tr("Fit width (Ctrl+0)") }).size(12),
                 cosmic::widget::tooltip::Position::Bottom,
             )
             .into(),
-            style::tool(style::ZOOM_IN, "", "Zoom in (Ctrl+=)", Kind::Quiet, on(Msg::ZoomStep(true))),
-            style::tool(style::HIGHLIGHT, "Highlight", "Drag over text to highlight it (H)", mode(Tool::Highlight), on(flip(Tool::Highlight))),
-            style::tool(style::NOTE, "Note", "Click on a page to add a note (N)", mode(Tool::Note), on(flip(Tool::Note))),
-            style::tool(style::SIGN, "Sign", "Draw your signature on a page", mode(Tool::Sign), on(flip(Tool::Sign))),
-            style::tool(style::EDIT_DOC, "Edit in Writer", "Open the text in Iskra Writer", Kind::Quiet, on(Msg::EditInWriter)),
-            style::tool(style::SPARKLES, "Summarize", "Summarize the document with AI", Kind::Ai, (d.is_some() && !matches!(self.ai, Some(ai::State::Asking(_)))).then_some(Msg::Ai("summarize"))),
+            style::tool(style::ZOOM_IN, "", tr("Zoom in (Ctrl+=)"), Kind::Quiet, on(Msg::ZoomStep(true))),
+            style::tool(style::HIGHLIGHT, tr("Highlight"), tr("Drag over text to highlight it (H)"), mode(Tool::Highlight), on(flip(Tool::Highlight))),
+            style::tool(style::NOTE, tr("Note"), tr("Click on a page to add a note (N)"), mode(Tool::Note), on(flip(Tool::Note))),
+            style::tool(style::SIGN, tr("Sign"), tr("Draw your signature on a page"), mode(Tool::Sign), on(flip(Tool::Sign))),
+            style::tool(style::EDIT_DOC, tr("Edit in Writer"), tr("Open the text in Iskra Writer"), Kind::Quiet, on(Msg::EditInWriter)),
+            style::tool(style::SPARKLES, tr("Summarize"), tr("Summarize the document with AI"), Kind::Ai, (d.is_some() && !matches!(self.ai, Some(ai::State::Asking(_)))).then_some(Msg::Ai("summarize"))),
             style::fill(),
         ];
         let n = self.unsaved();
         if n > 0 {
-            tools.push(style::tool(style::UNDO, "", "Undo the last mark (Ctrl+Z)", Kind::Quiet, Some(Msg::UndoMark)));
-            tools.push(style::tool(style::SAVE, "Save", "Write the marks into the PDF (Ctrl+S)", Kind::Primary, (!self.busy).then_some(Msg::SaveMarks)));
+            tools.push(style::tool(style::UNDO, "", tr("Undo the last mark (Ctrl+Z)"), Kind::Quiet, Some(Msg::UndoMark)));
+            tools.push(style::tool(style::SAVE, tr("Save"), tr("Write the marks into the PDF (Ctrl+S)"), Kind::Primary, (!self.busy).then_some(Msg::SaveMarks)));
         }
         tools.extend([
-            style::tool(style::MOON, "", "Dark pages (D)", if self.dark { Kind::On } else { Kind::Quiet }, on(Msg::Dark(!self.dark))),
-            style::tool(style::PRINT, "", "Print to file (Ctrl+P)", Kind::Quiet, on(Msg::ShowPrint)),
-            style::tool(style::PANEL_LEFT, "", "Pages (F9)", if self.left { Kind::On } else { Kind::Quiet }, on(Msg::Left(!self.left))),
-            style::tool(style::PANEL_RIGHT, "", "Outline and notes", if self.right || self.text_view.is_some() { Kind::On } else { Kind::Quiet }, on(Msg::Right(!(self.right || self.text_view.is_some())))),
+            style::tool(style::MOON, "", tr("Dark pages (D)"), if self.dark { Kind::On } else { Kind::Quiet }, on(Msg::Dark(!self.dark))),
+            style::tool(style::PRINT, "", tr("Print to file (Ctrl+P)"), Kind::Quiet, on(Msg::ShowPrint)),
+            style::tool(style::PANEL_LEFT, "", tr("Pages (F9)"), if self.left { Kind::On } else { Kind::Quiet }, on(Msg::Left(!self.left))),
+            style::tool(style::PANEL_RIGHT, "", tr("Outline and notes"), if self.right || self.text_view.is_some() { Kind::On } else { Kind::Quiet }, on(Msg::Right(!(self.right || self.text_view.is_some())))),
         ]);
         let bar = style::toolbar(tools);
         let Some(d) = d else {
             let inner: Element<Msg> = match &self.error {
                 Some(e) => style::body(e.clone()).into(),
-                None if self.busy => style::meta("Opening…").into(),
+                None if self.busy => style::meta(tr("Opening…")).into(),
                 None => Column::new()
                     .spacing(16)
                     .align_x(Alignment::Center)
                     .push(style::icon(style::NOTE).size(56))
-                    .push(style::title("No PDF open"))
-                    .push(style::tool(style::FOLDER, "Open a PDF", "", Kind::Primary, Some(Msg::ShowOpen)))
+                    .push(style::title(tr("No PDF open")))
+                    .push(style::tool(style::FOLDER, tr("Open a PDF"), "", Kind::Primary, Some(Msg::ShowOpen)))
                     .into(),
             };
             return Column::new().push(bar).push(widget::container(inner).center(Length::Fill).class(style::surface(style::BG, 0., None))).into();
@@ -1195,24 +1199,24 @@ impl cosmic::Application for App {
             .width(Length::Fill)
             .height(Length::Fill)
             .class(style::surface(style::BG, 0., None));
-        let mut status = format!("Page {} of {}", self.page + 1, d.len());
+        let mut status = trf("Page {} of {}", &[&(self.page + 1).to_string(), &d.len().to_string()]);
         if !self.hits.is_empty() {
-            status += &format!(" · match {} of {}", self.hit + 1, self.hits.len());
+            status += &trf(" · match {} of {}", &[&(self.hit + 1).to_string(), &self.hits.len().to_string()]);
         }
         if self.busy {
-            status += " · working…";
+            status += tr(" · working…");
         }
         if !self.note.is_empty() {
             status += &format!(" · {}", self.note);
         }
         if self.tool != Tool::None {
             status += match self.tool {
-                Tool::Highlight => " · drag over text to highlight it, Esc to stop",
-                Tool::Note => " · click where the note goes, Esc to stop",
-                _ => " · draw your signature with the mouse or pen, Esc to stop",
+                Tool::Highlight => tr(" · drag over text to highlight it, Esc to stop"),
+                Tool::Note => tr(" · click where the note goes, Esc to stop"),
+                _ => tr(" · draw your signature with the mouse or pen, Esc to stop"),
             };
         }
-        let status = widget::container(text(status).size(12).class(cosmic::theme::Text::Color(if self.note.starts_with("Error") { style::DANGER } else { style::TEXT_3 })))
+        let status = widget::container(text(status).size(12).class(cosmic::theme::Text::Color(if self.note.starts_with(tr("Error")) { style::DANGER } else { style::TEXT_3 })))
             .padding([6, 16])
             .width(Length::Fill)
             .class(style::surface(style::BG, 0., None));
@@ -1243,15 +1247,15 @@ impl cosmic::Application for App {
         if let Some((p, content)) = &self.text_view {
             let head = Row::new()
                 .align_y(Alignment::Center)
-                .push(style::title(format!("Text of page {}", p + 1)).width(Length::Fill))
-                .push(style::tool(style::CLOSE, "", "Close (Esc)", Kind::Quiet, Some(Msg::TextView(false))));
+                .push(style::title(trf("Text of page {}", &[&(p + 1).to_string()])).width(Length::Fill))
+                .push(style::tool(style::CLOSE, "", tr("Close (Esc)"), Kind::Quiet, Some(Msg::TextView(false))));
             let panel = Column::new()
                 .spacing(12)
                 .padding(16)
                 .push(head)
-                .push(style::meta("Select text and press Ctrl+C, or copy the whole page."))
+                .push(style::meta(tr("Select text and press Ctrl+C, or copy the whole page.")))
                 .push(text_editor(content).on_action(Msg::TextAction).height(Length::Fill).padding(8))
-                .push(style::tool(style::COPY, "Copy page text", "", Kind::Secondary, Some(Msg::Copy(Some(*p)))));
+                .push(style::tool(style::COPY, tr("Copy page text"), "", Kind::Secondary, Some(Msg::Copy(Some(*p)))));
             row = row.push(style::hairline(true)).push(widget::container(panel).width(Length::Fixed(RIGHT_W)).height(Length::Fill).class(style::surface(style::SURFACE_1, 0., None)));
         } else if self.right {
             row = row.push(style::hairline(true)).push(self.outline_panel(d));
@@ -1293,11 +1297,11 @@ fn paragraphs(t: &str) -> String {
 
 /// A new text file for Writer next to the PDF (or in ~/Documents), never over an existing one.
 fn writer_copy(pdf: &Path, text: &str) -> Result<PathBuf, String> {
-    let stem = pdf.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Document".into());
+    let stem = pdf.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| tr("Document").into());
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Documents");
     for dir in [pdf.parent().map(Path::to_path_buf).unwrap_or_default(), home] {
         for n in 1..100 {
-            let name = if n == 1 { format!("{stem} (from PDF).txt") } else { format!("{stem} (from PDF) {n}.txt") };
+            let name = if n == 1 { format!("{stem} {}.txt", tr("(from PDF)")) } else { format!("{stem} {} {n}.txt", tr("(from PDF)")) };
             let f = dir.join(name);
             match std::fs::OpenOptions::new().write(true).create_new(true).open(&f) {
                 Ok(mut h) => {
@@ -1319,8 +1323,8 @@ impl App {
         c = c.push(
             Row::new()
                 .align_y(Alignment::Center)
-                .push(style::title("Outline").width(Length::Fill))
-                .push(style::tool(style::TEXT, "", "Page text, to select and copy (T)", Kind::Quiet, Some(Msg::TextView(true)))),
+                .push(style::title(tr("Outline")).width(Length::Fill))
+                .push(style::tool(style::TEXT, "", tr("Page text, to select and copy (T)"), Kind::Quiet, Some(Msg::TextView(true)))),
         );
         c = c.push(widget::Space::new().height(8));
         if self.ai.is_some() {
@@ -1329,7 +1333,7 @@ impl App {
         // the current section: the last entry that starts on or before this page
         let cur = d.outline.iter().rposition(|e| e.page.is_some_and(|p| p <= self.page));
         if d.outline.is_empty() {
-            c = c.push(style::meta("This document has no outline."));
+            c = c.push(style::meta(tr("This document has no outline.")));
         }
         for (k, e) in d.outline.iter().enumerate() {
             let label = Row::new()
@@ -1343,24 +1347,24 @@ impl App {
         if !self.marks.is_empty() {
             let mut marks: Vec<&Annot> = self.marks.iter().collect();
             marks.sort_by(|a, b| (a.page, a.top()).partial_cmp(&(b.page, b.top())).unwrap_or(std::cmp::Ordering::Equal));
-            c = c.push(widget::Space::new().height(12)).push(style::hairline(false)).push(widget::Space::new().height(12)).push(style::heading("Your marks"));
+            c = c.push(widget::Space::new().height(12)).push(style::hairline(false)).push(widget::Space::new().height(12)).push(style::heading(tr("Your marks")));
             for m in marks {
                 let (svg, what) = match &m.mark {
-                    Mark::Highlight(_) => (style::HIGHLIGHT, "Highlight".to_string()),
+                    Mark::Highlight(_) => (style::HIGHLIGHT, tr("Highlighted").to_string()),
                     Mark::Note(_, t) => (style::NOTE, t.clone()),
-                    Mark::Ink(_) => (style::SIGN, "Signature".to_string()),
+                    Mark::Ink(_) => (style::SIGN, tr("Signature").to_string()),
                 };
                 let label = Row::new()
                     .spacing(8)
                     .align_y(Alignment::Center)
                     .push(style::icon(svg).size(16))
                     .push(widget::container(text(what).size(13)).width(Length::Fill))
-                    .push(style::meta(format!("p. {}{}", m.page + 1, if m.saved { "" } else { " · new" })));
+                    .push(style::meta(format!("{}{}", trf("p. {}", &[&(m.page + 1).to_string()]), if m.saved { "" } else { tr(" · new") })));
                 c = c.push(style::row(label, false, Some(Msg::Goto(m.page))));
             }
         }
         if self.ai.is_none() {
-            c = c.push(widget::Space::new().height(12)).push(style::chip("Summarize this document", Kind::Ai, Some(Msg::Ai("summarize"))));
+            c = c.push(widget::Space::new().height(12)).push(style::chip(tr("Summarize this document"), Kind::Ai, Some(Msg::Ai("summarize"))));
         }
         widget::container(widget::scrollable(c).id(widget::Id::new("outline")))
             .width(Length::Fixed(RIGHT_W))
