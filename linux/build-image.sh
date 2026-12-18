@@ -72,6 +72,9 @@ install -Dm644 "$REPO/apps/iskra-settings/data/org.iskra.Settings.desktop" "$MNT
 install -Dm644 "$REPO/apps/iskra-hw/data/org.iskra.Drivers.desktop" "$MNT/usr/share/applications/org.iskra.Drivers.desktop"
 # x86_64: graphics drivers for PCs (docs/GPU.md): iskra-hw picks them from the PCI IDs.
 [ "$ARCH" = x86_64 ] && install -Dm644 "$REPO/apps/iskra-hw/data/iskra-hw.service" "$MNT/etc/systemd/system/iskra-hw.service"
+# The power source cosmic-idle asks for (suspend on battery): iskra-hw power, on both editions.
+install -Dm644 "$REPO/apps/iskra-hw/data/iskra-power.service" "$MNT/etc/systemd/system/iskra-power.service"
+install -Dm644 "$REPO/apps/iskra-hw/data/iskra-upower.conf" "$MNT/usr/share/dbus-1/system.d/iskra-upower.conf"
 # Photos, Player, PDF (pure Rust; Player and PDF include iskra-photos/src/{ipc,style,ai}.rs by relative path).
 for d in iskra-photos/data/org.iskra.Photos iskra-player/data/org.iskra.Player iskra-pdf/data/org.iskra.PDF iskra-writer/data/org.iskra.Writer iskra-stage/data/org.iskra.Stage iskra-grid/data/org.iskra.Grid; do
     install -Dm644 "$REPO/apps/$d.desktop" "$MNT/usr/share/applications/${d##*/}.desktop"; done
@@ -105,7 +108,7 @@ update-desktop-database -q /usr/share/applications"
     # on the console, before the desktop. systemd-firstboot traps under Rosetta (OrbStack); these are its two effects.
     LOCALE_SETUP='ln -sf ../usr/share/zoneinfo/UTC /etc/localtime
 echo KEYMAP=us > /etc/vconsole.conf'
-    SERVICES='iskra-splash iskra-hw greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd'; NETWORKD=''
+    SERVICES='iskra-splash iskra-hw iskra-power greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent systemd-timesyncd'; NETWORKD=''
     # An initramfs for any PC (every storage driver), not only for the build machine (autodetect); no kms
     # either (the GPU modules and their 200 MB of firmware load from the root). -p linux would ignore -S.
     # iskra-hw.service makes one that fits the PC at its first boot.
@@ -142,7 +145,7 @@ userdel hb'
     RUSTTOOLS='ln -sf /usr/bin/sudo-rs /usr/local/bin/sudo; ln -sf /usr/bin/visudo-rs /usr/local/bin/visudo
 useradd -D -s /usr/bin/fish >/dev/null'
     LOCALE_SETUP=''
-    SERVICES='iskra-splash greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent ntpd-rs'
+    SERVICES='iskra-splash iskra-power greetd cosmic-greeter-daemon NetworkManager spice-vdagentd qemu-guest-agent ntpd-rs'
     # NetworkManager runs the network: the base image's systemd-networkd would manage the same link (docs/MEMORY.md).
     NETWORKD='systemctl disable systemd-timesyncd 2>/dev/null || true  # ntpd-rs keeps the time
 systemctl disable systemd-networkd systemd-networkd.socket systemd-networkd-wait-online systemd-network-generator 2>/dev/null || true'

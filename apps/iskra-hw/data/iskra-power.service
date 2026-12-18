@@ -1,0 +1,13 @@
+[Unit]
+Description=Iskra power source for idle suspend (org.freedesktop.UPower)
+Before=greetd.service
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.UPower
+ExecStart=/usr/bin/iskra-hw power
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -3,6 +3,7 @@
 
 mod gui;
 mod i18n;
+mod power;
 
 use iskra_hw::{self as hw, Gpu, Nvidia};
 use serde_json::json;
@@ -14,6 +15,7 @@ iskra-hw detect                   the GPUs, the NVIDIA driver in use and what ca
 iskra-hw plan [--nvidia proprietary|open]    the packages, kernel parameters and modules (JSON)
 iskra-hw apply [--nvidia proprietary|open]   install them (root); says whether to reboot
 iskra-hw boot                     at boot (iskra-hw.service): apply when the GPUs changed
+iskra-hw power                    org.freedesktop.UPower's OnBattery (iskra-power.service)
 iskra-hw run-dgpu COMMAND...      run an app on the discrete GPU (PRIME offload)
 --pci 10de:2684,8086:a7a0         pretend these GPUs are present (testing)";
 
@@ -52,6 +54,7 @@ fn cli(args: &[String]) -> hw::R<()> {
             println!("{}", json!({ "ok": true, "reboot": reboot }));
         }
         "boot" => boot(&gpus()?)?,
+        "power" => power::serve()?,
         "run-dgpu" => {
             let cmd = args.get(1).ok_or("run-dgpu needs a command")?;
             // A launcher's Exec line arrives as one argument: let sh split it.
