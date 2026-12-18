@@ -130,6 +130,12 @@ orb -m r1-build sudo /home/mattryznar/iskra/tools/vm/install-e2e.sh arm64 /home/
    P4 Writer gaps · P5 Grid · P6 Stage: HELD AT v1. No work past the v1 cut-offs.
    P9 Iskra AI Plus: code may be finished, but nothing is deployed before about 1,000 active
    users and an outside security review (☑ P).
+7. The launch features (2026-12-18), right after the first public release, before more office work:
+   P10 Ghost Move ──☑ GM──► P11 Talk to Iskra (local voice assistant) ──☑ T
+   G1 of P10 (the ghost copy) may start once ☑ R passes: P11 and Ghost Desktop reuse it.
+8. P14 Smart installer ships WITH Ghost Move (they share the first page and G2). P12 Explain my PC
+   and P13 Rewind come after P11: they reuse its loop and the ghost copy.
+9. P15 Iskra Drop right after ☑ GM: it needs no AI, and it is the second launch video.
 ```
 
 **Why this order (2026-12-17 review):**
@@ -1372,6 +1378,436 @@ review first (PLAN.md section 11) if real customer money is involved.
 
 ---
 
+## P10. Ghost Move: try your own computer on Iskra before installing
+
+**The pitch:** boot the Iskra stick on a Windows PC and say "bring my stuff over". Ten minutes later
+you are looking at your own computer, already on Iskra: your files, bookmarks, Wi-Fi and wallpaper,
+your `.docx`, `.xlsx` and `.pptx` open in Writer, Grid and Stage. Then **Install it like this**,
+**Keep only some**, or **Throw away**. Windows is only ever read.
+
+**Why (web check, 2026-12-18):**
+- Windows 11's Agent Workspace gives agents their own account. It does not give them a copy of
+  your files with merge and undo.
+- Kora OS, an AI-native Linux desktop, is announced for 2027.
+- No consumer desktop offers undo of an AI's changes; that exists only in research and in server
+  sandboxes.
+- What brought Linux users in 2026 were concrete, demo-able wins: CachyOS's gaming and Omarchy's
+  100,000 downloads in one week. Ghost Move's demo is a 30-second video.
+
+**Needs:** ☑ B, ☑ R, the live stick, and Secure Boot (TR.6), so that it starts on a PC from the shop.
+
+### G1 The ghost copy (shared with P11 and the later Ghost Desktop)
+
+- **Files:** `apps/iskra-ghost/` (new, Rust): `iskra-ghost new|show|diff|keep|drop`.
+- **Do:**
+  - **The copy:** on the live medium, the ghost is a writable btrfs layer over the RAM overlay. On
+    an installed system it is a snapshot of `@home`.
+  - **The diff:** a list of files added, changed and removed, with sizes.
+  - **Keep:** all of it, or chosen paths. A file the user changed since the ghost was made is a
+    conflict, shown, never overwritten. **Drop:** throws the ghost away.
+- **Accept:** unit tests for the diff, keep, chosen keep and conflict. After `drop`, nothing outside
+  the ghost changed (compare checksums of the real files before and after).
+
+### G2 Windows importer, read-only
+
+- **Files:** `apps/iskra-ghost/src/windows.rs`.
+- **Do:**
+  - **Mount:** Windows' NTFS read-only (`ntfs3`, `ro`). A BitLocker-locked disk is reported as
+    locked, never touched.
+  - **Import into the ghost:**
+    - Documents, Pictures, Music, Videos and Desktop;
+    - Chrome and Edge bookmarks (their `Bookmarks` JSON) as an HTML file for Chromium;
+    - Wi-Fi networks (`ProgramData/Microsoft/Wlansvc/Profiles`) as NetworkManager connections,
+      **without passwords** (those are encrypted with Windows' DPAPI): the user types them once;
+    - the wallpaper.
+  - **Report:** what was found, what was skipped, and why.
+- **Accept:** a test on a fake Windows folder tree, and an e2e run in QEMU with a small NTFS disk
+  made by `mkntfs`. `md5sum` of the Windows disk is the same before and after.
+
+### G3 The Ghost Move window
+
+- **Files:** `apps/iskra-install/` (a first-page button "Try my computer on Iskra" next to Quick
+  install), and `iskra-ghost`.
+- **Do:**
+  - **Progress:** one window shows the progress, then the result with three buttons, Install it
+    like this, Keep only some, and Throw away (the shared UI kit; one ember button).
+  - **Install it like this:** the normal install, then the ghost's home becomes the user's home.
+  - **Polish** from the start.
+- **Accept:** screenshots of each state. The e2e test installs with the ghost and boots to a desktop
+  that shows the imported wallpaper and files.
+
+### G4 The launch video and page
+
+- **Do:** a 30-second script and a shot list in `website/ghost-move.md`, and a section on the
+  download page.
+- **The user records it on a real PC.** Sonnet never publishes it.
+
+**☑ CHECKPOINT GM (Opus, then the user):** Opus reviews the read-only guarantees line by line (mount
+options, no write path to the Windows disk). The user runs it on a real Windows PC.
+
+## P11. Talk to Iskra: a local voice assistant that does the work
+
+**The pitch:** you talk, Iskra works, all on this computer. For example: *"Zbierz faktury z
+Pobranych, zrób z nich zestawienie w arkuszu i przygotuj z tego prezentację na piątek."* ("Collect
+the invoices from Downloads, put them in a spreadsheet and make a presentation of it for Friday.")
+
+1. **Plan first:** it says the plan in a few lines and shows it as a checklist.
+2. **Work in a ghost:** it works in a ghost copy (P10 G1). It moves files, writes in Writer, builds
+   the Grid sheet and makes the Stage deck, and the checklist ticks along.
+3. **Present:** at the end it presents. Stage opens full screen on the first slide, and it says
+   what it did and where the files are.
+4. **Ask:** "What should I change? What's next?" You answer by voice ("bigger chart, and send me
+   the deck as PDF"), and it goes round again.
+5. **Keep or drop:** keep what it made, or throw the ghost away.
+
+**All local:**
+- speech in: iskra-voice (Whisper, candle);
+- the model: one-click local AI (mistral.rs, Qwen3.5);
+- the hands: iskra-agent's tools (files, `writer_*`, `grid_*`, `stage_*`, windows);
+- nothing leaves the computer, so it works with European AI only on.
+
+**Honest limits, to write in the docs and on the site:**
+- A 2–4 B model on a laptop handles short tool chains well and long ones unevenly.
+- So the design is short steps from a written plan, each step checked by the result of the tool it
+  used. The ghost makes a wrong step harmless.
+- A cloud provider (the user's own key, or AI Plus) can be chosen for harder jobs. It is never the
+  default.
+
+### T11.0 Speech in the image, the model after the first boot (decided 2026-12-18)
+
+- **Whisper in the image:** the `small` model ships in the image under
+  `/usr/share/iskra/voice/`, so voice works on first boot with no network. `iskra-voice` looks
+  there before its download folder. `turbo` stays a download in Settings for better dictation.
+  Check that the x86_64 stick still fits on 8 GB.
+- **The local model after the first boot:** not in the image. On first login with a network, the
+  model the P14 rules chose (2B for under 12 GB of RAM, 4B for 12 GB+ or an NVIDIA card) downloads
+  in the background with one notice that can be dismissed ("Pobieram lokalną AI (1.3 GB)…"). It
+  uses the one-click local AI code (`iskra-ai` `local.rs`), pinned and checked.
+- **Mistral first (decided 2026-12-18):** the default local model is Mistral AI's Ministral 3
+  (Apache-2.0, European, which fits the European-AI-only switch):
+  - **An NVIDIA card with 6 GB+:** Ministral 3 8B, Q4_K_M (5.2 GB), from
+    `mistralai/Ministral-3-8B-Instruct-2512-GGUF`.
+  - **Everything else with 8 GB+ (CPU only, 16 GB laptops included):** Ministral 3 3B, Q4_K_M
+    (2.1 GB), from `mistralai/Ministral-3-3B-Instruct-2512-GGUF`. The 8B is offered in Settings ›
+    AI as "better, slower".
+  - **Test (2026-12-18, llama.cpp on an M-series Mac, 20 Polish and English one-step desktop
+    commands, `~/iskra-models/test/`):** every model scored 19/20 except MiniCPM5-2B (18/20); the
+    one miss for all was "open the web browser", which the test's tool list never names.
+    Ministral answered fastest because it doesn't "think" first. CPU only, 4 threads: the 8B took
+    5.9 s a command, the 3B 3.0 s; an old laptop CPU is about twice as slow, so the 8B is too slow
+    there. Multi-step jobs (P11) are not tested yet.
+  - Qwen3.5 stays as the alternative in Settings › AI.
+  - **Before switching the default,** check that the pinned mistral.rs runs Ministral 3 and calls
+    tools with it, and measure the 8B's speed on the CPU of an old 16 GB laptop (target: 5+ tokens
+    a second). If the 8B is too slow there, the 3B becomes the 16 GB default.
+- **Use the best hardware there is, fall back to the CPU:**
+  - **Already done:** an NVIDIA card from Ampere on gets the CUDA build; everything else runs on
+    the CPU (`local.rs` `Hw::engine`).
+  - **Split across GPU and CPU:** when the model doesn't fit in the card's memory (a 4 GB card),
+    put as many layers on the GPU as fit and the rest on the CPU, using mistral.rs's device
+    mapping. Check the exact option in the pinned v0.9.5 first; don't guess it.
+  - **AMD and Intel graphics:** check whether the pinned mistral.rs has a Vulkan build. If not,
+    those PCs use the CPU, and the docs say so.
+  - **SSD offload:** no extra work. The model file is memory-mapped, so on a PC short of RAM the
+    system reads parts from the SSD as needed. That is slow, so the P14 rules still pick the 2B
+    model under 12 GB, and Settings › AI shows "slow on this PC" rather than failing.
+  - **Accept:** on the Vivobook (RTX 3050, 4 GB) the 4B model runs split and its speed (tokens a
+    second) is in the report next to the CPU-only speed.
+- **Accept:** a VM with no network: voice dictation works on first boot. A VM with a network: the
+  model downloads once, and the notice is shown once.
+
+### T11.1 The loop: plan, act, check, present, ask
+
+- **Files:** `apps/iskra-desktop/src/assistant/` (the Hub's assistant grows into this), and
+  `iskra-ai` (no new provider code).
+- **Do:**
+  - **The plan:** the model writes a numbered plan as JSON (`[{step, tool_hint}]`), shown as a
+    checklist.
+  - **Each step:** one or a few tool calls, then a check of what the tool returned (a file exists,
+    a cell has a value, a slide count). A failed step is retried once with the error, then marked ❌
+    and the user is asked.
+  - **Present:** a summary, links to the files, and Stage on its first slide when there is a deck.
+  - **Ask:** "What should I change? What's next?" Each answer starts a new round, with the old plan
+    and its results as context.
+  - **The ghost:** the whole loop runs in a G1 ghost; Keep and Drop as P10.
+- **Accept:**
+  1. A test with a stub model that returns a fixed plan and tool calls: the files, the Grid sheet
+     and the Stage deck exist with the expected contents.
+  2. The same job with the real Qwen3.5-4B in the arm64 VM: the result, the time and the RAM use
+     are in the report, failures included.
+
+### T11.2 Voice in, push-to-talk and hands-free
+
+- **Files:** `apps/iskra-voice` (a `listen --until-silence` mode for the loop) and the Hub.
+- **Do:**
+  - **Push-to-talk:** Super+Space.
+  - **Hands-free:** a toggle in the Hub, off by default. **There is no always-on wake word.**
+  - **Microphone indicator:** the top bar shows ember while listening, so the state never rests on
+    colour alone (DESIGN.md).
+- **Accept:** Polish and English test recordings (made by the user or synthetic) give the expected
+  text, and the loop starts from it.
+
+### T11.3 Voice out (waits for D9)
+
+- **Do:** short spoken answers (the plan, "done", the questions). Long text is only shown. Until D9
+  is answered, answers are text only.
+
+### T11.4 Safety
+
+- **Never without a click:** the assistant never sends a message, an email or a file anywhere,
+  deletes outside the ghost, or runs a `.exe`.
+- **Speech never approves:** a spoken "yes" never approves an outward or destructive action
+  (docs/PLAN.md: "speech cannot approve actions").
+- **Tests:** a stub model that asks for `send`, `rm` outside the ghost, or a sudo command is
+  refused, and the refusal is shown.
+
+**☑ CHECKPOINT T (Opus, then the user):** Opus reviews T11.4 line by line. The user tries the invoice
+job in Polish on the Vivobook (RTX 3050) and on the cheap ThinkPad (CPU only).
+
+## P12. Explain my PC: "why is it slow?" in plain words, with a fix
+
+**The pitch:** ask *"Czemu laptop tak wolno chodzi?"* or *"Co zjada baterię?"* ("Why is my laptop
+so slow?", "What's eating the battery?"). Iskra looks, answers in two or three plain sentences, and
+offers **one** fix with a button. The fix runs after a snapshot, so **Undo** is one click.
+
+**Local, from what Iskra already has:**
+- CPU, memory and disk from `/proc`;
+- `iskra-hw detect` (GPU and driver);
+- the battery (`iskra-hw power`) and temperatures (`/sys/class/hwmon`);
+- `journalctl -p warning -b`, failed units, and which apps History shows open.
+
+The model gets a **short summary**, never the raw logs or file names.
+
+### T12.1 Facts, then words
+
+- **Files:** `apps/iskra-hw/src/explain.rs` (`iskra-hw explain --json`), and an agent tool
+  `explain_pc`.
+- **Do:**
+  - **Facts:** rules in Rust find the facts: an app over 80% CPU for 2 minutes, swap in use, the disk
+    over 90% full, the dGPU awake on battery, a unit failing in a loop, a hot CPU with the fan at
+    its maximum.
+  - **Words:** the local model only turns those facts into plain Polish or English and picks the
+    fix from a **fixed list**: close an app, empty the trash and caches, put the dGPU to sleep, turn
+    a failing unit off, or a power profile. It can't invent a command.
+- **Accept:** unit tests on fake `/proc` and `/sys` trees for each rule, and a stub model test that
+  checks the answer names only listed fixes.
+
+### T12.2 The fix, with Undo
+
+- **Do:**
+  - **Snapshot first:** every fix takes an `iskra-snap` snapshot first.
+  - **Undo:** restores it.
+  - **Shown:** fixes that need root show what they will run before the click.
+- **Accept:** a VM test: a fake CPU hog → the answer names it → the fix closes it → Undo is shown.
+
+## P13. Rewind: go back to Tuesday 14:32
+
+**The pitch:** drag History's timeline back to a moment, and that moment comes back: the files as
+they were, and the windows that were open, with their documents. It first comes back **into a
+ghost copy** (P10 G1). Then **Keep** (only the files you pick, or everything) or **Close**.
+
+**From what Iskra already has:**
+- History (windows, titles and thumbnails, with times);
+- the hourly `/home` snapshots (`iskra-snap-home.timer`);
+- the ghost copy.
+
+### T13.1 Moment → snapshot → ghost
+
+- **Files:** `apps/iskra-history` (a "Rewind to here" button), `iskra-snap` (the `/home` snapshot
+  nearest before a time), and `iskra-ghost`.
+- **Do:**
+  - **Open the moment:** the button opens the nearest `/home` snapshot before that moment as a ghost.
+  - **The windows:** the apps History recorded at that moment are opened in the ghost, with the
+    files their titles name.
+  - **The gap:** if the nearest snapshot is more than 1 hour before the moment, that is said
+    plainly.
+- **Accept:** a VM test: edit a file at 10:00 and 11:00, rewind to 10:30, and the ghost shows the
+  10:00 version. Keep that one file; the 11:00 work elsewhere is untouched.
+
+### T13.2 Ask for it
+
+- **Do:** *"Przywróć to, nad czym pracowałem we wtorek po południu"* ("Bring back what I was working
+  on on Tuesday afternoon") works through P11's loop. The model picks the moment from History's
+  list. The user confirms the moment before anything opens.
+- **Accept:** a stub model test.
+
+## P14. Smart installer: it looks at the PC, asks three questions, done in minutes
+
+**The pitch:** as fast as Omarchy, as smart as a person who knows PCs. The installer looks at the
+computer first and only asks what it can't know.
+
+- **It finds:**
+  - the GPUs and the driver needed;
+  - Windows (its version, BitLocker, free space);
+  - the disks, the RAM, the battery;
+  - Wi-Fi, the keyboard layout and the time zone (from the network);
+  - the language Windows used.
+- **It suggests, in one screen:**
+  - "Next to Windows" or "Replace Windows";
+  - "Bring over: Documents 12 GB, Pictures 40 GB, bookmarks, Wi-Fi" (P10 G2);
+  - "Local AI: Qwen3.5-4B fits this PC (RTX 3050)", or "the 2B model; this PC has 8 GB";
+  - "NVIDIA driver: yes";
+  - "Apps you used on Windows that have an Iskra equivalent: Word → Writer, Excel → Grid, Chrome →
+    Chromium, Steam → Steam".
+- **It asks at most three things:** your name and password, Next to Windows or Replace, and what
+  to bring over (all ticked). Everything else is a default you can change later.
+
+### T14.1 Detect everything first
+
+- **Files:** `apps/iskra-install/src/detect.rs` (new), reusing `iskra-hw detect` and P10 G2's
+  Windows reader.
+- **Do:**
+  - **One `Detected` struct,** filled in under 3 s on real hardware.
+  - **Windows apps:** read from Windows' read-only registry hive (`SOFTWARE`, the Uninstall keys)
+    with a pure-Rust hive parser (check `cargo tree` for C, as section 0.2 says). They are matched
+    against a **fixed table** of Iskra equivalents.
+- **Accept:**
+  1. Unit tests on fake trees, and a fake hive.
+  2. In QEMU: the time it takes, and the struct, printed with `iskra-install detect --json`.
+
+### T14.2 The suggestions: rules first, AI to explain
+
+- **Do:**
+  - **Rules:** the recommendation (layout, drivers, AI model size, what to bring over) comes from
+    **rules in Rust**, so it is the same every time and works with no network and no model.
+  - **AI to explain:** if a local model is present on the stick (D11), it only writes the
+    one-sentence "why" under each choice. It also answers questions such as "co stracę, jeśli
+    usunę Windows?" ("what do I lose if I remove Windows?"). It never changes a choice by itself.
+- **Accept:** table tests: a gaming PC with NVIDIA, an 8 GB ThinkPad, a PC with BitLocker, and a
+  PC with no Windows. Each gives the expected suggestion.
+
+### T14.3 Fast: copy while it asks
+
+- **Do:**
+  - **Start early:** once the disk is chosen, partitioning and the system copy (`btrfs send`) start
+    at once, in the background, while the user types the name and password and ticks what to bring.
+  - **Import in parallel:** Windows files are copied straight into the new home, in parallel with
+    the system copy.
+  - **Downloads wait:** the NVIDIA driver and the local AI model download after the first boot, in
+    the background, not during the install.
+- **Accept:** the measured time from "Install" to "restart" on the Vivobook (the user) and in QEMU
+  (Sonnet). The target is **under 5 minutes** to a booting system on an NVMe, not counting the
+  Windows files.
+
+### T14.4 One screen
+
+- **Do:** the Quick install page becomes the smart page: the suggestions as rows with a
+  one-sentence "why", each changeable, and the three questions. Advanced setup stays for people who
+  want every option.
+- **Accept:** screenshots in Polish and English at 1280×800, without scrolling.
+
+**☑ CHECKPOINT SI (Opus, then the user):** the time measurement, the suggestion tests, and a real
+install on the Vivobook next to Windows.
+
+## P15. Iskra Drop: AirDrop for everyone (LocalSend protocol, pure Rust)
+
+**The pitch:** right-click a file → **Send to…** → your phone appears → it's there. It works with
+iPhone, Android, Windows, Mac and Linux on the same Wi-Fi, because Iskra speaks the open
+**LocalSend protocol**; other devices use the free, open-source LocalSend app. No account, no
+cloud, no internet; the files never leave the room.
+
+**Honest limits, said on the site:**
+- An iPhone needs the LocalSend app. Real AirDrop needs Apple's private Wi-Fi mode (AWDL) and
+  certificates, so Iskra can't promise it.
+- Both devices must be on the same network. The Wi-Fi-hotspot fallback (T15.6) covers the case
+  where there's no network.
+
+**The bar is AirDrop:** two clicks to send, one to accept, the progress on the icon, it just works.
+
+### T15.1 The protocol, as a library
+
+- **Files:** `apps/iskra-drop/` (new): `src/proto.rs` (lib) and `src/main.rs` (the daemon).
+- **Do:** implement LocalSend protocol **v2** from its public spec
+  (github.com/localsend/protocol), in pure Rust; check `cargo tree` for C (section 0.2):
+  - **Discovery:** multicast UDP announce on `224.0.0.167:53317`, with the HTTP `register`
+    fallback. Scan the subnet only when multicast finds nothing and the user presses Refresh.
+  - **Transfer:** HTTPS on port 53317. Its self-signed certificate is made once and kept in
+    `~/.local/share/iskra-drop/`; its fingerprint is the device ID. Supported calls:
+    `prepare-upload`, `upload`, `cancel`, and the PIN option.
+  - **Large files:** files are streamed, never held in memory. Many files go in parallel; a
+    folder keeps its structure.
+- **Accept:**
+  1. Unit tests for every message against the spec's JSON examples.
+  2. A loopback test: two instances send 1,000 small files and one 4 GB file, then checksums
+     match and memory stays under 100 MB.
+  3. Interop, in each direction, with the official LocalSend app on Android and iPhone (the user)
+     and with the LocalSend desktop app in the VM (Sonnet).
+
+### T15.2 The daemon and the safety rules
+
+- **The daemon:** `iskra-drop` runs as a user service, on Iskra only, never as root.
+- **Visibility,** as on AirDrop:
+  - **Off;**
+  - **My devices only:** paired devices by fingerprint;
+  - **Everyone for 10 minutes:** goes back to My devices when the time is up.
+  - The default is My devices. The top bar shows when Everyone is on.
+- **Networks:** off on networks NetworkManager marks as public. Only the home and work networks
+  the user trusted are used.
+- **Receiving:**
+  - Nothing is accepted without a click, except from a paired device with "accept automatically"
+    on.
+  - Files land in `~/Pobrane/Iskra Drop/` (the XDG Downloads folder).
+  - A name is never trusted: `..`, absolute paths and links are refused, and an existing name gets
+    " (2)".
+  - A transfer that exceeds the free disk space is refused before it starts.
+- **Accept:**
+  1. Tests for path traversal, absolute paths, symlinks, disk full and a declined transfer.
+  2. A test that a public network turns it off.
+  3. Opus reviews the safety rules line by line (☑ DROP).
+
+### T15.3 Send from anywhere
+
+- **Files:** iskra-files (or cosmic-files' context menu), the desktop's share entry, and an
+  `iskra-drop send <files>` command.
+- **Do:**
+  - **The Send to… window:** one small window with nearby devices as large cards (an icon by
+    device type, the name, "iPhone · LocalSend"). Click one to send. Progress shows as a ring on the
+    card. Several devices can be picked at once.
+  - **Drag and drop:** dragging files onto the Drop icon in the top bar also sends.
+  - **Text and links:** send text as well; the clipboard becomes a note on the phone.
+- **Accept:** screenshots of the window in Polish and English (the ui-kit, one ember button), and
+  the iskra-app-review checklist.
+
+### T15.4 Receive like AirDrop
+
+- **Do:**
+  - **The notification:** "Ania's iPhone wants to send 3 photos (12 MB)", with thumbnails for
+    images and **Accept / Decline**.
+  - **After accepting:** the files open in the right app (photos in Photos, one PDF in the PDF
+    app, several files in a Files window at the folder).
+  - **Text:** received text goes to the clipboard, with a "Copied" notice.
+- **Accept:** a VM test: accept and decline, with the resulting files and the clipboard checked.
+
+### T15.5 Pair once, then it just works
+
+- **Do:**
+  - **Pairing:** on the first transfer, offer "Always trust Ania's iPhone". It is stored by
+    certificate fingerprint, so a device that only copies the name doesn't match. Paired devices
+    are listed in Settings › Iskra Drop, where they can be removed.
+  - **Connecting a phone:** Settings shows a QR code with the LocalSend app's download link and
+    this computer's name, so a phone is set up in one scan.
+- **Accept:** tests for trust by fingerprint, and for a spoofed name being refused.
+
+### T15.6 With no shared network (after T15.1–T15.5)
+
+- **Do:** "Send without Wi-Fi" starts an NetworkManager hotspot and shows its QR code. The phone
+  joins it, sends, and the hotspot stops itself after 10 minutes or after the transfer.
+- **Accept:** a test that the hotspot starts and stops, and an end-to-end run by the user with a
+  real phone.
+
+### T15.7 Ask for it, and the launch video
+
+- **Do:**
+  - **By voice:** *"Wyślij prezentację na telefon Ani"* ("Send the presentation to Ania's phone")
+    works through P11. An agent tool `drop_send(device, files)`; the user confirms the device and
+    the files before anything is sent (T11.4).
+  - **The video:** a 20-second video plan in `website/iskra-drop.md`: an iPhone photo appears on
+    Iskra, and a PDF goes back.
+- **Accept:** a stub model test, and the confirmation is required.
+
+**☑ CHECKPOINT DROP (Opus, then the user):** the safety review, then the user sends both ways with
+their own iPhone and an Android phone, 100 photos and one 2 GB video, and reports the speed.
+
 ## 7. Decisions for the user
 
 Until the user answers, the default is **don't build it**. As of 2026-12-17 only D6 is answered.
@@ -1388,6 +1824,9 @@ video playback loses users on its first day.
 | D6 | **Local AI engine shipped in the image** | (a) none, connect to a user-installed one; (b) mistral.rs packaged by us; (c) Ollama from Arch (Go) | (a) now, (b) once our signed repository exists. **Answered 2026-12-15:** nothing in the image; Settings › AI downloads the engine and a model with one click |
 | D7 | **SQLite (C) in the AI Plus server** (not in the OS image) | (a) allow `rusqlite` there; (b) a Rust append-only log | (a): it is a server, and billing data wants a real database |
 | D8 | **Price of AI Plus, and which billing provider** | $8, $10 or $12 a month; Lemon Squeezy or Paddle | The user's call; it does not block P9's code |
+| D9 | **Local voice out (P11)** needs a text-to-speech engine. The good small ones (Piper, Kokoro) run on onnxruntime (C++) | (a) text-only answers; (b) allow one C++ exception for TTS, as Chromium; (c) a candle (pure Rust) port of a small TTS model, which is more work | (a) for the first release, then (c) if voice answers prove wanted |
+| D11 | **A local model on the live stick** for the smart installer's explanations (P14) | (a) none: the rules and fixed sentences only; (b) Qwen3.5-2B on the stick (+1.3 GB, the stick needs 16 GB) | (a) first: the rules make the installer smart, the model only adds chat |
+| D10 | **Ghost Move's name and launch:** keep "Ghost Move", or another name; launch video before or with the first public release | | The user's call |
 
 ## 8. What is already done (by Opus, in this review's commit)
 
