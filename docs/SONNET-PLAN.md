@@ -4,6 +4,10 @@ Written 2026-12-09 by Opus 5.5 from the review in docs/REVIEW-2026-12-09.md. The
 **Sonnet (the developer)**, working one task at a time. **Opus (the planner and reviewer)** checks
 the work at each checkpoint (☑ CHECKPOINT) before the next phase starts.
 
+**Revised 2026-12-17** after a review of the plan itself: the order in section 0.4 changed (the
+real-hardware test, a new release-readiness phase PR and the website now come before more office
+work), stale paths were fixed, and section 9 gives the order of income routes.
+
 Read this whole section before any task. If a task and this section disagree, this section wins.
 If a task is unclear, **stop and ask** (one short question). Don't guess.
 
@@ -52,8 +56,10 @@ If a task is unclear, **stop and ask** (one short question). Don't guess.
   - The test user `iskra` has an empty password. Never type the user's own passwords anywhere.
 - **Don't create or boot a UTM VM.** All testing happens in OrbStack (section 0.3). Real hardware
   is tested only by the user (☑ CHECKPOINT B).
-- **Don't change `linux/build-image.sh`'s file mode,** and don't commit the mode change already
-  in the working tree. This is why every git command uses `-c core.fileMode=false`.
+- **Don't change file modes, except in task TR.1.** Every git command uses
+  `-c core.fileMode=false`, because the checkout sits on a shared folder that reports modes
+  unreliably. `linux/build-image.sh` is recorded as 100644, which breaks a fresh clone
+  (`build-live.sh` calls it directly); TR.1 fixes that in one commit and nothing else may.
 - **Don't widen a task.** Unrelated bugs go in the "Found while working" list in your report.
 - **Don't write to a disk other than a test image or a qcow2 file** in `~/scratch`. Never pass
   `/dev/nvme*`, `/dev/sd*` or `/dev/vd*` of the OrbStack VM itself to any tool.
@@ -66,7 +72,7 @@ If a task is unclear, **stop and ask** (one short question). Don't guess.
 | Repo in the OrbStack VM `r1-build` (Ubuntu) | `/home/mattryznar/iskra` |
 | Arch Linux ARM chroot (builds) | `/home/mattryznar/arch/buildroot`, repo mounted at `/src/iskra` |
 | x86_64 Arch bootstrap tarball | `/home/mattryznar/gpu-work/archlinux-bootstrap-x86_64.tar.zst` |
-| Latest arm64 image | `/home/mattryznar/iskra-linux.img` (built 2026-12-04) |
+| Latest images | None is kept: the old ones were deleted on 2026-12-13. Build what you need into scratch |
 | Scratch for images, VMs, logs | `/home/mattryznar/scratch/` (never inside the repo) |
 
 ```sh
@@ -91,7 +97,7 @@ orb -m r1-build sudo /home/mattryznar/iskra/tools/vm/qga.py /home/mattryznar/scr
 orb -m r1-build /home/mattryznar/iskra/tools/vm/shot.sh NAME /home/mattryznar/scratch/vm/NAME-step.png
 
 # The installer end to end (live medium -> blank disk -> boot it):
-orb -m r1-build sudo /home/mattryznar/iskra/tools/vm/install-e2e.sh arm64 /home/mattryznar/iskra-linux.img /home/mattryznar/arch/buildroot/var/tmp/review-target/release/iskra-install
+orb -m r1-build sudo /home/mattryznar/iskra/tools/vm/install-e2e.sh arm64 /home/mattryznar/scratch/arm.img /home/mattryznar/arch/buildroot/var/tmp/review-target/release/iskra-install
 ```
 
 **Notes:**
@@ -112,13 +118,29 @@ orb -m r1-build sudo /home/mattryznar/iskra/tools/vm/install-e2e.sh arm64 /home/
 ### 0.4 Order and checkpoints
 
 ```text
-P1 x86_64 install path (Vivobook blockers) ──☑ A──► P2 laptop essentials ──☑ B (user tests the Vivobook)──►
-  P3 AI: any provider, any agent, European-only switch ──☑ C──►
-  P4 Writer gaps ──☑ D──► P5 Iskra Grid (☑ G0, G1, G2) ──► P6 Iskra Stage (☑ S0, S1, S2)
-  P7 History: lighter, one-click pause ──☑ H   (independent: any time after ☑ B)
-  P8 Pay-what-you-want download and website ──☑ W──► P9 Iskra AI Plus (needs P3) ──☑ P
-Decisions D1–D6 (section 7) are asked at checkpoint A, and D7–D8 before P9. Tasks that depend on them wait.
+1. P1 x86_64 install path ──☑ A──► P2 laptop essentials
+2. ☑ B: the user boots the live stick on a real PC (the Vivobook or a cheap ThinkPad).
+   HARD GATE: until B passes, only fixes for P1–P3 and PR work may start. No new features.
+3. P2b: every ❌ from B, and decisions D1–D3 (Bluetooth, video, printing) answered
+4. PR release readiness: file modes, signed package repository and updates, bug reports,
+   tested-hardware list, release checklist ──☑ R
+5. P8 pay-what-you-want download and website ──☑ W──► first public release (the user publishes)
+6. Then, driven by what users ask for:
+   P3 AI (done except one-click local AI) · P7 History (done)
+   P4 Writer gaps · P5 Grid · P6 Stage: HELD AT v1. No work past the v1 cut-offs.
+   P9 Iskra AI Plus: code may be finished, but nothing is deployed before about 1,000 active
+   users and an outside security review (☑ P).
 ```
+
+**Why this order (2026-12-17 review):**
+- Work on P3–P9 ran ahead of ☑ B, and no image has booted on a real PC yet. Everything after B
+  rests on that test.
+- Nothing can earn money until strangers can download an image that works and can be updated, so
+  PR and P8 come before more office work.
+- Grid and Stage are the largest cost in the plan and earn nothing directly.
+
+Decisions D1–D3 are needed before the first public release, D4–D5 after it, and D7–D8 before P9
+is deployed. D6 is answered (section 7).
 
 Inside a phase, do the tasks in order unless the task says it can be done in parallel.
 
@@ -287,8 +309,8 @@ The goal of P1: a live USB image for x86_64 that installs Iskra on a PC, tested 
 - `e2e.log` and the screenshots of T1.4–T1.7;
 - that `git diff` shows no change to `linux/build-image.sh`'s mode.
 
-Opus also re-runs `install-e2e.sh x86_64` once. Then Opus asks the user the decisions D1–D6
-(section 7). P2 starts only after the user answers.
+Opus also re-runs `install-e2e.sh x86_64` once. The decisions (section 7) are asked when section
+0.4 says they are needed.
 
 ---
 
@@ -389,7 +411,8 @@ x86_64 QEMU VM, where a laptop part can be faked. The rest is listed for ☑ B.
 - **Files:** `linux/build-live.sh` and `docs/INSTALL.md`.
 - **Do:**
   1. After the live tweaks:
-     - `btrfs filesystem resize` to the used size plus 1 GiB;
+     - `btrfs filesystem resize` to the used size plus 2 GiB (1 GiB failed with "No space left
+       on device": btrfs had allocated more than it used);
      - shrink the root partition with `sfdisk`;
      - `truncate` the image;
      - fix the GPT backup header with `sgdisk -e`, or `sfdisk --relocate gpt-bak-std`.
@@ -430,6 +453,102 @@ x86_64 QEMU VM, where a laptop part can be faked. The rest is listed for ☑ B.
 
 Every ❌ becomes a task in a new section P2b, written by Opus. Installing onto the internal NVMe
 next to Windows comes only after P2b passes, and only after the user has made a backup.
+
+---
+
+## PR. Release readiness (before the first public release)
+
+The goal of PR: a stranger can install Iskra, get updates, and report a problem. It comes after
+☑ B and P2b, and before P8's site goes live. docs/PLAN.md section 11 holds the rules for packages,
+updates and keys; where a task here and that section disagree, that section wins.
+
+### TR.1 File modes
+
+- **Files:** the git index only.
+- **Do:** `git update-index --chmod=+x linux/build-image.sh linux/x86_64/build-image.sh`, one
+  commit. Check every other script that is run directly: `git ls-files -s linux tools | grep '^100644.*\.sh$'`,
+  and list in the report which of them are called without `sh`/`bash`.
+- **Accept:** a fresh `git clone` into scratch builds the live image without "Permission denied".
+
+### TR.2 Signed package repository and updates (design first, by Opus)
+
+- **Why:** an installed system has no way to get a new Iskra app or a fix. The image is built from
+  source in a chroot, and nothing is packaged.
+- **Opus writes** `docs/UPDATES.md` before any code:
+  - one PKGBUILD per Iskra app, or one for the set;
+  - a pacman repository `[iskra]`, signed;
+  - what "Update" in Settings does: show what changes, check disk space and power, take an
+    `iskra-snap` snapshot, then `pacman -Syu`;
+  - how complete, dated package sets are tested before users get them.
+- **User does this:** creates and keeps the signing key (offline or on hardware: never in Git, a
+  build log or an agent's VM), chooses the hosting, and publishes.
+- **Sonnet builds:** the PKGBUILDs, `tools/repo-build.sh` (builds and makes an unsigned
+  repository in scratch), the image's `pacman.conf` entry, and the Settings › Updates page.
+- **Accept:**
+  1. In a VM installed from an older image, an update from a local test repository (signed with a
+     throwaway test key made in the VM) installs a newer `iskra-settings`.
+  2. A snapshot exists from before the update, and booting it gives the old version.
+  3. A package with a bad signature is refused.
+
+### TR.3 Bug reports
+
+- **Files:** `apps/iskra-hw/src/main.rs` (`iskra-hw report`), Settings › About, `docs/SUPPORT.md`,
+  `.github/ISSUE_TEMPLATE/`.
+- **Do:** `iskra-hw report` writes one text file to the user's home with `iskra-hw detect`,
+  `lspci -nnk`, the image version, and the last 200 lines of `journalctl -b` and `dmesg`.
+  It removes the hostname, the user name, serial numbers and MAC addresses, and uploads nothing.
+  Settings › About gets a "Report a problem" button that makes the file and opens the issue page.
+- **Accept:** a unit test of the redaction on a sample log, and a screenshot.
+
+### TR.4 Tested hardware list
+
+- **Files:** `docs/HARDWARE.md`.
+- **Do:** one row per machine a person really tested: model, date, image version, and the
+  docs/LAPTOP-CHECKLIST.md result. Only real results; the first row comes from ☑ B. The website's
+  download page links to it.
+
+### TR.5 Release checklist
+
+- **Files:** `docs/RELEASE-CHECKLIST.md`.
+- **Do:** the steps before the user publishes: `build-all.sh` all rc=0, both e2e installs, an
+  update from the previous release (TR.2), `tools/check-secrets.sh` clean, a boot on at least one
+  machine in HARDWARE.md, checksums on the download page, and known limits written down (Secure
+  Boot off, and whatever D1–D3 leave out).
+
+### TR.6 Secure Boot on (D4, asked 2026-12-18)
+
+The user asked for Secure Boot to work out of the box. **Fully out of the box** (no BIOS change and
+no key screen) needs Iskra's own shim signed by Microsoft. That is a **user step**, through
+github.com/rhboot/shim-review:
+- a registered legal entity, and an EV code-signing certificate for Microsoft's Hardware Dev Center;
+- a reproducible shim 16.x build, a 4096-bit certificate, SBAT entries, and a kernel with lockdown
+  enforced under Secure Boot;
+- key protection (HSM or similar), two PGP-verified security contacts, and a generative-AI
+  disclosure;
+- since 27 June 2026, new shims are signed only with the Microsoft UEFI CA 2023;
+- the review can take 2–3 months.
+
+**Until then (Sonnet can build this, after the user approves fetching a signed shim):**
+- **Live medium:** another distribution's Microsoft-signed shim as `BOOTX64.EFI`, MokManager
+  next to it, systemd-boot as the second stage, and the kernel signed with an Iskra key. On the
+  first boot with Secure Boot on, MokManager asks once to enrol Iskra's certificate from the stick.
+  This is the same one-time screen as Ventoy's.
+- **Installed system:** the installer makes a key for that computer (root only, never copied off
+  it), signs systemd-boot and the kernel with `systemd-sbsign` (already in systemd), and queues the
+  key with `mokutil --import`. A pacman hook signs every new kernel and systemd-boot. The first
+  restart shows MokManager once more, to confirm with a code the installer shows.
+- **Packages:** `mokutil` (C, in Arch's extra) is a new C package and needs the user's yes, as
+  section 0.2 says.
+- **Accept:** in QEMU x86_64 with `OVMF_CODE_4M.secboot.fd` and `OVMF_VARS_4M.ms.fd` (Microsoft's
+  keys, Secure Boot on): the live stick boots after the one enrolment, the install boots after its
+  one confirmation, and after a kernel update it still boots. `mokutil --sb-state` says enabled.
+- **Limits to write in docs/INSTALL.md:** some newer PCs block third-party Linux loaders until
+  "Allow Microsoft 3rd-party UEFI CA" is switched on in the BIOS.
+
+### ☑ CHECKPOINT R (Opus, then the user)
+
+Opus reads the update path and key handling line by line and runs the TR.2 update test. The user
+decides whether to publish.
 
 ---
 
@@ -1053,7 +1172,8 @@ helps.
 
 ## P8. Pay-what-you-want download and website
 
-P8 comes before P9: it is simpler, and it is the first income route (PLAN.md section 14).
+P8 comes right after ☑ R, and before any more P4–P6 work: it is the first income route (section 9,
+and PLAN.md section 14). The site may be built earlier, but it goes live only after ☑ R.
 
 **User does this:**
 - buy `iskralinux.org` (and `.com`);
@@ -1130,6 +1250,9 @@ a read of the release script.
 - No ads and no tracking. The service stores only what billing and quotas need.
 
 **Needs:** P3 (multi-provider AI and the European-AI-only switch) done.
+
+**Not deployed before about 1,000 active users.** With fewer, it is billing, support and security
+duty for a handful of subscribers. The code and tests may be finished earlier.
 
 **User does this:**
 - choose and create the merchant-of-record account (Lemon Squeezy or Paddle, which handles VAT);
@@ -1249,18 +1372,20 @@ review first (PLAN.md section 11) if real customer money is involved.
 
 ---
 
-## 7. Decisions for the user (asked at ☑ A)
+## 7. Decisions for the user
 
-Until the user answers, the default is **don't build it**.
+Until the user answers, the default is **don't build it**. As of 2026-12-17 only D6 is answered.
+**D1–D3 are needed before the first public release:** a laptop without Bluetooth headphones or
+video playback loses users on its first day.
 
 | # | Question | Options | Opus's recommendation |
 |---|---|---|---|
 | D1 | **Bluetooth** needs BlueZ (C). Allow it as an exception, like Chromium? | (a) allow `bluez` and add a Bluetooth page with `bluer` (a Rust binding); (b) no Bluetooth | (a): headphones and mice are basic on a laptop |
 | D2 | **Video playback** needs a C decoder (ffmpeg or GStreamer). Allow one? | (a) ffmpeg through a small Rust player (video in iskra-player); (b) Chromium plays local files; (c) no video | (a), or (b) for now with an "Open video" association to Chromium |
 | D3 | **Printing:** CUPS (C, every printer) or a Rust IPP Everywhere client (only driverless printers, which is most printers made since 2015) | (a) CUPS; (b) IPP Everywhere only; (c) both: IPP for Iskra apps, CUPS for Chromium | (b) first, (c) if a user's printer fails |
-| D4 | **Secure Boot:** keep "turn it off", or sign? | (a) docs only; (b) our own keys enrolled with Microsoft's kept (needs a Rust or shell signer; `sbctl` is Go); (c) shim + MOK | (a) for the first Vivobook test, (b) before L9 |
+| D4 | **Secure Boot:** keep "turn it off", or sign? | (a) docs only; (b) our own keys enrolled with Microsoft's kept (needs a Rust or shell signer; `sbctl` is Go); (c) shim + MOK | (a) for the first Vivobook test, (b) before L9. **Asked again 2026-12-18:** the user wants it to work out of the box; see TR.6 |
 | D5 | **App store:** a small Iskra "Apps" window on pacman (Rust), or COSMIC Store (Flatpak, which is C)? | (a) Iskra Apps; (b) COSMIC Store; (c) terminal only | (a) |
-| D6 | **Local AI engine shipped in the image** | (a) none, connect to a user-installed one; (b) mistral.rs packaged by us; (c) Ollama from Arch (Go) | (a) now, (b) once our signed repository exists |
+| D6 | **Local AI engine shipped in the image** | (a) none, connect to a user-installed one; (b) mistral.rs packaged by us; (c) Ollama from Arch (Go) | (a) now, (b) once our signed repository exists. **Answered 2026-12-15:** nothing in the image; Settings › AI downloads the engine and a model with one click |
 | D7 | **SQLite (C) in the AI Plus server** (not in the OS image) | (a) allow `rusqlite` there; (b) a Rust append-only log | (a): it is a server, and billing data wants a real database |
 | D8 | **Price of AI Plus, and which billing provider** | $8, $10 or $12 a month; Lemon Squeezy or Paddle | The user's call; it does not block P9's code |
 
@@ -1274,3 +1399,18 @@ Until the user answers, the default is **don't build it**.
   `install-e2e.sh`.
 - `docs/REVIEW-2026-12-09.md`, `docs/AI.md`, this plan, and updates to `docs/PLAN.md`,
   `docs/INSTALL.md` and `apps/iskra-writer/ROADMAP.md`.
+
+## 9. Income, in order (2026-12-17)
+
+Expect very little in the first year. PLAN.md section 14 has the sponsor routes and the facts
+behind them; this is only the order.
+
+| # | Route | Starts when | Tasks |
+|---|---|---|---|
+| 1 | GitHub Sponsors and the pay-what-you-want download | The first public release (after ☑ R) | P8 |
+| 2 | Refurbished laptops with Iskra preinstalled: one model, tested | After that model passes docs/LAPTOP-CHECKLIST.md and is in HARDWARE.md | None yet. The user decides; selling brings warranty and returns duties, so get local legal advice first |
+| 3 | Iskra AI Plus | About 1,000 active users, and ☑ P | P9 |
+| 4 | Writer, Grid and Stage packaged for other Linux systems (a wider audience for 1 and 3) | After their v1 is stable | None yet |
+| 5 | Support contracts for schools and offices that want a European desktop | When there are reference users | None yet |
+
+Grants are not planned for (PLAN.md section 14: NLnet and the Sovereign Tech Fund do not fit).
