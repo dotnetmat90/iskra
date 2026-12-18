@@ -5,6 +5,8 @@
 #   2. boot it next to a blank 24 GB disk; `iskra-install list`, two dry runs (one must be
 #      refused: the live disk), then an unattended erase install (Polish, unencrypted);
 #      ENCRYPT=1 in the environment (`sudo ENCRYPT=1 ...`) installs with --encrypt instead;
+#      EARLY=1 installs as the window does (--early: the copy starts before the account is given)
+#      and prints the time of each step;
 #   3. boot the installed disk alone (typing the passphrase when encrypted, tools/vm/type.sh) and print what must be true (fstab, locale, user, snapshot 1,
 #      no failed units) and take screenshots.
 # Takes /var/lock/iskra-image itself while it builds the live medium: never wrap it in flock.
@@ -26,8 +28,26 @@ log "dry run, blank disk"; q live "printf 'pw\n' | iskra-install --disk /dev/vdb
 log "dry run, live disk (must be refused)"; q live "printf 'pw\n' | iskra-install --disk /dev/vda --user ania; echo rc=\$?" 120
 # A test passphrase for the throwaway disk; type.sh knows letters, digits and - _ . /
 PASS=iskra-test-phrase; ENC=; [ "${ENCRYPT:-}" = 1 ] && ENC=--encrypt
-log "install${ENC:+ (encrypted)}"; s=$(date +%s)
-q live "printf 'test1234\n$PASS\n' | iskra-install $ENC --disk /dev/vdb --user ania --full-name 'Anna Test' --language pl_PL.UTF-8 --timezone Europe/Warsaw --yes --json > /tmp/inst.log 2>&1; echo rc=\$?; tail -3 /tmp/inst.log" 14400  # TCG: an unencrypted install alone takes almost 2 h
+log "detect"; q live "time iskra-install detect --json" 120
+log "install${ENC:+ (encrypted)}${EARLY:+ (early start)}"; s=$(date +%s)
+if [ "${EARLY:-}" = 1 ]; then
+    # T14.3 as the window does it: the disk choice first (partitioning and the copy start), the
+    # account once that is done ("waiting"); every progress line gets the time it came.
+    G=$(base64 -w0 <<'EOS'
+mkfifo /tmp/in
+(iskra-install --config-stdin --early --yes --json < /tmp/in 2>&1 | while IFS= read -r l; do echo "$(date +%s) $l"; done > /tmp/inst.log) &
+exec 3>/tmp/in
+echo '{"disk":"/dev/vdb","language":"pl_PL.UTF-8","timezone":"Europe/Warsaw"}' >&3
+until grep -q '"waiting"' /tmp/inst.log; do grep -q '"error"' /tmp/inst.log && break; sleep 2; done
+echo '{"disk":"/dev/vdb","user":"ania","full_name":"Anna Test","password":"test1234","language":"pl_PL.UTF-8","timezone":"Europe/Warsaw"}' >&3
+exec 3>&-; wait
+awk 'NR==1{t0=$1} /"waiting"/{tw=$1} {print $1-t0, $0} END{print "early part", tw-t0, "s; after Install", $1-tw, "s"}' /tmp/inst.log | grep -v '"percent":[0-9]*[1-9],' | tail -40
+EOS
+)
+    q live "echo $G | base64 -d | bash" 14400
+else
+    q live "printf 'test1234\n$PASS\n' | iskra-install $ENC --disk /dev/vdb --user ania --full-name 'Anna Test' --language pl_PL.UTF-8 --timezone Europe/Warsaw --yes --json > /tmp/inst.log 2>&1; echo rc=\$?; tail -3 /tmp/inst.log" 14400  # TCG: an unencrypted install alone takes almost 2 h
+fi
 log "install took $(( $(date +%s) - s ))s"
 q live "systemctl poweroff" 30; sleep 30; kill $P 2>/dev/null; sleep 5
 P=$(CPUS=6 $HERE/qemu.sh $ARCH inst -drive file=$W/target.qcow2,format=qcow2,if=virtio)

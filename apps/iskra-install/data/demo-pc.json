@@ -1,0 +1,9 @@
+{"gpus":[{"slot":"0000:00:02.0","vendor":32902,"device":18086,"boot_vga":true,"driver":"i915","name":"Alder Lake-P GT2 [Iris Xe Graphics]"},{"slot":"0000:01:00.0","vendor":4318,"device":9634,"boot_vga":false,"driver":"nouveau","name":"GA107M [GeForce RTX 3050 Mobile]"}],
+ "nvidia":"proprietary","ram":16624107520,"battery":true,
+ "disks":[{"path":"/dev/nvme0n1","model":"Samsung SSD 980 512GB","size":512110190592,"removable":false,"table":"gpt",
+   "parts":[{"path":"/dev/nvme0n1p1","size":272629760,"fstype":"vfat","label":"SYSTEM","esp":true},{"path":"/dev/nvme0n1p2","size":16777216,"fstype":"","label":"Microsoft reserved partition","esp":false},{"path":"/dev/nvme0n1p3","size":391701135360,"fstype":"ntfs","label":"Windows","esp":false},{"path":"/dev/nvme0n1p4","size":786432000,"fstype":"ntfs","label":"Recovery","esp":false}],
+   "free":[766087168,233046016],"refused":null,"no_alongside":null}],
+ "windows":[{"part":"/dev/nvme0n1p3","disk":"/dev/nvme0n1","size":391701135360,"bitlocker":false,"name":"Windows 11 Home","version":"24H2","build":26100,"language":"pl-PL","free":187904819200,
+   "apps":["Google Chrome","Microsoft 365 - pl-pl","Steam","VLC media player","7-Zip 24.08 (x64)"],
+   "folders":[{"user":"Anna","name":"Documents","path":"Users/Anna/Documents","size":12884901888},{"user":"Anna","name":"Pictures","path":"Users/Anna/Pictures","size":42949672960},{"user":"Anna","name":"Desktop","path":"Users/Anna/Desktop","size":1288490188}],"error":null}],
+ "timezone":"Europe/Warsaw","millis":0}

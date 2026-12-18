@@ -20,6 +20,10 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+pub mod detect;
+pub mod suggest;
+pub mod windows;
+
 pub type R<T> = Result<T, String>;
 
 /// (locale, name).
@@ -63,7 +67,7 @@ pub fn timezones() -> Vec<String> {
     v
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Part {
     pub path: String,
     pub size: u64,
@@ -81,7 +85,7 @@ pub fn size_text(b: u64) -> String {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Disk {
     pub path: String,
     pub model: String,
@@ -237,6 +241,10 @@ pub struct Config {
     pub timezone: String,
     /// Write ai.toml with only `eu_only = true`: when AI is turned on, European AI only (docs/AI.md).
     pub ai_eu_only: bool,
+    /// Windows folders copied into the new home (windows::Folder paths, "Users/Anna/Documents"),
+    /// read from the NTFS partition `bring_from`, mounted read-only.
+    pub bring: Vec<String>,
+    pub bring_from: String,
 }
 
 /// What the installer writes to the user's ~/.config/iskra/ai.toml. None: nothing, and no ai.toml
@@ -293,6 +301,12 @@ impl Config {
         if !KEYMAPS.iter().any(|k| k.0 == self.keymap) {
             return Err(format!("unknown keyboard layout {}", self.keymap));
         }
+        if self.bring.iter().any(|b| !b.starts_with("Users/") || b.split('/').any(|c| c == ".." || c.is_empty())) {
+            return Err("a folder to bring over is not a Windows user folder".into());
+        }
+        if !self.bring.is_empty() && !self.bring_from.starts_with("/dev/") {
+            return Err("no Windows partition to bring the folders from".into());
+        }
         if self.timezone.contains("..") || !Path::new("/usr/share/zoneinfo").join(&self.timezone).is_file() {
             return Err(format!("unknown time zone {}", self.timezone));
         }
@@ -336,6 +350,10 @@ pub fn plan(cfg: &Config) -> R<Plan> {
     } else {
         (disk.parts.clone(), vec![], None, disk.size - BOOT_SIZE - (2 << 20))
     };
+    // Never copy from a partition this install erases: it would be gone before it is read.
+    if !cfg.bring.is_empty() && erased.iter().any(|p| p.path == cfg.bring_from) {
+        return Err("files cannot be brought over from the disk that is erased".into());
+    }
     Ok(Plan {
         alongside: cfg.alongside,
         erased,
@@ -373,7 +391,7 @@ fn xkb_config(layout: &str) -> String {
 // --- installing --------------------------------------------------------------------------------
 
 /// The steps, as keys the window translates.
-pub const STEPS: &[&str] = &["partition", "encrypt", "format", "copy", "configure", "bootloader", "snapshot", "finish"];
+pub const STEPS: &[&str] = &["partition", "encrypt", "format", "copy", "configure", "bring", "bootloader", "snapshot", "finish"];
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Progress {
@@ -386,18 +404,34 @@ pub struct Progress {
 
 /// Install as `cfg` says. Needs root; erases what `plan` says it erases.
 pub fn install(cfg: &Config, on: &mut dyn FnMut(&Progress)) -> R<()> {
+    install_then(cfg, &mut || Ok(cfg.clone()), on)
+}
+
+/// T14.3: partition, format and copy the system with only the disk chosen (`cfg`'s disk,
+/// alongside and encryption), then wait for `rest`, the whole choice with the account, to finish.
+/// The window starts this once the disk is confirmed, while the name and password are typed.
+/// `rest` failing (the window went back) stops here, with the disk partly written.
+pub fn install_then(cfg: &Config, rest: &mut dyn FnMut() -> R<Config>, on: &mut dyn FnMut(&Progress)) -> R<()> {
     let cfg = cfg.filled();
     if !sh("id", &["-u"], None).is_ok_and(|s| s.trim() == "0") {
         return Err("installing needs root (sudo or pkexec)".into());
     }
-    let plan = plan(&cfg)?;
+    // The account is not known yet: stand-ins, so the disk part of the plan can be checked.
+    let mut probe = cfg.clone();
+    if probe.user.is_empty() {
+        probe.user = "user".into();
+    }
+    if probe.password.is_empty() {
+        probe.password = "-".into();
+    }
+    let plan = plan(&probe)?;
     cleanup();
-    let r = run(&cfg, &plan, on);
+    let r = run(&cfg, &plan, rest, on);
     cleanup();
     r
 }
 
-fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
+fn run(cfg: &Config, plan: &Plan, rest: &mut dyn FnMut() -> R<Config>, on: &mut dyn FnMut(&Progress)) -> R<()> {
     let mut step = |key: &'static str, within: f32| {
         let index = STEPS.iter().position(|s| *s == key).unwrap_or(0);
         // The copy is most of the time.
@@ -496,6 +530,31 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     copy_tree(Path::new(&srcboot), Path::new(&format!("{root}/boot")), &["loader", "iskra-snap", "EFI"])?;
     step("copy", 1.0);
 
+    // The rest of the choice: at once from the CLI, when the account is typed from the window.
+    let cfg = &{
+        let full = match rest() {
+            Ok(c) => c.filled(),
+            Err(e) => {
+                // Stopped before the account was given: next to another system, take the two new
+                // partitions away again, so the free space is there for the next try.
+                if plan.alongside {
+                    cleanup();
+                    let _ = sh("sfdisk", &["-q", "--delete", disk, part_number(&boot_part), part_number(&root_part)], None);
+                    let _ = sh("udevadm", &["settle"], None);
+                }
+                return Err(e);
+            }
+        };
+        if (full.disk.as_str(), full.alongside, full.encrypt) != (cfg.disk.as_str(), cfg.alongside, cfg.encrypt) {
+            return Err("the disk choice changed after the copy started".into());
+        }
+        full.check()?;
+        if !full.bring.is_empty() && plan.erased.iter().any(|p| p.path == full.bring_from) {
+            return Err("files cannot be brought over from the disk that is erased".into());
+        }
+        full
+    };
+
     // Configuration files.
     step("configure", 0.0);
     let uuid = |dev: &str| sh("blkid", &["-p", "-s", "UUID", "-o", "value", dev], None).map(|s| s.trim().to_string());
@@ -548,6 +607,10 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
         let dir = format!("/{rel}");
         chroot(&root, &["chown", "-R", &format!("{0}:{0}", cfg.user), &dir], None)?;
         chroot(&root, &["chmod", "600", &format!("{dir}/ai.toml")], None)?;
+    }
+    if !cfg.bring.is_empty() {
+        step("bring", 0.0);
+        bring(cfg, &root, &mut |f| step("bring", f))?;
     }
     chroot(&root, &["systemd-machine-id-setup"], None)?;
     // The panel's clock adds a fixed offset (iskra-desktop: /etc/iskra/utc-offset): the zone's now.
@@ -606,9 +669,70 @@ fn run(cfg: &Config, plan: &Plan, on: &mut dyn FnMut(&Progress)) -> R<()> {
     Ok(())
 }
 
+/// The user's home folder for a Windows one, in the system's language, as xdg-user-dirs names them.
+pub fn home_folder<'a>(name: &'a str, language: &str) -> &'a str {
+    if !language.starts_with("pl") {
+        return name;
+    }
+    match name {
+        "Desktop" => "Pulpit",
+        "Documents" => "Dokumenty",
+        "Downloads" => "Pobrane",
+        "Music" => "Muzyka",
+        "Pictures" => "Obrazy",
+        "Videos" => "Wideo",
+        n => n,
+    }
+}
+
+/// Copy the chosen Windows folders into the new home, from the partition mounted read-only.
+/// A file that cannot be read is skipped, not fatal: the install is not lost over one file.
+fn bring(cfg: &Config, root: &str, on: &mut dyn FnMut(f32)) -> R<()> {
+    let home = format!("{root}/home/{}", cfg.user);
+    let skipped = windows::with_mounted(&cfg.bring_from, |win| {
+        let mut skipped = 0;
+        let mut used: Vec<String> = vec![];
+        for (i, b) in cfg.bring.iter().enumerate() {
+            on(i as f32 / cfg.bring.len() as f32);
+            let mut parts = b.rsplit('/');
+            let (name, user) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            // A second Windows user's Documents goes next to the first's: "Dokumenty (Jan)".
+            let mut to = home_folder(name, &cfg.language).to_string();
+            if used.contains(&to) {
+                to = format!("{to} ({user})");
+            }
+            used.push(to.clone());
+            skipped += bring_tree(&win.join(b), Path::new(&format!("{home}/{to}")));
+        }
+        skipped
+    })
+    .ok_or_else(|| format!("{}: cannot be read (is Windows hibernated, or Fast Startup on?)", cfg.bring_from))?;
+    if skipped > 0 {
+        eprintln!("iskra-install: {skipped} Windows files could not be read and were skipped");
+    }
+    chroot(root, &["chown", "-R", &format!("{0}:{0}", cfg.user), &format!("/home/{}", cfg.user)], None)?;
+    Ok(())
+}
+
+/// Copy a tree, not following links; returns how many entries could not be copied.
+fn bring_tree(from: &Path, to: &Path) -> usize {
+    let Ok(m) = fs::symlink_metadata(from) else { return 1 };
+    if m.is_dir() {
+        if fs::create_dir_all(to).is_err() {
+            return 1;
+        }
+        let Ok(rd) = fs::read_dir(from) else { return 1 };
+        rd.flatten().map(|e| bring_tree(&e.path(), &to.join(e.file_name()))).sum()
+    } else if m.is_file() {
+        usize::from(fs::copy(from, to).is_err())
+    } else {
+        0
+    }
+}
+
 /// Unmount everything this installer mounted and close the LUKS volume.
 pub fn cleanup() {
-    for d in ["root", "top", "srcboot", "src"] {
+    for d in ["win", "root", "top", "srcboot", "src"] {
         let p = format!("{RUN}/{d}");
         if sh("umount", &["-R", &p], None).is_err() {
             let _ = sh("umount", &["-R", "-l", &p], None);
@@ -669,6 +793,11 @@ fn send_receive(src: &str, dst: &str, total: u64, on: &mut dyn FnMut(f32)) -> R<
         return Err(format!("btrfs receive: {}", stderr(&mut recv)));
     }
     Ok(())
+}
+
+/// "/dev/nvme0n1p5" → "5".
+fn part_number(p: &str) -> &str {
+    &p[p.trim_end_matches(|c: char| c.is_ascii_digit()).len()..]
 }
 
 /// The partition of `disk` that starts at sector `start`, once udev has made its node.
@@ -788,6 +917,28 @@ mod tests {
         assert_eq!(ai_toml(&c), None);
         c.ai_eu_only = true;
         assert_eq!(ai_toml(&c), Some("[use]\neu_only = true\n"));
+    }
+
+    #[test]
+    fn early_bits() {
+        assert_eq!((part_number("/dev/nvme0n1p12"), part_number("/dev/vdb3")), ("12", "3"));
+        assert_eq!((home_folder("Pictures", "pl_PL.UTF-8"), home_folder("Pictures", "en_US.UTF-8")), ("Obrazy", "Pictures"));
+        let ok = Config { user: "ania".into(), password: "x".into(), bring_from: "/dev/sda3".into(), ..Default::default() }.filled();
+        assert!(Config { bring: vec!["Users/Anna/Documents".into()], ..ok.clone() }.check().is_ok());
+        assert!(Config { bring: vec!["Users/../../etc".into()], ..ok.clone() }.check().is_err());
+        assert!(Config { bring: vec!["Windows/System32".into()], ..ok.clone() }.check().is_err());
+        assert!(Config { bring: vec!["Users/A/Documents".into()], bring_from: String::new(), ..ok }.check().is_err());
+        // A copy skips links (Windows' junctions loop back) and goes on past what it cannot read.
+        let t = std::env::temp_dir().join(format!("iskra-bring-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(t.join("from/sub")).unwrap();
+        fs::write(t.join("from/sub/a"), "a").unwrap();
+        std::os::unix::fs::symlink("..", t.join("from/loop")).unwrap();
+        assert_eq!(bring_tree(&t.join("from"), &t.join("to")), 0);
+        assert_eq!(fs::read_to_string(t.join("to/sub/a")).unwrap(), "a");
+        assert!(!t.join("to/loop").exists());
+        assert_eq!(bring_tree(&t.join("missing"), &t.join("to2")), 1);
+        fs::remove_dir_all(&t).unwrap();
     }
 
     #[test]
