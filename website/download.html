@@ -3,76 +3,67 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Download Iskra Linux</title>
-<meta name="description" content="Pay what you want for Iskra Linux, or download it free. Images, checksums and how to write the USB stick.">
+<title>Download Iskra Linux: pay what you want</title>
+<meta name="description" content="Download the Iskra Linux live image for x86_64 PCs or Apple-silicon Macs. Pay what you want, or $0.">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0C10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z' fill='%23FF7A2F'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="wrap">
-<a class="brand" href="index.html">Iskra Linux</a>
-<nav aria-label="Main">
-<a href="index.html">Home</a>
-<a href="download.html" class="here">Download</a>
-<a href="support.html">Support</a>
-</nav></div></header><main><div class="wrap">
-<h1>Download Iskra Linux</h1>
-<p>Pay what you want. Every amount gets the same download, and $0 is always fine.</p>
-
-<section class="tiers" aria-labelledby="pay">
-<h2 id="pay">Choose an amount</h2>
-<div class="grid">
-<div class="card"><span class="price">$10</span><p>A coffee for the project.</p><a class="btn primary" href="https://CHECKOUT-LINK-TBD">Pay $10</a></div>
-<div class="card"><span class="price">$20</span><p>Helps fund hardware to test on.</p><a class="btn" href="https://CHECKOUT-LINK-TBD">Pay $20</a></div>
-<div class="card"><span class="price">$30</span><p>Keeps the work going for a month.</p><a class="btn" href="https://CHECKOUT-LINK-TBD">Pay $30</a></div>
+<a class="brand" href="index.html"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a>
+<button class="menu" aria-expanded="false" aria-label="Menu">Menu</button>
+<nav aria-label="Main"><a href="index.html">Home</a><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="docs.html">Docs</a><a href="download.html" aria-current="page">Download</a><a href="support.html">Support</a><a class="btn sm" href="https://github.com/dotnetmat90/iskra">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero sub"><div class="wrap"><div class="sun" aria-hidden="true"></div><div class="grid-floor" style="top:380px" aria-hidden="true"></div>
+<span class="pill"><b>Download</b> one live image, try before you install</span>
+<h1>Get <span class="grad">Iskra</span>.</h1>
+<p class="lead">Pay what you want. Every amount gets the same download, and $0 is always fine: no email, no account.</p>
+</div></div>
+<section style="padding-top:30px"><div class="wrap">
+<div class="tiers">
+<div class="tier"><div class="amt">$0</div><p>Just download</p><a class="btn sm" href="#get">Download</a></div>
+<div class="tier"><div class="amt">$10</div><p>A coffee for the build machine</p><a class="btn sm" href="https://CHECKOUT-LINK-TBD">Pay $10</a></div>
+<div class="tier hot"><div class="amt">$20</div><p>Most people pick this</p><a class="btn sm primary" href="https://CHECKOUT-LINK-TBD">Pay $20</a></div>
+<div class="tier"><div class="amt">$30</div><p>Funds a new test laptop</p><a class="btn sm" href="https://CHECKOUT-LINK-TBD">Pay $30</a></div>
 </div>
-<p class="free"><a href="#get"><strong>$0, just download</strong></a>: no payment, no email, no account.</p>
-<p class="note">Payment is handled by a hosted checkout (a merchant of record, so VAT is taken care of). After paying you come back to the downloads below.</p>
-</section>
+<p class="meta center">Payment is a hosted checkout (a merchant of record, so VAT is handled). After paying you come back to the files below.</p>
+</div></section>
 
-<section id="get" aria-labelledby="get-h">
-<h2 id="get-h">Downloads</h2>
-<p>Each file is a live medium: boot it, try Iskra, and install from the window that opens. Check the checksum before you write it.</p>
-<div class="table-scroll">
-<table>
-<thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">SHA256</th></tr></thead>
+<section id="get" style="scroll-margin-top:70px"><div class="wrap">
+<span class="eyebrow">Files</span>
+<h2 class="sec-h">Choose your computer.</h2>
+<table class="table">
+<thead><tr><th>File</th><th>For</th><th>SHA-256</th><th></th></tr></thead>
 <tbody>
-<tr><th scope="row"><code>iskra-live-arm64.img.zst</code><br><span class="note">arm64: Apple silicon in UTM, and arm64 PCs</span></th><td>TBD</td><td><code>TBD</code></td></tr>
-<tr><th scope="row"><code>iskra-live-x86_64.img.zst</code><br><span class="note">x86_64 PCs. Not released yet</span></th><td>TBD</td><td><code>TBD</code></td></tr>
-</tbody>
-</table>
-</div>
-<div class="btns"><a class="btn" href="https://github.com/GITHUB-NAME-TBD/iskra/releases">All files on GitHub Releases</a></div>
-<p class="note">The sizes and checksums are filled in from <code>SHA256SUMS</code> when a release is published. Check yours with <code>sha256sum -c SHA256SUMS</code>.</p>
-</section>
+<tr><td><strong>iskra-live-x86_64.img.zst</strong><small>about 7 GB unpacked</small></td><td>PCs and laptops (Intel, AMD)<small>Secure Boot can stay on</small></td><td class="hash">published with the release</td><td><a class="btn sm primary" href="https://github.com/dotnetmat90/iskra/releases/latest">Download</a></td></tr>
+<tr><td><strong>iskra-live-arm64.img.zst</strong><small>about 7 GB unpacked</small></td><td>Apple-silicon Macs in UTM<small>and arm64 PCs</small></td><td class="hash">published with the release</td><td><a class="btn sm" href="https://github.com/dotnetmat90/iskra/releases/latest">Download</a></td></tr>
+</tbody></table>
+<p class="meta">All files, older versions and <code>SHA256SUMS</code> are on <a href="https://github.com/dotnetmat90/iskra/releases">GitHub Releases</a>.</p>
+<h3 style="margin-top:34px;font-size:19px">Check the download</h3>
+<div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span><button class="btn sm js-only" data-copy="cmd-sum" style="margin-left:auto;padding:3px 10px;font-size:12px">Copy</button></div><pre id="cmd-sum">sha256sum -c SHA256SUMS --ignore-missing</pre></div>
+</div></section>
 
-<section id="before" aria-labelledby="before-h">
-<h2 id="before-h">Before you start</h2>
-<div class="panel warn">
-<h3>Turn off Secure Boot first</h3>
-<p>Iskra's boot loader and kernel are not signed yet, so with Secure Boot on the firmware will not start the stick. On ASUS laptops: press F2 at power-on, then Security, Secure Boot Control, Disabled.</p>
-</div>
-<p class="note">Only the arm64 image is tested. The x86_64 install path is being finished, so treat x86_64 as not ready.</p>
-</section>
-
-<section aria-labelledby="usb-h">
-<h2 id="usb-h">How to write the USB stick</h2>
-<ol>
-<li>Unpack the download: <code>zstd -d iskra-live-x86_64.img.zst</code>.</li>
-<li>Plug in a USB stick of 16 GB or more. Everything on it will be erased.</li>
-<li>Find its name with <code>lsblk</code>, and write the image. Replace <code>/dev/sdX</code> with the stick itself, not a partition and not your own disk:
-<pre><code>sudo dd if=iskra-live-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync</code></pre></li>
-<li>Restart, open the boot menu (often F2, F12 or Esc), and choose the stick. Iskra opens on the desktop with the installer, <strong>Iskra Install</strong>.</li>
-<li>Choose <strong>Quick install</strong> to erase one disk, or <strong>Advanced setup</strong> to keep another system next to Iskra.</li>
+<section style="padding-top:80px"><div class="wrap">
+<span class="eyebrow">Next</span>
+<h2 class="sec-h">Three steps to the desktop.</h2>
+<ol class="steps">
+<li><strong>Write the stick.</strong> Rufus on Windows (DD mode), or <code>dd</code> on macOS and Linux. <a href="docs.html#usb">How →</a></li>
+<li><strong>Start from it.</strong> Open the boot menu at power-on and pick the stick. On a new PC, trust Iskra's key once on the blue screen. <a href="docs.html#secure-boot">Secure Boot →</a></li>
+<li><strong>Try it, then install.</strong> The installer opens on the live desktop. Nothing changes on your disk until you press Install. <a href="docs.html#install">Install →</a></li>
 </ol>
-<p class="note">On Windows or macOS, a tool such as balenaEtcher or Rufus can write the same file. In UTM, use the image as a removable USB drive next to an empty disk.</p>
-</section>
-</div></main>
+<p class="note" style="margin-top:22px"><strong>Early software.</strong> Try the live stick before you install, and keep a backup. In UTM, use the image as a removable USB drive next to an empty disk.</p>
+</div></section>
+</main>
 <footer><div class="wrap">
-<span>Iskra Linux. Code under the MIT licence.</span>
-<a href="https://github.com/GITHUB-NAME-TBD/iskra">GitHub</a>
-<a href="index.html">English</a>
-<a href="pl/index.html">Polski</a>
+<div><a class="brand" href="index.html" style="margin-bottom:10px"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a><p style="font-size:14px;color:var(--text-3);max-width:340px">A calm desktop on Arch Linux, with its own Rust shell and apps. Code under the MIT licence. Early software.</p></div>
+<div><h4>Product</h4><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="download.html">Download</a></div>
+<div><h4>Learn</h4><a href="docs.html">Docs</a><a href="docs.html#secure-boot">Secure Boot</a><a href="docs.html#faq">FAQ</a></div>
+<div><h4>Project</h4><a href="https://github.com/dotnetmat90/iskra">GitHub</a><a href="support.html">Support Iskra</a><a href="pl/index.html" lang="pl">Polski</a></div>
 </div></footer>
 </body>
 </html>

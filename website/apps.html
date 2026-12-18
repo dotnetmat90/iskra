@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iskra Linux apps: Writer, Grid, Stage, Photos, Player, PDF and more</title>
+<meta name="description" content="The apps that come with Iskra Linux, all written in Rust: an office suite, media apps, History, snapshots and a Windows app runner.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0C10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z' fill='%23FF7A2F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a>
+<button class="menu" aria-expanded="false" aria-label="Menu">Menu</button>
+<nav aria-label="Main"><a href="index.html">Home</a><a href="writer.html">Writer</a><a href="apps.html" aria-current="page">Apps</a><a href="docs.html">Docs</a><a href="download.html">Download</a><a href="support.html">Support</a><a class="btn sm" href="https://github.com/dotnetmat90/iskra">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero sub"><div class="wrap"><div class="sun" aria-hidden="true"></div><div class="grid-floor" style="top:380px" aria-hidden="true"></div>
+<span class="pill"><b>Apps</b> all in Rust, all in one style</span>
+<h1>Apps that feel like<br><span class="grad">one computer</span>.</h1>
+<p class="lead">Every app on Iskra shares the same look, the same keys, and the same optional assistant. No app store needed for the basics.</p>
+</div></div>
+<section style="padding-top:40px"><div class="wrap">
+<span class="eyebrow">Office</span>
+<div class="cards">
+<div class="card" id="writer" style="scroll-margin-top:90px"><span class="app-ic a-writer" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">W</span><h3>Writer <span class="tag ok">Ready</span></h3><p>Documents that open and save as Word files.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Page view, styles, tables, equations</li><li>PDF export</li><li><a href="writer.html">Try it in your browser</a></li></ul></div>
+<div class="card" id="grid" style="scroll-margin-top:90px"><span class="app-ic a-grid" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">G</span><h3>Grid <span class="tag">v1</span></h3><p>A spreadsheet for budgets, grade books and invoices.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>About 80 functions, from SUM to XLOOKUP</li><li>Sort, filter, freeze panes, charts</li><li>.xlsx, .ods and .csv</li></ul></div>
+<div class="card" id="stage" style="scroll-margin-top:90px"><span class="app-ic a-stage" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">S</span><h3>Stage <span class="tag">v1</span></h3><p>Slides for school, family and work.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Opens and saves .pptx</li><li>Presenter view with notes and a timer</li><li>Draft slides from an outline (AI, optional)</li></ul></div>
+</div>
+</div></section>
+<section style="padding-top:60px"><div class="wrap">
+<span class="eyebrow">Everyday</span>
+<div class="cards">
+<div class="card" id="photos" style="scroll-margin-top:90px"><span class="app-ic a-photos" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">P</span><h3>Photos </h3><p>Your pictures by date, with quick edits.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Crop, rotate, light</li><li>Describe or tag with AI, if on</li></ul></div>
+<div class="card" id="player" style="scroll-margin-top:90px"><span class="app-ic a-stage" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">▶</span><h3>Player </h3><p>Music and audio, with a mini player in the panel.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Playlists and folders</li><li>Media keys</li></ul></div>
+<div class="card" id="pdf" style="scroll-margin-top:90px"><span class="app-ic a-writer" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">PDF</span><h3>PDF </h3><p>Read, search and annotate PDF files.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Fast search</li><li>Highlights and notes</li></ul></div>
+</div>
+</div></section>
+<section style="padding-top:60px"><div class="wrap">
+<span class="eyebrow">System</span>
+<div class="cards">
+<div class="card" id="history" style="scroll-margin-top:90px"><span class="app-ic a-hist" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">◷</span><h3>History </h3><p>A timeline of your day that you control.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Bring back a window or a stretch of work</li><li>Pause from the top bar, delete any time</li></ul></div>
+<div class="card" id="snapshots" style="scroll-margin-top:90px"><span class="app-ic a-snap" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">↺</span><h3>Snapshots </h3><p>A safety net under every update.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>A snapshot before each update</li><li>Roll back from the boot menu</li></ul></div>
+<div class="card" id="run" style="scroll-margin-top:90px"><span class="app-ic a-term" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">⧉</span><h3>Run </h3><p>Windows programs, when you need one.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Asks before it runs an .exe</li><li>Wine underneath</li></ul></div>
+<div class="card" id="drivers" style="scroll-margin-top:90px"><span class="app-ic a-grid" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">⚙</span><h3>Drivers </h3><p>The right graphics driver for your PC.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>NVIDIA, AMD and Intel</li><li>Works offline</li></ul></div>
+<div class="card" id="settings" style="scroll-margin-top:90px"><span class="app-ic a-hist" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">✦</span><h3>Settings </h3><p>One place for the system, the AI and updates.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>AI providers and local AI</li><li>European AI only</li></ul></div>
+<div class="card" id="install" style="scroll-margin-top:90px"><span class="app-ic a-snap" style="margin-bottom:16px;width:44px;height:44px;border-radius:12px">↧</span><h3>Install </h3><p>From the USB stick to your disk in a few clicks.</p><ul class="checks" style="margin-top:14px;font-size:14px"><li>Quick install or next to Windows</li><li>Encryption if you want it</li></ul></div>
+</div>
+<div class="frame"><img src="img/apps.webp" width="1600" height="1000" loading="lazy" alt="Iskra Photos, Player, PDF and Drivers open on the desktop"></div>
+<div class="band">
+<h2>Try it from a USB stick.</h2>
+<p>It starts straight into the desktop. Nothing on your disk changes until you press Install.</p>
+<div class="btns"><a class="btn primary" href="download.html">Download Iskra</a><a class="btn" href="docs.html#usb">How to write the stick</a></div>
+</div>
+</div></section>
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="margin-bottom:10px"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a><p style="font-size:14px;color:var(--text-3);max-width:340px">A calm desktop on Arch Linux, with its own Rust shell and apps. Code under the MIT licence. Early software.</p></div>
+<div><h4>Product</h4><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="download.html">Download</a></div>
+<div><h4>Learn</h4><a href="docs.html">Docs</a><a href="docs.html#secure-boot">Secure Boot</a><a href="docs.html#faq">FAQ</a></div>
+<div><h4>Project</h4><a href="https://github.com/dotnetmat90/iskra">GitHub</a><a href="support.html">Support Iskra</a><a href="pl/index.html" lang="pl">Polski</a></div>
+</div></footer>
+</body>
+</html>

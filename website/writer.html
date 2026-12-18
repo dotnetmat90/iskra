@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iskra Writer: a word processor in Rust that keeps your .docx intact</title>
+<meta name="description" content="Iskra Writer opens and saves Word documents, exports PDF, and has AI actions only when you turn AI on. Try it in your browser.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0C10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z' fill='%23FF7A2F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a>
+<button class="menu" aria-expanded="false" aria-label="Menu">Menu</button>
+<nav aria-label="Main"><a href="index.html">Home</a><a href="writer.html" aria-current="page">Writer</a><a href="apps.html">Apps</a><a href="docs.html">Docs</a><a href="download.html">Download</a><a href="support.html">Support</a><a class="btn sm" href="https://github.com/dotnetmat90/iskra">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero sub"><div class="wrap">
+<span class="pill"><b>Writer</b> part of Iskra Linux</span>
+<h1>Write in peace.<br><span class="grad">Keep your .docx.</span></h1>
+<p class="lead">Iskra Writer opens Word documents, lets you edit them in a quiet page view, and saves them back without breaking what it doesn't understand. Try the page below: it is editable.</p>
+<div class="frame">
+<div class="writer">
+<div class="ribbon-tabs"><span class="on">Home</span><span>Insert</span><span>Layout</span><span>Review</span></div>
+<div class="ribbon" role="toolbar" aria-label="Formatting">
+<select id="style" aria-label="Paragraph style"><option value="p">Body</option><option value="h1">Title</option><option value="h2">Heading</option></select>
+<span class="sep"></span>
+<button data-cmd="bold" aria-label="Bold"><b>B</b></button><button data-cmd="italic" aria-label="Italic"><i>I</i></button><button data-cmd="underline" aria-label="Underline"><u>U</u></button>
+<span class="sep"></span>
+<button data-cmd="insertUnorderedList" aria-label="Bulleted list">• List</button><button data-cmd="justifyLeft" aria-label="Align left">⟸</button><button data-cmd="justifyCenter" aria-label="Centre">⇔</button>
+<span class="sep"></span>
+<button class="ai" id="ai-short">✦ Shorten</button><button class="ai" id="ai-formal">✦ More formal</button><button class="ai" id="ai-pl">✦ Polish</button>
+<span class="sep"></span>
+<button data-cmd="undo" aria-label="Undo">↶</button><button data-cmd="redo" aria-label="Redo">↷</button>
+<button id="save" style="margin-left:auto">Save a copy</button>
+</div>
+<div class="paper-wrap"><div class="paper" id="paper" contenteditable="true" spellcheck="true" aria-label="Document" role="textbox" aria-multiline="true">
+<h1>A weekend in Kraków</h1>
+<p>We'll take the early train on Saturday morning and drop our bags at the hotel near the old town. Then we're gonna walk the Royal Road up to Wawel Castle, have lunch, and spend the afternoon in the Cloth Hall.</p>
+<h2>Sunday</h2>
+<ul><li>Kazimierz in the morning, coffee on Plac Nowy</li><li>The Schindler factory museum</li><li>Train home at 18:40</li></ul>
+<p>Select a sentence above and try the ✦ buttons, or just type: this page is yours.</p>
+</div></div>
+<div class="statusbar"><span id="pages">Page 1 of 1</span><span id="wcount"></span><span>English (UK)</span><span id="ai-note" aria-live="polite">AI: off until you choose a provider</span></div>
+</div>
+</div>
+<p class="desk-hint">A browser version of Writer's page and ribbon. The ✦ actions here are canned so the page needs no network; on Iskra they go to the AI you chose, and Undo takes them back.</p>
+</div></div>
+
+<section><div class="wrap split">
+<div>
+<span class="eyebrow">Files</span>
+<h2 class="sec-h">Opens what people send you.</h2>
+<p class="sec-p">Writer reads and writes Word's format, keeps the parts it doesn't edit as they were, and exports PDF for anything that has to look the same everywhere.</p>
+<div class="formats"><span>.docx</span><span>.odt <small style="color:var(--text-3)">(read)</span><span>.pdf <small style="color:var(--text-3)">(export)</small></span><span>.txt</span><span>.md</span></div>
+<ul class="checks">
+<li>Tested against hundreds of real documents from Apache POI's and LibreOffice's test suites</li>
+<li>Text boxes, shapes, equations and wrapped images are kept when you save</li>
+<li>A recovery copy every 20 seconds, so a crash costs you seconds, not an afternoon</li>
+</ul>
+</div>
+<div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span>&nbsp; corpus check</div>
+<pre><span class="t-p">~ ❯</span> iskra-writer check ~/corpus
+read          <span class="t-ok">213 / 230</span>
+round trip    <span class="t-ok">211 / 213</span>
+same pages    <span class="t-ok">153 / 170</span>
+<span class="t-dim">numbers from the project's own test run</span></pre></div>
+</div></section>
+
+<section><div class="wrap">
+<span class="eyebrow">What it does</span>
+<h2 class="sec-h">The parts you use every day.</h2>
+<div class="cards">
+<div class="card"><div class="ic">¶</div><h3>Styles and outline</h3><p>Headings, lists, tables and page numbers, with an outline to jump around long documents.</p></div>
+<div class="card"><div class="ic">⌕</div><h3>Find and replace</h3><p>Match case, whole words, or regular expressions with groups in the replacement.</p></div>
+<div class="card"><div class="ic">⟷</div><h3>Ruler</h3><p>Drag indents and tab stops. Each drag is one step to undo.</p></div>
+<div class="card"><div class="ic">∑</div><h3>Equations</h3><p>Word's equations show and stay intact: fractions, roots, scripts and matrices.</p></div>
+<div class="card"><div class="ic">▣</div><h3>Templates</h3><p>A letter, a CV, a school report and more, in Iskra's own design.</p></div>
+<div class="card"><div class="ic">✦</div><h3>AI, if you want it</h3><p>Shorten, rewrite, translate or draft, with the provider you chose. Off by default.</p></div>
+</div>
+</div></section>
+
+<section><div class="wrap">
+<span class="eyebrow">The rest of the office</span>
+<h2 class="sec-h">Grid and Stage, in the same style.</h2>
+<div class="cards two">
+<a class="card" href="apps.html#grid"><div class="ic">G</div><h3>Grid <span class="tag">v1</span></h3><p>Spreadsheets with about 80 functions, sort and filter, charts and Excel files. A million rows scroll smoothly.</p><span class="more">More about Grid →</span></a>
+<a class="card" href="apps.html#stage"><div class="ic">S</div><h3>Stage <span class="tag">v1</span></h3><p>Slides from PowerPoint files, a presenter view on a second screen, and drafts from an outline.</p><span class="more">More about Stage →</span></a>
+</div>
+<div class="band">
+<h2>Try it from a USB stick.</h2>
+<p>It starts straight into the desktop. Nothing on your disk changes until you press Install.</p>
+<div class="btns"><a class="btn primary" href="download.html">Download Iskra</a><a class="btn" href="docs.html#usb">How to write the stick</a></div>
+</div>
+</div></section>
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="margin-bottom:10px"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a><p style="font-size:14px;color:var(--text-3);max-width:340px">A calm desktop on Arch Linux, with its own Rust shell and apps. Code under the MIT licence. Early software.</p></div>
+<div><h4>Product</h4><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="download.html">Download</a></div>
+<div><h4>Learn</h4><a href="docs.html">Docs</a><a href="docs.html#secure-boot">Secure Boot</a><a href="docs.html#faq">FAQ</a></div>
+<div><h4>Project</h4><a href="https://github.com/dotnetmat90/iskra">GitHub</a><a href="support.html">Support Iskra</a><a href="pl/index.html" lang="pl">Polski</a></div>
+</div></footer>
+</body>
+</html>

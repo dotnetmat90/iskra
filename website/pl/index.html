@@ -3,43 +3,48 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Iskra Linux: spokojny pulpit na Archu</title>
-<meta name="description" content="Iskra Linux to pulpit oparty na Archu, z własną powłoką i aplikacjami w Rust oraz asystentem, do którego można pisać lub mówić. Zapłać, ile chcesz, albo pobierz za darmo.">
+<title>Iskra Linux: spokojny pulpit z jedną iskrą</title>
+<meta name="description" content="Iskra Linux to pulpit na Arch Linux z własną powłoką i aplikacjami w Rust: Writer, Grid i Stage, migawki przed każdą aktualizacją, Secure Boot i AI tylko wtedy, gdy chcesz.">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0C10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z' fill='%23FF7A2F'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="../style.css">
+<script src="../app.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Przejdź do treści</a>
 <header class="top"><div class="wrap">
-<a class="brand" href="../index.html">Iskra Linux</a>
-<nav aria-label="Main">
-<a href="index.html" class="here">Start</a><a href="../download.html">Pobierz</a><a href="../support.html">Wesprzyj</a></nav></div></header><main><div class="wrap">
-<div class="hero">
-<h1>Spokojny pulpit Linuksa z jedną iskrą koloru.</h1>
-<p class="lead">Iskra Linux działa na Arch Linuksie, ma własną powłokę i aplikacje napisane w Rust oraz asystenta, do którego możesz pisać lub mówić. Bez Qt i KDE. Wygląda znajomo, jeśli przychodzisz z Windowsa, i trzyma ostatnią pracę na wierzchu.</p>
-<div class="btns">
-<a class="btn primary" href="../download.html">Pobierz Iskrę</a>
-<a class="btn quiet" href="../download.html#get">0 zł, po prostu pobierz</a>
+<a class="brand" href="../index.html"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a>
+<button class="menu" aria-expanded="false" aria-label="Menu">Menu</button>
+<nav aria-label="Main"><a href="index.html" aria-current="page">Start</a><a href="../writer.html">Writer</a><a href="../apps.html">Aplikacje</a><a href="../docs.html">Dokumentacja</a><a href="../download.html">Pobierz</a><a href="../support.html">Wsparcie</a><a class="btn sm" href="https://github.com/dotnetmat90/iskra">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero"><div class="wrap"><div class="sun" aria-hidden="true"></div><div class="grid-floor" aria-hidden="true"></div>
+<span class="pill"><b>Nowość</b> Secure Boot włączony · po polsku · lokalne AI jednym kliknięciem</span>
+<h1>Spokojny pulpit<br>z <span class="grad">jedną iskrą</span>.</h1>
+<p class="lead">Iskra Linux to Arch pod spodem i Rust na wierzchu: własna powłoka, własne aplikacje biurowe, migawka przed każdą aktualizacją i asystent tylko wtedy, gdy o niego poprosisz.</p>
+<div class="btns"><a class="btn primary" href="../download.html">Pobierz Iskrę</a><a class="btn" href="../index.html#play">Wypróbuj w przeglądarce</a></div>
+<p class="meta">Komputery x86_64 i Maki z Apple silicon (w UTM) · obraz live 7 GB · licencja MIT</p>
+<div class="frame"><img src="../img/desktop.webp" width="1600" height="1000" alt="Pulpit Iskra Linux: grafitowy pasek zadań, Hub z ostatnią pracą i otwarte okno"></div>
+</div></div>
+<section><div class="wrap">
+<span class="eyebrow">W środku</span>
+<h2 class="sec-h">Wszystko, czego potrzebuje laptop.</h2>
+<div class="cards">
+<a class="card wide" href="../writer.html"><div class="ic">W</div><h3>Writer, Grid i Stage</h3><p>Dokumenty, arkusze i prezentacje w Rust. Otwierają pliki Worda, Excela i PowerPointa i zapisują je z powrotem.</p><span class="more">Poznaj Writera →</span></a>
+<div class="card"><div class="ic">↺</div><h3>Migawki</h3><p>Migawka przed każdą aktualizacją, powrót z menu startowego.</p></div>
+<div class="card"><div class="ic">◷</div><h3>Historia</h3><p>Oś czasu dnia. Wstrzymasz ją jednym kliknięciem.</p></div>
+<div class="card"><div class="ic">⛨</div><h3>Secure Boot</h3><p>Raz zaufaj kluczowi Iskry przy pierwszym uruchomieniu.</p></div>
+<div class="card"><div class="ic">✦</div><h3>AI wyłączone</h3><p>Dopóki go nie włączysz. Lokalne modele albo tylko europejskie AI.</p></div>
 </div>
-<img src="../img/desktop.webp" width="1600" height="1000" alt="Pulpit Iskra Linux: ciemny pasek zadań, Hub z ostatnią pracą i otwarte okno">
-</div>
-
-<section>
-<h2>Co jest w środku</h2>
-<div class="grid">
-<div class="card"><h3>Hub</h3><p>Jeden pasek pytań na aplikacje, pliki, polecenia i pytania oraz karty „wróć do pracy”.</p></div>
-<div class="card"><h3>Historia</h3><p>Oś czasu dnia. Przywróć okno lub cały odcinek pracy albo wstrzymaj i usuń zapis.</p></div>
-<div class="card"><h3>Własne aplikacje</h3><p>Writer, Zdjęcia, Odtwarzacz, PDF i uruchamianie plików .exe z Windowsa. Grid i Stage są w drodze.</p></div>
-<div class="card"><h3>Migawki</h3><p>Migawka przed każdą aktualizacją i powrót z menu rozruchu.</p></div>
-<div class="card"><h3>AI jest opcjonalne</h3><p>Nic nie opuszcza komputera, dopóki nie dodasz dostawcy. Dowolny dostawca, model lokalny albo tylko europejskie AI.</p></div>
-<div class="card"><h3>Otwarte źródła</h3><p>Licencja MIT. Czcionki na licencji SIL OFL 1.1.</p></div>
-</div>
-<img class="shot" src="../img/apps.webp" width="1600" height="1000" alt="Zdjęcia, Odtwarzacz, PDF i Sterowniki otwarte na pulpicie Iskry">
-</section>
-
-<section class="panel">
-<h2>Zapłać, ile chcesz</h2>
-<p>Iskra jest do pobrania za darmo. Jeśli ci się przydaje, zapłać 10, 20 lub 30 dolarów, żeby pomóc jej rozwijać się dalej. Każda kwota daje ten sam plik.</p>
-<div class="btns"><a class="btn" href="../download.html">Zobacz opcje</a></div>
-<p class="note">Wczesne oprogramowanie: obraz arm64 jest sprawdzony na maszynie wirtualnej, a komputery x86_64 są jeszcze kończone. Strona pobierania jest po angielsku.</p>
-</section>
-</div></main><footer><div class="wrap"><span>Iskra Linux. Kod na licencji MIT.</span><a href="https://github.com/GITHUB-NAME-TBD/iskra">GitHub</a><a href="../index.html">English</a><a href="index.html">Polski</a></div></footer></body></html>
+<div class="band"><h2>Wypróbuj z pendrive'a.</h2><p>Uruchamia się prosto do pulpitu. Nic na dysku się nie zmienia, dopóki nie klikniesz Zainstaluj.</p><div class="btns"><a class="btn primary" href="../download.html">Pobierz</a><a class="btn" href="../docs.html#usb">Jak nagrać pendrive</a></div></div>
+</div></section>
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="../index.html" style="margin-bottom:10px"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a><p style="font-size:14px;color:var(--text-3);max-width:340px">A calm desktop on Arch Linux, with its own Rust shell and apps. Code under the MIT licence. Early software.</p></div>
+<div><h4>Product</h4><a href="../writer.html">Writer</a><a href="../apps.html">Apps</a><a href="../download.html">Download</a></div>
+<div><h4>Learn</h4><a href="../docs.html">Docs</a><a href="../docs.html#secure-boot">Secure Boot</a><a href="../docs.html#faq">FAQ</a></div>
+<div><h4>Project</h4><a href="https://github.com/dotnetmat90/iskra">GitHub</a><a href="../support.html">Support Iskra</a><a href="../index.html" lang="en">English</a></div>
+</div></footer>
+</body>
+</html>

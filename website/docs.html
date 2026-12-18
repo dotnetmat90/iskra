@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iskra Linux docs: install, USB stick, Secure Boot, AI, snapshots</title>
+<meta name="description" content="How to try and install Iskra Linux: writing the USB stick, Secure Boot, installing next to Windows, snapshots, updates and AI.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0C10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z' fill='%23FF7A2F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a>
+<button class="menu" aria-expanded="false" aria-label="Menu">Menu</button>
+<nav aria-label="Main"><a href="index.html">Home</a><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="docs.html" aria-current="page">Docs</a><a href="download.html">Download</a><a href="support.html">Support</a><a class="btn sm" href="https://github.com/dotnetmat90/iskra">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero sub"><div class="wrap">
+<span class="pill"><b>Docs</b> from USB stick to daily use</span>
+<h1>Docs</h1>
+<p class="lead">Everything to get Iskra onto a computer and keep it running. The full technical notes are on GitHub, and each one can be downloaded as a file.</p>
+</div></div>
+<div class="wrap docs">
+<nav class="toc" aria-label="On this page">
+<b>Start</b><a href="#before">Before you start</a><a href="#usb">Write the USB stick</a><a href="#secure-boot">Secure Boot</a><a href="#install">Install</a>
+<b>Use</b><a href="#snapshots">Snapshots and rollback</a><a href="#updates">Updates</a><a href="#ai">AI</a><a href="#language">Language</a>
+<b>Help</b><a href="#problems">When something breaks</a><a href="#faq">FAQ</a><a href="#files">Docs as files</a>
+</nav>
+<article class="doc">
+<h2 id="before">Before you start</h2>
+<ul>
+<li><strong>A PC with UEFI</strong> (almost every PC since 2012), x86_64, 4 GB of RAM or more, and 32 GB of disk. Or an Apple-silicon Mac with UTM.</li>
+<li><strong>A USB stick of 8 GB or more.</strong> Everything on it is erased.</li>
+<li><strong>A backup</strong> of anything you care about, if you install on a disk that has data.</li>
+</ul>
+<p class="note"><strong>Early software.</strong> The arm64 edition is tested in virtual machines, and the x86_64 install is tested in QEMU. Real laptops are being tested now: try the live stick first, and install onto an external disk if you can.</p>
+
+<h2 id="usb">Write the USB stick</h2>
+<p>Download the live image for your computer from <a href="download.html">Download</a>, unpack it, and write it to the stick.</p>
+<div data-tabs>
+<div class="tabs js-only" role="tablist"><button data-tab="usb-win" role="tab">Windows</button><button data-tab="usb-mac" role="tab">macOS</button><button data-tab="usb-linux" role="tab">Linux</button></div>
+<div class="panel" id="usb-win" role="tabpanel"><h3>Windows: Rufus</h3><ol><li>Open Rufus and pick the stick and the image.</li><li>Partition scheme <strong>GPT</strong>, target <strong>UEFI (non-CSM)</strong>.</li><li>When Rufus asks, choose <strong>DD Image mode</strong>, not ISO mode.</li></ol></div>
+<div class="panel" id="usb-mac" role="tabpanel"><h3>macOS: Terminal</h3><div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span><button class="btn sm js-only" data-copy="cmd-mac" style="margin-left:auto;padding:3px 10px;font-size:12px">Copy</button></div><pre id="cmd-mac">zstd -d iskra-live-x86_64.img.zst
+diskutil list
+diskutil unmountDisk /dev/diskN
+sudo dd if=iskra-live-x86_64.img of=/dev/rdiskN bs=4m status=progress</pre></div></div>
+<div class="panel" id="usb-linux" role="tabpanel"><h3>Linux: dd</h3><div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span><button class="btn sm js-only" data-copy="cmd-linux" style="margin-left:auto;padding:3px 10px;font-size:12px">Copy</button></div><pre id="cmd-linux">zstd -d iskra-live-x86_64.img.zst
+lsblk
+sudo dd if=iskra-live-x86_64.img of=/dev/sdX bs=4M status=progress conv=fsync</pre></div></div>
+</div>
+<p class="note"><strong>Check the device name twice.</strong> <code>dd</code> overwrites whatever it is given: use the stick itself (<code>/dev/sdX</code>, <code>/dev/rdiskN</code>), not a partition and not your own disk.</p>
+<p>Then restart, open the boot menu (often F12, F8 or Esc at power-on; F2 on ASUS for the BIOS), and choose the stick.</p>
+
+<h2 id="secure-boot">Secure Boot</h2>
+<p>Secure Boot can stay on. The stick starts through shim, a small loader signed by Microsoft, which then checks Iskra's own signature.</p>
+<ol class="steps">
+<li><strong>First start:</strong> a blue screen says the verification failed. Press a key, and MokManager opens.</li>
+<li>Choose <strong>Enroll key from disk</strong>, the stick, then <code>ISKRA.cer</code>.</li>
+<li>Choose <strong>Continue</strong>, <strong>Yes</strong>, then <strong>Reboot</strong>. The stick starts, and this PC trusts Iskra from now on.</li>
+<li><strong>After installing:</strong> the installer shows an 8-digit code. At the next start, choose <strong>Enroll MOK</strong>, <strong>Continue</strong>, <strong>Yes</strong>, type the code, and <strong>Reboot</strong>. This happens once.</li>
+</ol>
+<p class="note"><strong>Some newer PCs</strong> (Secured-core PCs, some Lenovo and Surface models) block every Linux loader until <em>Allow Microsoft 3rd-party UEFI CA</em> is switched on in the BIOS. If the stick doesn't start and no blue screen appears, look for that option.</p>
+
+<h2 id="install">Install</h2>
+<p>The installer opens by itself on the live desktop. Pick your language first: the whole system follows it.</p>
+<div class="cards two" style="margin-top:20px">
+<div class="card"><h3>Quick install</h3><p>Erases one disk and sets everything up with sensible defaults. You give a name and a password.</p></div>
+<div class="card"><h3>Advanced setup</h3><p>Keep Windows next to Iskra, choose encryption, the keyboard and the time zone.</p></div>
+</div>
+<p style="margin-top:16px">When it says <em>Iskra Linux is installed</em>, remove the stick and restart.</p>
+
+<h2 id="snapshots">Snapshots and rollback</h2>
+<p>Iskra takes a snapshot of the system before every update, and one called <em>as installed</em>. If an update leaves the computer unable to start three times, it starts the snapshot before the update by itself. You can also pick any snapshot in the boot menu.</p>
+<div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span><button class="btn sm js-only" data-copy="cmd-snap" style="margin-left:auto;padding:3px 10px;font-size:12px">Copy</button></div><pre id="cmd-snap">iskra-snap list
+sudo iskra-snap create --desc "before my experiment"</pre></div>
+
+<h2 id="updates">Updates</h2>
+<p>Updates come from Arch Linux, with a snapshot first. New kernels are signed for Secure Boot automatically. A signed Iskra package repository with tested update sets is on the way.</p>
+
+<h2 id="ai">AI</h2>
+<p>AI is <strong>off</strong> until you choose a provider in <em>Settings › AI</em>. Then the Hub, Writer, Grid, Stage and the <code>ai</code> command can use it.</p>
+<ul>
+<li><strong>Your own key:</strong> Anthropic, OpenAI, Gemini, Mistral, OpenRouter or Groq.</li>
+<li><strong>On this computer:</strong> <em>Local AI</em> downloads an engine and a small model with one click. Nothing you type leaves the computer.</li>
+<li><strong>European AI only:</strong> a switch that allows only Mistral and local models, checked before any network call.</li>
+</ul>
+<div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span><button class="btn sm js-only" data-copy="cmd-ai" style="margin-left:auto;padding:3px 10px;font-size:12px">Copy</button></div><pre id="cmd-ai">echo "Summarise this" | ai
+ai "Translate to Polish: good morning"</pre></div>
+
+<h2 id="language">Language</h2>
+<p>Iskra speaks English and Polish. The language you pick in the installer is used everywhere: the desktop, every app, and the login screen.</p>
+
+<h2 id="problems">When something breaks</h2>
+<ol>
+<li>Restart and pick the previous snapshot in the boot menu.</li>
+<li>Collect what happened, then <a href="https://github.com/dotnetmat90/iskra/issues">open an issue on GitHub</a> with the text attached:</li>
+</ol>
+<div class="terminal"><div class="bar"><span class="dots"><i></i><i></i><i></i></span><button class="btn sm js-only" data-copy="cmd-report" style="margin-left:auto;padding:3px 10px;font-size:12px">Copy</button></div><pre id="cmd-report">journalctl -b > ~/iskra-report.txt
+sudo dmesg | tail -200 >> ~/iskra-report.txt
+iskra-hw detect >> ~/iskra-report.txt</pre></div>
+
+<h2 id="faq">FAQ</h2>
+<details><summary>Is it free?</summary><div><p>Yes. The download is pay what you want, and $0 is fine. The code is MIT licensed.</p></div></details>
+<details><summary>Do I need to know Linux?</summary><div><p>No. Install, Settings, Drivers and updates all have windows. The terminal is there if you want it.</p></div></details>
+<details><summary>Can I keep Windows?</summary><div><p>Yes: choose Advanced setup and install next to it. The boot menu then lists both. Shrink Windows' partition in Windows first.</p></div></details>
+<details><summary>Does it send my data anywhere?</summary><div><p>No tracking and no telemetry. AI sends text only to the provider you chose, and only when you turn AI on.</p></div></details>
+<details><summary>Why Rust and no Qt or KDE?</summary><div><p>One toolkit, one look, fewer moving parts, and memory safety in the parts we write. The desktop idles on about 0.4 GB of RAM.</p></div></details>
+<details><summary>Which laptops work?</summary><div><p>Most UEFI PCs with Intel or AMD graphics; NVIDIA works through Iskra Drivers. A list of tested machines is being started: tell us about yours.</p></div></details>
+
+<h2 id="files">Docs as files</h2>
+<p>The technical notes behind this page, as Markdown on GitHub. Open one and use <em>Download raw file</em>, or download the whole repository.</p>
+<div class="cards two" style="margin-top:16px">
+<a class="card" href="https://github.com/dotnetmat90/iskra/blob/main/docs/INSTALL.md"><h3>INSTALL.md</h3><p>The live medium, the installer and its limits.</p></a>
+<a class="card" href="https://github.com/dotnetmat90/iskra/blob/main/docs/SECURE-BOOT.md"><h3>SECURE-BOOT.md</h3><p>shim, keys, MokManager, and how to test it.</p></a>
+<a class="card" href="https://github.com/dotnetmat90/iskra/blob/main/docs/AI.md"><h3>AI.md</h3><p>Providers, local AI, European AI only, coding agents.</p></a>
+<a class="card" href="https://github.com/dotnetmat90/iskra/blob/main/docs/ROLLBACK.md"><h3>ROLLBACK.md</h3><p>Snapshots, the boot menu and automatic fallback.</p></a>
+<a class="card" href="https://github.com/dotnetmat90/iskra/blob/main/docs/LAPTOP-CHECKLIST.md"><h3>LAPTOP-CHECKLIST.md</h3><p>What to check on a new laptop, and what to send when it fails.</p></a>
+<a class="card" href="https://github.com/dotnetmat90/iskra/archive/refs/heads/main.zip"><h3>Everything (.zip)</h3><p>The whole repository, docs included.</p></a>
+</div>
+<p style="margin-top:18px"><button class="btn sm js-only" data-print>Print or save this page as PDF</button></p>
+</article>
+</div>
+</main>
+<footer><div class="wrap">
+<div><a class="brand" href="index.html" style="margin-bottom:10px"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a><p style="font-size:14px;color:var(--text-3);max-width:340px">A calm desktop on Arch Linux, with its own Rust shell and apps. Code under the MIT licence. Early software.</p></div>
+<div><h4>Product</h4><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="download.html">Download</a></div>
+<div><h4>Learn</h4><a href="docs.html">Docs</a><a href="docs.html#secure-boot">Secure Boot</a><a href="docs.html#faq">FAQ</a></div>
+<div><h4>Project</h4><a href="https://github.com/dotnetmat90/iskra">GitHub</a><a href="support.html">Support Iskra</a><a href="pl/index.html" lang="pl">Polski</a></div>
+</div></footer>
+</body>
+</html>

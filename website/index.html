@@ -3,54 +3,108 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Iskra Linux: a calm desktop on Arch</title>
-<meta name="description" content="Iskra Linux is an Arch-based desktop with its own Rust shell and apps, and an assistant you can type or talk to. Pay what you want, or download it free.">
+<title>Iskra Linux: the calm desktop, with one spark</title>
+<meta name="description" content="Iskra Linux is an Arch-based desktop with its own Rust shell and apps: Writer, Grid and Stage for documents, snapshots before every update, Secure Boot on, and AI only when you want it.">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0C10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z' fill='%23FF7A2F'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="wrap">
-<a class="brand" href="index.html">Iskra Linux</a>
-<nav aria-label="Main">
-<a href="index.html" class="here">Home</a>
-<a href="download.html">Download</a>
-<a href="support.html">Support</a>
-</nav></div></header><main><div class="wrap">
-<div class="hero">
-<h1>A calm Linux desktop, with one spark of colour.</h1>
-<p class="lead">Iskra Linux is built on Arch Linux, with its own shell and apps written in Rust and an assistant you can type or talk to. No Qt, no KDE. It looks familiar if you come from Windows, and it keeps your recent work in front of you.</p>
-<div class="btns">
-<a class="btn primary" href="download.html">Get Iskra</a>
-<a class="btn quiet" href="download.html#get">$0, just download</a>
+<a class="brand" href="index.html"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a>
+<button class="menu" aria-expanded="false" aria-label="Menu">Menu</button>
+<nav aria-label="Main"><a href="index.html" aria-current="page">Home</a><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="docs.html">Docs</a><a href="download.html">Download</a><a href="support.html">Support</a><a class="btn sm" href="https://github.com/dotnetmat90/iskra">GitHub</a></nav>
+</div></header>
+<main id="main">
+<div class="hero"><div class="wrap"><div class="sun" aria-hidden="true"></div><div class="grid-floor" aria-hidden="true"></div>
+<span class="pill"><b>New</b> Secure Boot on · Polish and English · one-click local AI</span>
+<h1>The calm desktop,<br>with <span class="grad">one spark</span>.</h1>
+<p class="lead">Iskra Linux is Arch underneath and Rust on top: its own shell, its own office apps, snapshots before every update, and an assistant only when you ask for it.</p>
+<div class="btns"><a class="btn primary" href="download.html">Download Iskra</a><a class="btn" href="#play">Try it in your browser</a></div>
+<p class="meta">x86_64 PCs and Apple-silicon Macs (in UTM) · 7 GB live USB · MIT licence</p>
+<div id="play"><div class="frame">
+<div class="desk" id="desk" aria-label="A small, clickable Iskra desktop">
+<div class="desk-bg" style="position:absolute;inset:0"></div>
+<div class="topbar"><span>✦ Iskra</span><div class="r"><button class="rec" title="History is recording. Click to pause."><i></i> History</button><span>CPU 4%</span><span>RAM 0.4 GB</span></div></div>
+<div class="icons">
+<button data-open="writer"><span class="app-ic a-writer">W</span>Writer</button>
+<button data-open="grid"><span class="app-ic a-grid">G</span>Grid</button>
+<button data-open="stage"><span class="app-ic a-stage">S</span>Stage</button>
+<button data-open="term"><span class="app-ic a-term">&gt;_</span>Terminal</button>
+<button data-open="history"><span class="app-ic a-hist">◷</span>History</button>
 </div>
-<img src="img/desktop.webp" width="1600" height="1000" alt="The Iskra Linux desktop: a dark graphite taskbar, the Hub with recent work, and an open window">
+<div class="taskbar"><button class="hubbtn" aria-label="Open the Hub">✦</button><div class="tasks" style="display:flex;gap:6px"></div><div class="clock"></div></div>
+<noscript><div style="position:absolute;inset:0;display:grid;place-items:center;color:var(--text-2)">Turn on JavaScript to play with the desktop, or see the screenshot below.</div></noscript>
 </div>
+</div>
+<p class="desk-hint">This is a toy desktop in your browser: click the icons, drag windows, press ✦ to search. In Grid the total recalculates; in Terminal try <code>help</code>.</p></div>
+</div></div>
 
-<section>
-<h2>What is in it</h2>
-<div class="grid">
-<div class="card"><h3>Hub</h3><p>One ask bar for apps, files, commands and questions, with cards to pick up where you left off.</p></div>
-<div class="card"><h3>History</h3><p>A timeline of your day. Restore a window or a stretch of work, or pause and delete it.</p></div>
-<div class="card"><h3>Your own apps</h3><p>Writer, Photos, Player, PDF and a Windows .exe runner. Grid and Stage are on the way.</p></div>
-<div class="card"><h3>Snapshots</h3><p>A snapshot before every update, and a rollback that works from the boot menu.</p></div>
-<div class="card"><h3>AI is optional</h3><p>Nothing leaves your computer unless you add a provider. Any provider, a local model, or European AI only.</p></div>
-<div class="card"><h3>Open source</h3><p>MIT licensed. Fonts are SIL OFL 1.1.</p></div>
+<section id="features"><div class="wrap">
+<span class="eyebrow">What's inside</span>
+<h2 class="sec-h">Everything a laptop needs.<br>Nothing it doesn't.</h2>
+<p class="sec-p">The desktop idles on about 0.4 GB of RAM. No Qt, no KDE, no background clutter, and it feels familiar if you come from Windows.</p>
+<div class="cards">
+<a class="card wide" href="writer.html"><div class="ic">W</div><h3>Writer, Grid and Stage <span class="tag">Office</span></h3><p>Documents, spreadsheets and slides, written in Rust. They open Word, Excel and PowerPoint files and save them back.</p><span class="more">Meet Writer →</span></a>
+<div class="card"><div class="ic">✦</div><h3>The Hub</h3><p>One ask bar for apps, files, commands and questions, with cards that pick up where you left off.</p></div>
+<div class="card"><div class="ic">↺</div><h3>Snapshots</h3><p>A snapshot before every update. If one goes wrong, pick the one before it in the boot menu.</p></div>
+<div class="card"><div class="ic">◷</div><h3>History</h3><p>A timeline of your day. Bring a window back, or pause recording with one click.</p></div>
+<div class="card"><div class="ic">⛨</div><h3>Secure Boot on</h3><p>Trust Iskra's key once on the first start. On most PCs nothing changes in the BIOS.</p></div>
+<a class="card" href="apps.html"><div class="ic">⧉</div><h3>Windows apps</h3><p>Double-click an .exe: Iskra Run asks first, then runs it with Wine.</p><span class="more">All apps →</span></a>
+<div class="card"><div class="ic">PL</div><h3>Po polsku</h3><p>The whole system follows the language you install with.</p></div>
+<div class="card"><div class="ic">⚙</div><h3>Drivers, sorted</h3><p>Iskra Drivers picks graphics drivers for your PC, NVIDIA included.</p></div>
 </div>
-<img class="shot" src="img/apps.webp" width="1600" height="1000" alt="Iskra Photos, Player, PDF and Drivers open on the desktop">
-</section>
+<div class="frame"><img src="img/desktop.webp" width="1600" height="1000" loading="lazy" alt="The Iskra Linux desktop: a graphite taskbar, the Hub with recent work, and an open window"></div>
+</div></section>
 
-<section class="panel">
-<h2>Pay what you want</h2>
-<p>Iskra is free to download. If it is useful to you, pay $10, $20 or $30 to help it continue. Every amount buys the same download.</p>
-<div class="btns"><a class="btn" href="download.html">See the options</a></div>
-<p class="note">Early software: the arm64 image is tested in a virtual machine; x86_64 PCs are still being finished. Read <a href="download.html#before">the notes before you install</a>.</p>
-</section>
-</div></main>
+<section id="privacy"><div class="wrap split">
+<div>
+<span class="eyebrow">Privacy and AI</span>
+<h2 class="sec-h">AI is off until<br>you turn it on.</h2>
+<p class="sec-p">Nothing leaves your computer unless you choose a provider. Bring any key, run a model on this computer with one click, or keep Iskra to European AI only.</p>
+<ul class="checks">
+<li>One-click local AI: the engine and a small model download, start, and stay on this computer</li>
+<li>European AI only: Mistral or local models, checked before any network call</li>
+<li>Coding agents such as Claude Code and Codex can use the desktop's tools</li>
+<li>Your keys stay in your home folder, never in the image or a log</li>
+</ul>
+<div class="btns" style="margin-top:26px"><a class="btn" href="docs.html#ai">How AI works on Iskra</a></div>
+</div>
+<div class="terminal" aria-label="Example terminal session">
+<div class="bar"><span class="dots"><i></i><i></i><i></i></span></div>
+<pre><span class="t-p">~ ❯</span> echo "Summarise this in Polish" | ai
+<span class="t-dim">local · qwen3.5-2b · 127.0.0.1</span>
+<span class="t-ok">✓</span> Krótko: raport opisuje…
+
+<span class="t-p">~ ❯</span> iskra-snap list
+<span class="t-c">  1</span>  as installed          2026-12-18
+<span class="t-c">  2</span>  before pacman -Syu     2026-12-19
+
+<span class="t-p">~ ❯</span> mokutil --sb-state
+SecureBoot enabled</pre>
+</div>
+</div></section>
+
+<section><div class="wrap">
+<span class="eyebrow">Pay what you want</span>
+<h2 class="sec-h">Free to download. Kept alive by you.</h2>
+<p class="sec-p">Every amount gets the same download, and $0 is always fine. Money pays for test hardware, hosting and time.</p>
+<div class="btns" style="margin-top:22px"><a class="btn primary" href="download.html">Choose an amount</a><a class="btn" href="support.html">Other ways to help</a></div>
+<div class="band">
+<h2>Try it from a USB stick.</h2>
+<p>It starts straight into the desktop. Nothing on your disk changes until you press Install.</p>
+<div class="btns"><a class="btn primary" href="download.html">Download Iskra</a><a class="btn" href="docs.html#usb">How to write the stick</a></div>
+</div>
+</div></section>
+</main>
 <footer><div class="wrap">
-<span>Iskra Linux. Code under the MIT licence.</span>
-<a href="https://github.com/GITHUB-NAME-TBD/iskra">GitHub</a>
-<a href="index.html">English</a>
-<a href="pl/index.html">Polski</a>
+<div><a class="brand" href="index.html" style="margin-bottom:10px"><svg class="spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4z" fill="#FF7A2F"/></svg>Iskra Linux</a><p style="font-size:14px;color:var(--text-3);max-width:340px">A calm desktop on Arch Linux, with its own Rust shell and apps. Code under the MIT licence. Early software.</p></div>
+<div><h4>Product</h4><a href="writer.html">Writer</a><a href="apps.html">Apps</a><a href="download.html">Download</a></div>
+<div><h4>Learn</h4><a href="docs.html">Docs</a><a href="docs.html#secure-boot">Secure Boot</a><a href="docs.html#faq">FAQ</a></div>
+<div><h4>Project</h4><a href="https://github.com/dotnetmat90/iskra">GitHub</a><a href="support.html">Support Iskra</a><a href="pl/index.html" lang="pl">Polski</a></div>
 </div></footer>
 </body>
 </html>
