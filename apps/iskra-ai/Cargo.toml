@@ -14,3 +14,7 @@ toml_edit = "0.22"
 # The same HTTPS stack as iskra-agent and iskra-desktop (rustls, ring).
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 base64 = "0.22"
+# Local AI downloads (local.rs): SHA-256 from ring (already in through rustls), unpacking in Rust.
+ring = "0.17"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"

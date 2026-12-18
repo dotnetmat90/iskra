@@ -2,6 +2,7 @@
 //! sentences for a used-up quota. To the rest of the crate AI Plus is one more provider, id "plus",
 //! whose key is the sign-in token (keys.rs). `url` below is the provider's URL, for example
 //! `https://plus.example.org/v1`: the same one requests go to.
+use crate::i18n::{tr, tr_key, trf};
 use crate::{http, keys, providers, Config, Provider};
 use serde_json::{json, Value};
 
@@ -49,7 +50,7 @@ fn check_url(url: &str) -> Result<(), String> {
     if url.starts_with("https://") || providers::is_loopback(url) {
         Ok(())
     } else {
-        Err("The AI Plus address must start with https://.".into())
+        Err(tr("The AI Plus address must start with https://.").into())
     }
 }
 
@@ -59,7 +60,7 @@ fn call(url: &str, path: &str, body: Option<&Value>, token: bool) -> Result<(u16
     let mut req = ureq::http::Request::builder().method(if body.is_some() { "POST" } else { "GET" }).uri(format!("{}{path}", url.trim_end_matches('/')));
     let key = if token { keys::get(ID) } else { None };
     if token && key.is_none() {
-        return Err("Sign in to Iskra AI Plus first.".into());
+        return Err(tr("Sign in to Iskra AI Plus first.").into());
     }
     if let Some(k) = &key {
         req = req.header("authorization", format!("Bearer {k}"));
@@ -68,7 +69,7 @@ fn call(url: &str, path: &str, body: Option<&Value>, token: bool) -> Result<(u16
         req = req.header("content-type", "application/json");
     }
     let req = req.body(body.map(Value::to_string).unwrap_or_default()).map_err(|e| e.to_string())?;
-    let mut resp = http::agent().run(req).map_err(|e| format!("Could not reach Iskra AI Plus: {e}"))?;
+    let mut resp = http::agent().run(req).map_err(|e| trf("Could not reach Iskra AI Plus: {}", &[&e.to_string()]))?;
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
@@ -88,7 +89,7 @@ pub fn info(url: &str) -> Result<Info, String> {
             chat_model: text(&v["models"], "chat"),
             quick_model: text(&v["models"], "quick"),
         }),
-        (s, _) => Err(format!("Iskra AI Plus answered with error {s}.")),
+        (s, _) => Err(trf("Iskra AI Plus answered with error {}.", &[&s.to_string()])),
     }
 }
 
@@ -97,7 +98,7 @@ pub fn start(url: &str) -> Result<Device, String> {
     let (status, v) = call(url, "/device", Some(&json!({})), false)?;
     match (status, text(&v, "code"), text(&v, "url"), text(&v, "device")) {
         (200, Some(code), Some(page), Some(device)) => Ok(Device { code, url: page, device, interval: v["interval"].as_u64().unwrap_or(2).clamp(1, 30), expires_in: v["expires_in"].as_u64().unwrap_or(600) }),
-        _ => Err(format!("Iskra AI Plus could not start the sign-in (error {status}).")),
+        _ => Err(trf("Iskra AI Plus could not start the sign-in (error {}).", &[&status.to_string()])),
     }
 }
 
@@ -108,20 +109,20 @@ pub fn poll(url: &str, d: &Device) -> Result<bool, String> {
     match status {
         202 => Ok(false),
         200 => {
-            let token = text(&v, "token").ok_or("Iskra AI Plus sent no token.")?;
+            let token = text(&v, "token").ok_or(tr("Iskra AI Plus sent no token."))?;
             keys::set(ID, &token)?;
             Ok(true)
         }
-        403 => Err("This email has no active Iskra AI Plus subscription.".into()),
-        410 => Err("The sign-in link expired. Start again.".into()),
-        s => Err(format!("Iskra AI Plus answered with error {s}.")),
+        403 => Err(tr("This email has no active Iskra AI Plus subscription.").into()),
+        410 => Err(tr("The sign-in link expired. Start again.").into()),
+        s => Err(trf("Iskra AI Plus answered with error {}.", &[&s.to_string()])),
     }
 }
 
 pub fn usage(url: &str) -> Result<Usage, String> {
     let (status, v) = call(url, "/usage", None, true)?;
     if status != 200 {
-        return Err(explain(status, &v.to_string()).unwrap_or_else(|| format!("Iskra AI Plus answered with error {status}.")));
+        return Err(explain(status, &v.to_string()).unwrap_or_else(|| trf("Iskra AI Plus answered with error {}.", &[&status.to_string()])));
     }
     let n = |k: &str| v[k].as_u64().unwrap_or(0);
     Ok(Usage { month: text(&v, "month").unwrap_or_default(), tokens_used: n("tokens_used"), tokens_limit: n("tokens_limit"), audio_secs_used: n("audio_secs_used"), audio_secs_limit: n("audio_secs_limit"), resets: text(&v, "resets").unwrap_or_default() })
@@ -154,11 +155,11 @@ pub fn connect(cfg: &mut Config, url: &str, info: &Info) {
 /// With "European AI only" on, the service must say right now that it is European: what it said at
 /// sign-in may be old. Any doubt refuses.
 pub(crate) fn require_eu(p: &Provider) -> Result<(), String> {
-    let refuse = |why: &str| format!("European AI only is on: {} {why} Choose Mistral or a local model in Settings › AI.", http::name(p));
+    let refuse = |why: &'static str| trf(why, &[&http::name(p)]);
     match info(&p.url) {
         Ok(i) if i.eu => Ok(()),
-        Ok(_) => Err(refuse("is not hosted in Europe, so it is not a European provider.")),
-        Err(_) => Err(refuse("could not be checked, so it is not used.")),
+        Ok(_) => Err(refuse(tr_key("European AI only is on: {} is not hosted in Europe, so it is not a European provider. Choose Mistral or a local model in Settings › AI."))),
+        Err(_) => Err(refuse(tr_key("European AI only is on: {} could not be checked, so it is not used. Choose Mistral or a local model in Settings › AI."))),
     }
 }
 
@@ -167,12 +168,12 @@ pub(crate) fn explain(status: u16, body: &str) -> Option<String> {
     let v: Value = serde_json::from_str(body).unwrap_or_default();
     match (status, v["error"].as_str().unwrap_or_default()) {
         (402, "quota_exceeded") => {
-            let when = text(&v, "resets").map_or(String::new(), |d| format!(" (resets on {d})"));
-            Some(format!("Your AI Plus quota for this month is used up{when}. Add your own key or use a local model in Settings › AI."))
+            let when = text(&v, "resets").map_or(String::new(), |d| trf(" (resets on {})", &[&d]));
+            Some(trf("Your AI Plus quota for this month is used up{}. Add your own key or use a local model in Settings › AI.", &[&when]))
         }
-        (403, "subscription_inactive") => Some("Your Iskra AI Plus subscription is not active. Manage it in Settings › AI, or add your own key or use a local model.".into()),
-        (401, _) => Some("Iskra AI Plus did not accept this sign-in. Sign in again in Settings › AI.".into()),
-        (503, "eu_only_unavailable") => Some("European AI only is on, and Iskra AI Plus has no European provider. Choose Mistral or a local model in Settings › AI.".into()),
+        (403, "subscription_inactive") => Some(tr("Your Iskra AI Plus subscription is not active. Manage it in Settings › AI, or add your own key or use a local model.").into()),
+        (401, _) => Some(tr("Iskra AI Plus did not accept this sign-in. Sign in again in Settings › AI.").into()),
+        (503, "eu_only_unavailable") => Some(tr("European AI only is on, and Iskra AI Plus has no European provider. Choose Mistral or a local model in Settings › AI.").into()),
         _ => None,
     }
 }

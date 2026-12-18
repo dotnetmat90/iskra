@@ -1,5 +1,6 @@
 //! What Settings asks a provider: its models, a one-token test, "can this model use tools?", and
 //! which local servers are running. All go through `http::request`, like every other call.
+use crate::i18n::{tr, trf};
 use crate::{http, providers, Config, Event, Job, Provider};
 use serde_json::{json, Value};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -9,7 +10,7 @@ use std::time::Duration;
 pub fn models(cfg: &Config, p: &Provider) -> Result<Vec<String>, String> {
     let extra: &[(&str, &str)] = if p.kind == "anthropic" { &[("anthropic-version", "2026-10-21")] } else { &[] };
     let body = http::request(cfg, p, "/models", None, extra)?.text();
-    let v: Value = serde_json::from_str(&body).map_err(|_| format!("{} did not send a model list.", http::name(p)))?;
+    let v: Value = serde_json::from_str(&body).map_err(|_| trf("{} did not send a model list.", &[&http::name(p)]))?;
     // OpenAI-style {"data": [...]}; some local servers send {"models": [...]} or a bare array.
     let list = v["data"].as_array().or_else(|| v["models"].as_array()).or_else(|| v.as_array());
     let mut ids: Vec<String> = list.into_iter().flatten().filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()).or_else(|| m.as_str())).map(str::to_string).collect();
@@ -35,7 +36,7 @@ pub fn test(cfg: &Config, p: &Provider, model: &str) -> Result<(), String> {
         answered |= matches!(e, Event::Text(_));
         !answered // the first words are enough
     })?;
-    if answered { Ok(()) } else { Err("The model sent no answer.".into()) }
+    if answered { Ok(()) } else { Err(tr("The model sent no answer.").into()) }
 }
 
 /// Can this model call tools? Asks it to call a dummy tool. Err when the request itself failed.

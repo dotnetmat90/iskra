@@ -1,6 +1,7 @@
 //! The ONE function every provider request goes through: `request()`. The key leaves this crate
 //! only here, in one header, to the URL of the provider it belongs to. The client follows no
 //! redirects (a redirect could carry the key to another host), and no error string holds the key.
+use crate::i18n::{tr, trf};
 use crate::{keys, plus, providers, Config, Provider};
 use serde_json::Value;
 use std::time::Duration;
@@ -29,10 +30,10 @@ fn allowed(cfg: &Config, p: &Provider) -> Result<(), String> {
     // European AI only: refused here, in the one function every request passes through, so the
     // Hub, the apps, the terminal command and every probe all stop before any network call.
     if cfg.use_.eu_only && !p.eu_ok() {
-        return Err(format!("European AI only is on: {} is not a European provider. Choose Mistral or a local model in Settings › AI.", name(p)));
+        return Err(trf("European AI only is on: {} is not a European provider. Choose Mistral or a local model in Settings › AI.", &[&name(p)]));
     }
     if !cfg.use_.cloud && !p.is_local() {
-        return Err(format!("Cloud AI is off: {} sends data away. Turn it on in Settings › AI, or choose a model on this computer.", name(p)));
+        return Err(trf("Cloud AI is off: {} sends data away. Turn it on in Settings › AI, or choose a model on this computer.", &[&name(p)]));
     }
     Ok(())
 }
@@ -81,11 +82,11 @@ pub(crate) fn request(cfg: &Config, p: &Provider, path: &str, body: Option<&Valu
     }
     let req = req.body(body.map(Value::to_string).unwrap_or_default()).map_err(|e| clean(e.to_string()))?;
     let sent = agent.run(req);
-    let mut resp = Resp(sent.map_err(|e| clean(format!("Could not reach {}: {e}", name(p))))?);
+    let mut resp = Resp(sent.map_err(|e| clean(trf("Could not reach {}: {}", &[&name(p), &e.to_string()])))?);
     let status = resp.0.status().as_u16();
     match status {
         200 => Ok(resp),
-        300..=399 => Err(format!("{} answered with a redirect. It was not followed: a redirect could send your key to another server.", name(p))),
+        300..=399 => Err(trf("{} answered with a redirect. It was not followed: a redirect could send your key to another server.", &[&name(p)])),
         _ => {
             let body = resp.text();
             Err(clean(if p.id == plus::ID { plus::explain(status, &body) } else { None }.unwrap_or_else(|| explain(&name(p), status, &body))))
@@ -96,13 +97,13 @@ pub(crate) fn request(cfg: &Config, p: &Provider, path: &str, body: Option<&Valu
 fn explain(who: &str, status: u16, body: &str) -> String {
     let v: Value = serde_json::from_str(body).unwrap_or_default();
     let v = if v.is_array() { v[0].clone() } else { v };
-    let detail = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).unwrap_or("no details");
+    let detail = v["error"]["message"].as_str().or_else(|| v["error"].as_str()).unwrap_or(tr("no details"));
     match status {
-        401 => format!("{who} did not accept the API key. Check it in Settings › AI."),
-        402 => format!("There is a billing problem with your {who} account: {detail}"),
-        403 => format!("This {who} API key may not do this: {detail}"),
-        429 => format!("Too many requests to {who}, or your spending limit is reached: {detail}"),
-        500..=599 => format!("{who} is busy or has a problem. Try again in a moment."),
-        _ => format!("{who} answered with error {status}: {detail}"),
+        401 => trf("{} did not accept the API key. Check it in Settings › AI.", &[who]),
+        402 => trf("There is a billing problem with your {} account: {}", &[who, detail]),
+        403 => trf("This {} API key may not do this: {}", &[who, detail]),
+        429 => trf("Too many requests to {}, or your spending limit is reached: {}", &[who, detail]),
+        500..=599 => trf("{} is busy or has a problem. Try again in a moment.", &[who]),
+        _ => trf("{} answered with error {}: {}", &[who, &status.to_string(), detail]),
     }
 }

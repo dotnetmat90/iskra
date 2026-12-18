@@ -8,7 +8,9 @@ use cosmic::widget::{self, button, settings, text};
 use cosmic::Element;
 use iskra_ai::providers::{host, preset, ProviderInfo, PROVIDERS};
 use iskra_ai::agents::{self, AgentInfo, AGENTS};
-use iskra_ai::{keys, plus, probe, Config, Job, Provider};
+use iskra_ai::{keys, local, plus, probe, Config, Job, Provider};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::collections::HashMap;
 use style::Kind;
 
@@ -52,6 +54,16 @@ pub enum AiMsg {
     PlusOpen(String),
     PlusSignOut,
     PlusSignedOut,
+    // Local AI (iskra-ai local.rs): the one button, only ever from a click here.
+    /// The hardware, whether it is set up, and the free space.
+    LocalInfo(local::Hw, bool, u64),
+    LocalModel(usize),
+    LocalSetup,
+    LocalCancel,
+    LocalTick,
+    LocalDone(Result<String, (local::Step, String)>),
+    LocalRemove,
+    LocalRemoved(Result<(), String>),
 }
 
 #[derive(Default)]
@@ -81,6 +93,41 @@ pub struct State {
     plus_info: Option<plus::Info>,
     plus_device: Option<plus::Device>,
     plus_usage: Option<Result<plus::Usage, String>>,
+    local: LocalAi,
+}
+
+#[derive(Default)]
+struct LocalAi {
+    hw: local::Hw,
+    /// Index into hw.models().
+    model: usize,
+    installed: bool,
+    free: u64,
+    /// Set while the button works; shared with its thread.
+    running: Option<Arc<local::Progress>>,
+}
+
+fn local_info() -> (local::Hw, bool, u64) {
+    (local::Hw::detect(), local::installed(), local::free_space(&local::dir()).unwrap_or(0))
+}
+
+fn tick() -> Task {
+    background(|| std::thread::sleep(std::time::Duration::from_millis(500)), |()| AiMsg::LocalTick)
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.2} GB", bytes as f64 / 1e9)
+}
+
+fn step_name(s: local::Step) -> &'static str {
+    match s {
+        local::Step::Space => t("checking free space"),
+        local::Step::Engine => t("downloading the engine"),
+        local::Step::Model => t("downloading the model"),
+        local::Step::Unpack => t("unpacking"),
+        local::Step::Start => t("starting the engine"),
+        local::Step::Test => t("the test message"),
+    }
 }
 
 type Task = cosmic::app::Task<Msg>;
@@ -108,7 +155,7 @@ impl State {
             Err(e) => st.note = e,
         }
         st.plus_url = st.cfg.provider(plus::ID).map(|p| p.url.clone()).or_else(|| option_env!("ISKRA_PLUS_URL").map(String::from)).unwrap_or_default();
-        let mut tasks = vec![background(probe::local_servers, AiMsg::Locals), background(agent_states, AiMsg::Agents)];
+        let mut tasks = vec![background(probe::local_servers, AiMsg::Locals), background(agent_states, AiMsg::Agents), background(local_info, |(hw, i, f)| AiMsg::LocalInfo(hw, i, f))];
         if plus::signed_in() && st.cfg.provider(plus::ID).is_some() {
             tasks.extend(st.plus_refresh());
         }
@@ -379,6 +426,80 @@ impl State {
                 return background(move || plus::sign_out(&url), |_| AiMsg::PlusSignedOut);
             }
             AiMsg::PlusSignedOut => self.note = t("Signed out of Iskra AI Plus.").to_string(),
+            AiMsg::LocalInfo(hw, installed, free) => {
+                (self.local.hw, self.local.installed, self.local.free) = (hw, installed, free);
+            }
+            AiMsg::LocalModel(i) => self.local.model = i,
+            AiMsg::LocalSetup => {
+                let (engine, model) = match (self.local.hw.engine(), self.local.hw.models().get(self.local.model).copied()) {
+                    (Ok(e), Some(m)) if self.local.running.is_none() => (e, m),
+                    (Err(e), _) => {
+                        self.note = e;
+                        return Task::none();
+                    }
+                    _ => return Task::none(),
+                };
+                let progress = Arc::new(local::Progress::default());
+                self.local.running = Some(progress.clone());
+                return Task::batch([background(move || local::setup(engine, model, &progress), AiMsg::LocalDone), tick()]);
+            }
+            AiMsg::LocalCancel => {
+                if let Some(p) = &self.local.running {
+                    p.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            // Redraws the progress bar while the thread works.
+            AiMsg::LocalTick => {
+                if self.local.running.is_some() {
+                    return tick();
+                }
+            }
+            AiMsg::LocalDone(r) => {
+                let cancelled = self.local.running.take().is_some_and(|p| p.cancel.load(Ordering::Relaxed));
+                let refresh = background(local_info, |(hw, i, f)| AiMsg::LocalInfo(hw, i, f));
+                match r {
+                    Ok(model) => {
+                        let Some(p) = Provider::from_preset(local::PROVIDER) else { return refresh };
+                        self.cfg.providers.retain(|x| x.id != p.id);
+                        self.removed.retain(|x| *x != p.id);
+                        self.cfg.providers.push(p.clone());
+                        let value = format!("{}:{model}", p.id);
+                        self.cfg.use_.chat = Some(value.clone());
+                        self.cfg.use_.quick = Some(value.clone());
+                        self.models.insert(p.id.clone(), Ok(vec![model]));
+                        self.rebuild();
+                        self.note = match self.save() {
+                            Ok(()) => t("Local AI is ready.").to_string(),
+                            Err(e) => e,
+                        };
+                        return Task::batch([refresh, self.probe_tools(&value)]);
+                    }
+                    Err(_) if cancelled => self.note = t("Cancelled. What was downloaded is kept for next time.").to_string(),
+                    Err((step, e)) => self.note = format!("{} {}. {e}. {}", t("Failed at:"), step_name(step), t("Your AI settings were not changed.")),
+                }
+                return refresh;
+            }
+            AiMsg::LocalRemove => {
+                self.cfg.providers.retain(|p| p.id != local::PROVIDER);
+                for choice in [&mut self.cfg.use_.chat, &mut self.cfg.use_.quick] {
+                    if choice.as_deref().is_some_and(|c| c.starts_with("mistralrs:")) {
+                        *choice = None;
+                    }
+                }
+                self.models.remove(local::PROVIDER);
+                self.rebuild();
+                if let Err(e) = self.save() {
+                    self.note = e;
+                }
+                return background(local::remove, AiMsg::LocalRemoved);
+            }
+            AiMsg::LocalRemoved(r) => {
+                self.note = match r {
+                    Ok(()) => t("Local AI removed.").to_string(),
+                    Err(e) => e,
+                };
+                return background(local_info, |(hw, i, f)| AiMsg::LocalInfo(hw, i, f));
+            }
             AiMsg::Connected(id, connect, r) => {
                 match r {
                     Ok(()) => {
@@ -441,6 +562,12 @@ impl State {
             }
         }
         self.dirty = false;
+        // Another provider chosen: the local engine stops (and starts again when it is chosen).
+        // Not while the button works: its test needs the engine before ai.toml names it.
+        if self.local.installed && self.local.running.is_none() {
+            let on = local::chosen(&self.cfg);
+            std::thread::spawn(move || local::run_engine(on));
+        }
         Ok(())
     }
 
@@ -524,12 +651,8 @@ impl State {
             let control: Element<'_, Msg> = if added { text::body(t("Added")).into() } else { btn(t("Add"), Kind::Ai, Some(Msg::Ai(AiMsg::Add(info.id)))) };
             local = local.add(settings::item::builder(info.name).description(format!("{state} · {}", host(info.url))).control(control));
         }
-        local = local.add(
-            settings::item::builder(t("Install a local model"))
-                .description(t("Nothing is downloaded or started from here. See docs/AI.md for Ollama, LM Studio and mistral.rs."))
-                .control(widget::Space::new().width(1)),
-        );
         page = page.push(local);
+        page = page.push(self.local_section());
 
         // Coding agents.
         let mut coding = settings::section()
@@ -588,6 +711,44 @@ impl State {
                 ),
             );
             s = s.add(settings::item::builder(t("Sign in")).description(t("You get a code. Nothing is sent until you press the button.")).control(btn(t("Sign in"), Kind::Ai, ready.then_some(Msg::Ai(AiMsg::PlusSignIn)))));
+        }
+        s.into()
+    }
+
+    /// One button: download the engine and a model, start it, send a test message.
+    fn local_section(&self) -> Element<'_, Msg> {
+        let l = &self.local;
+        let none = || widget::Space::new().width(1);
+        let mut s = settings::section().title(t("Local AI (this computer)")).add(
+            settings::item::builder(t("Iskra downloads the engine (mistral.rs) and a model. After that your text stays on this computer."))
+                .description(t("The download comes from GitHub and Hugging Face (US companies). Nothing is downloaded until you press the button."))
+                .control(none()),
+        );
+        let (Ok(engine), Some(model)) = (l.hw.engine(), l.hw.models().get(l.model).copied()) else { return s.into() };
+        let total = engine.size + model.size;
+        if let Some(p) = &l.running {
+            let done = p.done.load(Ordering::Relaxed).min(total);
+            let state = if done == total { t("Checking and starting the engine (this can take a few minutes)").to_string() } else { format!("{} / {}", gb(done), gb(total)) };
+            let cancel = btn(t("Cancel"), Kind::Outline, Some(Msg::Ai(AiMsg::LocalCancel)));
+            s = s.add(settings::item::builder(state).control(widget::row::with_capacity(2).spacing(8).align_y(Alignment::Center).push(widget::container(widget::progress_bar::determinate_linear(done as f32 / total as f32)).width(200)).push(cancel)));
+        } else if l.installed {
+            s = s.add(settings::item::builder(t("Installed")).control(btn(t("Remove"), Kind::Danger, Some(Msg::Ai(AiMsg::LocalRemove)))));
+        } else {
+            let models = l.hw.models();
+            if models.len() > 1 {
+                let mut row = widget::row::with_capacity(models.len()).spacing(8);
+                for (i, m) in models.iter().enumerate() {
+                    let name = m.name.split("-Q4").next().unwrap_or(m.name);
+                    row = row.push(btn(name, if i == l.model { Kind::Secondary } else { Kind::Outline }, Some(Msg::Ai(AiMsg::LocalModel(i)))));
+                }
+                s = s.add(settings::item::builder(t("Model")).control(row));
+            }
+            let sizes = format!("{} {} · {} {}", t("Download:"), gb(total), t("Free space:"), gb(l.free));
+            s = s.add(
+                settings::item::builder(model.name.split("-Q4").next().unwrap_or(model.name))
+                    .description(sizes)
+                    .control(btn(t("Download and set up"), Kind::Ai, Some(Msg::Ai(AiMsg::LocalSetup)))),
+            );
         }
         s.into()
     }
@@ -731,9 +892,27 @@ const PL: &[(&str, &str)] = &[
     ("Not running", "Nie działa"),
     ("Added", "Dodano"),
     ("Add", "Dodaj"),
-    ("Install a local model", "Zainstaluj model lokalny"),
-    ("Nothing is downloaded or started from here. See docs/AI.md for Ollama, LM Studio and mistral.rs.", "Stąd nic się nie pobiera ani nie uruchamia. Ollama, LM Studio i mistral.rs opisuje docs/AI.md."),
     ("Save", "Zapisz"),
+    ("checking free space", "sprawdzanie wolnego miejsca"),
+    ("downloading the engine", "pobieranie silnika"),
+    ("downloading the model", "pobieranie modelu"),
+    ("unpacking", "rozpakowywanie"),
+    ("starting the engine", "uruchamianie silnika"),
+    ("the test message", "wiadomość testowa"),
+    ("Local AI is ready.", "Lokalne AI jest gotowe."),
+    ("Cancelled. What was downloaded is kept for next time.", "Anulowano. Pobrana część zostaje na następny raz."),
+    ("Failed at:", "Nie udało się na etapie:"),
+    ("Your AI settings were not changed.", "Ustawienia AI nie zostały zmienione."),
+    ("Local AI removed.", "Usunięto lokalne AI."),
+    ("Local AI (this computer)", "Lokalne AI (ten komputer)"),
+    ("Iskra downloads the engine (mistral.rs) and a model. After that your text stays on this computer.", "Iskra pobierze silnik (mistral.rs) i model. Potem Twój tekst zostaje na tym komputerze."),
+    ("The download comes from GitHub and Hugging Face (US companies). Nothing is downloaded until you press the button.", "Pliki pochodzą z GitHuba i Hugging Face (firmy z USA). Nic się nie pobiera, dopóki nie naciśniesz przycisku."),
+    ("Checking and starting the engine (this can take a few minutes)", "Sprawdzanie i uruchamianie silnika (może potrwać kilka minut)"),
+    ("Installed", "Zainstalowane"),
+    ("Model", "Model"),
+    ("Download:", "Do pobrania:"),
+    ("Free space:", "Wolne miejsce:"),
+    ("Download and set up", "Pobierz i skonfiguruj"),
     ("This computer", "Ten komputer"),
     ("this computer", "ten komputer"),
     ("A key is saved", "Klucz jest zapisany"),
@@ -800,7 +979,7 @@ mod tests {
     #[test]
     fn polish_covers_the_page() {
         std::env::set_var("LANG", "pl_PL.UTF-8");
-        for en in ["Cloud AI", "Providers", "Save", "Test", "Remove", "No key", "Running", "Manage subscription", "Sign out", "Used this month", "Service address", "Your code:"] {
+        for en in ["Cloud AI", "Providers", "Save", "Test", "Remove", "No key", "Running", "Manage subscription", "Sign out", "Used this month", "Service address", "Your code:", "Local AI (this computer)", "Download and set up", "Failed at:", "downloading the model"] {
             assert_ne!(t(en), en, "{en}");
         }
         std::env::remove_var("LANG");

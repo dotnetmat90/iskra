@@ -1,6 +1,7 @@
 //! OpenAI-compatible Chat Completions (OpenAI, Gemini, Mistral, OpenRouter, Groq, Ollama, LM
 //! Studio, llama.cpp, mistral.rs, vLLM). The answer is returned in Anthropic's block shape, so
 //! one history format serves both: see tools.rs for the way back.
+use crate::i18n::{tr, trf};
 use crate::{http, tools, Config, Event, Provider, Stop};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ pub(crate) fn read_stream(input: impl BufRead, on: &mut dyn FnMut(Event) -> bool
     let mut calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new(); // index -> id, name, arguments
     let (mut finish, mut done) = (None, false);
     for line in input.lines() {
-        let line = line.map_err(|e| format!("The connection was lost: {e}"))?;
+        let line = line.map_err(|e| trf("The connection was lost: {}", &[&e.to_string()]))?;
         let Some(data) = line.strip_prefix("data:") else { continue };
         let data = data.trim();
         if data == "[DONE]" {
@@ -29,7 +30,7 @@ pub(crate) fn read_stream(input: impl BufRead, on: &mut dyn FnMut(Event) -> bool
         }
         let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
         if let Some(e) = chunk.get("error") {
-            return Err(format!("The provider stopped with an error: {}", e["message"].as_str().or_else(|| e.as_str()).unwrap_or("unknown error")));
+            return Err(trf("The provider stopped with an error: {}", &[e["message"].as_str().or_else(|| e.as_str()).unwrap_or(tr("unknown error"))]));
         }
         let choice = &chunk["choices"][0];
         if let Some(t) = choice["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
@@ -54,7 +55,7 @@ pub(crate) fn read_stream(input: impl BufRead, on: &mut dyn FnMut(Event) -> bool
     }
     // Some local servers close the stream without [DONE]; a finish reason is enough then.
     if finish.is_none() && !done {
-        return Err("The connection closed before the answer was finished.".into());
+        return Err(tr("The connection closed before the answer was finished.").into());
     }
     let blocks = blocks(&text, calls);
     for b in blocks.iter().filter(|b| b["type"] == "tool_use" && b.get("bad_input").is_none()) {

@@ -1,15 +1,18 @@
 //! Iskra's one AI client: the config (~/.config/iskra/ai.toml, no secrets), the keys, the
 //! providers and the two wire formats. No UI and no async runtime. See docs/AI.md.
+mod i18n;
 pub mod agents;
 mod anthropic;
 mod http;
 pub mod keys;
+pub mod local;
 mod openai;
 pub mod plus;
 pub mod probe;
 pub mod providers;
 pub mod tools;
 
+use i18n::{tr, trf};
 use providers::{is_loopback, preset};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -177,16 +180,16 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         for p in &self.providers {
             if !keys::valid_id(&p.id) {
-                return Err(format!("bad provider id {:?}", p.id));
+                return Err(trf("bad provider id {}", &[&format!("{:?}", p.id)]));
             }
             if !matches!(p.kind.as_str(), "anthropic" | "openai") {
-                return Err(format!("{}: unknown kind {:?}", p.id, p.kind));
+                return Err(trf("{}: unknown kind {}", &[&p.id, &format!("{:?}", p.kind)]));
             }
             if p.id == plus::ID && !(p.url.starts_with("https://") || is_loopback(&p.url)) {
-                return Err(format!("{}: the sign-in token only goes to an https address", p.id));
+                return Err(trf("{}: the sign-in token only goes to an https address", &[&p.id]));
             }
             if p.local && !is_loopback(&p.url) {
-                return Err(format!("{}: marked local, but {} is not a loopback address", p.id, providers::host(&p.url)));
+                return Err(trf("{}: marked local, but {} is not a loopback address", &[&p.id, &providers::host(&p.url)]));
             }
         }
         Ok(())
@@ -224,7 +227,7 @@ impl Config {
                 "jpg" | "jpeg" => "image/jpeg",
                 "webp" => "image/webp",
                 "gif" => "image/gif",
-                _ => return Err(format!("{}: only PNG, JPEG, WebP and GIF images", path.display())),
+                _ => return Err(trf("{}: only PNG, JPEG, WebP and GIF images", &[&path.display().to_string()])),
             };
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -248,8 +251,8 @@ impl Config {
             true
         })?;
         match stop {
-            Stop::Refused => return Err("The model declined this request.".into()),
-            Stop::MaxTokens => return Err("The answer reached its length limit.".into()),
+            Stop::Refused => return Err(tr("The model declined this request.").into()),
+            Stop::MaxTokens => return Err(tr("The answer reached its length limit.").into()),
             _ => {}
         }
         let parsed = if want_json { parse_json(&out) } else { Value::Null };

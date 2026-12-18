@@ -1,6 +1,7 @@
 //! Anthropic's Messages API: the request, and the server-sent events as `Event`s. The answer's
 //! blocks (thinking with its signature, text, tool calls) are returned as the API wants them back:
 //! Opus rejects a history whose thinking was edited.
+use crate::i18n::{tr, trf};
 use crate::{http, Config, Event, Job, Provider, Stop};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -38,7 +39,7 @@ pub(crate) fn read_stream(input: impl BufRead, on: &mut dyn FnMut(Event) -> bool
     let mut json_input: Vec<String> = Vec::new();
     let (mut stop, mut done) = (None, false);
     for line in input.lines() {
-        let line = line.map_err(|e| format!("The connection was lost: {e}"))?;
+        let line = line.map_err(|e| trf("The connection was lost: {}", &[&e.to_string()]))?;
         let Some(data) = line.strip_prefix("data:") else { continue };
         let Ok(event) = serde_json::from_str::<Value>(data.trim()) else { continue };
         let i = event["index"].as_u64().unwrap_or(0) as usize;
@@ -90,7 +91,7 @@ pub(crate) fn read_stream(input: impl BufRead, on: &mut dyn FnMut(Event) -> bool
                 }
             }
             // Errors can also come after a good start (an overloaded server, say).
-            Some("error") => return Err(format!("The provider stopped with an error: {}", event["error"]["message"].as_str().unwrap_or("unknown error"))),
+            Some("error") => return Err(trf("The provider stopped with an error: {}", &[event["error"]["message"].as_str().unwrap_or(tr("unknown error"))])),
             Some("message_stop") => {
                 done = true;
                 break;
@@ -99,7 +100,7 @@ pub(crate) fn read_stream(input: impl BufRead, on: &mut dyn FnMut(Event) -> bool
         }
     }
     let Some(stop) = stop.filter(|_| done) else {
-        return Err("The connection closed before the answer was finished.".into());
+        return Err(tr("The connection closed before the answer was finished.").into());
     };
     on(Event::Done(stop));
     Ok(blocks)

@@ -2,6 +2,7 @@
 //! the same, in ~/.config/iskra/ai-plus-token). Nothing else in Iskra
 //! reads or writes a key file. A key never goes into ai.toml, a log, a command line or another
 //! program's config.
+use crate::i18n::{tr, trf};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ fn file(id: &str) -> Result<PathBuf, String> {
     if id == "plus" {
         return Ok(plus_token_path());
     }
-    if valid_id(id) { Ok(dir().join(id)) } else { Err(format!("bad provider id {id:?}")) }
+    if valid_id(id) { Ok(dir().join(id)) } else { Err(trf("bad provider id {}", &[&format!("{id:?}")])) }
 }
 
 /// Writes `bytes` to `path` with mode 0600 from the first byte (a temp file, then a rename, so an
@@ -67,7 +68,7 @@ pub fn set(id: &str, key: &str) -> Result<(), String> {
     let path = file(id)?;
     let key = key.trim();
     if key.is_empty() || key.contains(['\n', '\r']) {
-        return Err("The key is empty or has more than one line.".into());
+        return Err(tr("The key is empty or has more than one line.").into());
     }
     let d = path.parent().map(Path::to_path_buf).unwrap_or_else(dir);
     std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;

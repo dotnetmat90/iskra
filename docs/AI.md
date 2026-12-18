@@ -4,6 +4,34 @@ Written 2026-12-09. Status: **done** for P3 (T3.1 to T3.8 and this page; the ins
 T3.9, comes after P1). Tasks are in docs/SONNET-PLAN.md, phase P3. The section "Where it stands" below
 is the starting point, from before P3; "What differs from the design" lists where the code went another way.
 
+## Local AI, one click (D6: downloaded on request, nothing in the image)
+
+Settings › AI › "Local AI (this computer)" shows the download size and free space; one button
+downloads mistral.rs and a model, starts the engine, sends one test message and only then makes
+`mistralrs:<model>` the assistant and the quick model. A failed step is named and the AI settings
+stay as they were. Code: `apps/iskra-ai/src/local.rs`; only the Settings button calls it (there is
+no agent tool).
+
+- **Files:** one pinned table in local.rs (URL, size, SHA-256). Size and hash are checked before a
+  file is unpacked, made executable or run; a mismatch deletes it.
+  - Engine: mistral.rs v0.9.5 (MIT). CPU build (x86_64; aarch64 ARMv8.0), or the CUDA 12.8 build on
+    x86_64 with an NVIDIA card of compute capability 8.0, 8.6, 8.9, 9.0, 10.0 or 12.0 (Ampere or
+    newer).
+  - Model: Qwen3.5-2B Q4_K_M (1.28 GB, Apache 2.0), the default. Qwen3.5-4B (2.74 GB) is offered
+    with 12 GB of RAM (MemTotal of 11 GiB or more) or one of those NVIDIA cards with about 6 GB.
+- **Download:** its own path, not the provider gate (which follows no redirect): HTTPS only, hosts
+  github.com, release-assets.githubusercontent.com, objects.githubusercontent.com, huggingface.co
+  and `*.hf.co`. Resumable `.part` files in `~/.local/share/iskra/ai/`; free space is checked first
+  (the files, four times the engine archive for unpacking, 500 MB). These are US companies, also
+  with "European AI only" on, and the card says so. No text is sent in a download.
+- **Engine:** `~/.config/systemd/user/iskra-local-ai.service`, on `127.0.0.1:1235` only. It is
+  local, so allowed with "European AI only". Choosing another provider and saving stops it; Remove
+  stops it and deletes the unit and the files.
+- **Not tested yet with the real files:** the archive's layout; whether the engine loads this GGUF
+  by itself or also fetches the original tokenizer and config from Hugging Face on first start (then
+  those must join the pinned table); the CUDA build's libraries; a real answer, Polish, tool
+  calling, RAM use and speed.
+
 ## What differs from the design
 
 - **`stream()` returns the answer's content blocks**, in Anthropic's shape (thinking with its

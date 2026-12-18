@@ -8,10 +8,12 @@
 
 mod about;
 mod ai;
+mod i18n;
 #[path = "../../iskra-photos/src/style.rs"]
 mod style;
 
 use cosmic::app::Task;
+use i18n::{tr, tr_any};
 use cosmic::cosmic_config::CosmicConfigEntry;
 use cosmic::cosmic_theme::palette::Srgb;
 use cosmic::cosmic_theme::{Theme, ThemeBuilder, ThemeMode};
@@ -103,12 +105,12 @@ impl cosmic::Application for Ui {
         // `iskra-settings history` etc. opens that page (the Hub's search, History's Privacy).
         let first = std::env::args().nth(1).unwrap_or_default();
         for (label, page, word) in [
-            ("Appearance", Page::Appearance, "appearance"),
-            ("History and privacy", Page::History, "history"),
-            ("Drivers", Page::Drivers, "drivers"),
-            ("Updates and snapshots", Page::Updates, "updates"),
-            ("AI", Page::Ai, "ai"),
-            ("About", Page::About, "about"),
+            (tr("Appearance"), Page::Appearance, "appearance"),
+            (tr("History and privacy"), Page::History, "history"),
+            (tr("Drivers"), Page::Drivers, "drivers"),
+            (tr("Updates and snapshots"), Page::Updates, "updates"),
+            (tr("AI"), Page::Ai, "ai"),
+            (tr("About"), Page::About, "about"),
         ] {
             let item = nav.insert().text(label).data(page);
             if word == first || (first.is_empty() && page == Page::Appearance) {
@@ -132,8 +134,8 @@ impl cosmic::Application for Ui {
             status: String::new(),
             ai,
         };
-        ui.set_header_title("Settings".into());
-        let title = ui.core.main_window_id().map(|id| ui.set_window_title("Settings".into(), id));
+        ui.set_header_title(tr("Settings").into());
+        let title = ui.core.main_window_id().map(|id| ui.set_window_title(tr("Settings").into(), id));
         (ui, Task::batch([title.unwrap_or_else(Task::none), ai_task]))
     }
 
@@ -170,12 +172,12 @@ impl cosmic::Application for Ui {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
                 let (from, to) = (format!("from={}", now - 3_600_000), format!("to={now}"));
                 self.status = match agent(&["history_delete", &from, &to]) {
-                    Ok(_) => "Deleted the last hour of history.".into(),
+                    Ok(_) => tr("Deleted the last hour of history.").into(),
                     Err(e) => e,
                 };
             }
-            Msg::Snapshot => return self.background(&["iskra-snap", "create", "--desc", "from Settings", "--json"], "Snapshot taken."),
-            Msg::Update => return self.background(&["pacman", "-Syu", "--noconfirm"], "Up to date."),
+            Msg::Snapshot => return self.background(&["iskra-snap", "create", "--desc", "from Settings", "--json"], tr("Snapshot taken.")),
+            Msg::Update => return self.background(&["pacman", "-Syu", "--noconfirm"], tr("Up to date.")),
             Msg::Done(s) => {
                 self.busy = false;
                 self.status = s;
@@ -212,26 +214,26 @@ impl cosmic::Application for Ui {
 impl Ui {
     fn appearance(&self) -> Col<'_> {
         let look = settings::section()
-            .title("Look")
-            .add(settings::item::builder("Dark").radio(Mode::Dark, Some(self.mode), Msg::Mode))
-            .add(settings::item::builder("Light").radio(Mode::Light, Some(self.mode), Msg::Mode))
+            .title(tr("Look"))
+            .add(settings::item::builder(tr("Dark")).radio(Mode::Dark, Some(self.mode), Msg::Mode))
+            .add(settings::item::builder(tr("Light")).radio(Mode::Light, Some(self.mode), Msg::Mode))
             .add(
-                settings::item::builder("Follow time of day")
-                    .description("Light from 7:00, dark from 19:00")
+                settings::item::builder(tr("Follow time of day"))
+                    .description(tr("Light from 7:00, dark from 19:00"))
                     .radio(Mode::Auto, Some(self.mode), Msg::Mode),
             );
-        let mut display = settings::section().title("Display");
+        let mut display = settings::section().title(tr("Display"));
         display = match &self.output {
             Some(o) => display.add(
-                settings::item::builder("Scale")
+                settings::item::builder(tr("Scale"))
                     .description(format!("{} · {}×{}", o.name, o.size.0, o.size.1))
                     .control(widget::dropdown(&SCALE_LABELS, self.scale, Msg::Scale)),
             ),
-            None => display.add(settings::item::builder("Scale").description("No display found").control(widget::Space::new().width(1))),
+            None => display.add(settings::item::builder(tr("Scale")).description(tr("No display found")).control(widget::Space::new().width(1))),
         };
         // ponytail: no blur or reduce motion: cosmic-comp 1.12 has neither setting. Add them when it does.
         Col::new()
-            .push(text::title2("Appearance"))
+            .push(text::title2(tr("Appearance")))
             .push(look)
             .push(display)
             .push(more())
@@ -239,63 +241,58 @@ impl Ui {
 
     fn history(&self) -> Col<'_> {
         let rec = settings::section()
-            .title("Recording")
+            .title(tr("Recording"))
             .add(
-                settings::item::builder("Remember my windows")
-                    .description("History keeps a picture and the state of each window you use, on this computer only.")
+                settings::item::builder(tr("Remember my windows"))
+                    .description(tr("History keeps a picture and the state of each window you use, on this computer only."))
                     .toggler(!self.paused, |on| Msg::Pause(!on)),
             )
-            .add(settings::item::builder("Status").control(text::body(match (self.paused, polish()) {
-                (true, false) => "Paused",
-                (false, false) => "Recording",
-                (true, true) => "Wstrzymana",
-                (false, true) => "Zapisywana",
-            })))
+            .add(settings::item::builder(tr("Status")).control(text::body(if self.paused { tr("Paused") } else { tr("Recording") })))
             .add(
-                settings::item::builder("Delete the last hour")
-                    .control(button::destructive("Delete").on_press(Msg::DeleteHour)),
+                settings::item::builder(tr("Delete the last hour"))
+                    .control(button::destructive(tr("Delete")).on_press(Msg::DeleteHour)),
             )
-            .add(settings::item::builder("Open History").control(button::standard("Open").on_press(Msg::Open("iskra-history show"))));
-        Col::new().push(text::title2("History and privacy")).push(rec)
+            .add(settings::item::builder(tr("Open History")).control(button::standard(tr("Open")).on_press(Msg::Open("iskra-history show"))));
+        Col::new().push(text::title2(tr("History and privacy"))).push(rec)
     }
 
     fn drivers(&self) -> Col<'_> {
-        let s = settings::section().title("Graphics").add(
-            settings::item::builder("Graphics drivers")
-                .description("Which driver your GPU uses: NVIDIA's or the open-source one.")
-                .control(button::standard("Open Drivers").on_press(Msg::Open("iskra-hw"))),
+        let s = settings::section().title(tr("Graphics")).add(
+            settings::item::builder(tr("Graphics drivers"))
+                .description(tr("Which driver your GPU uses: NVIDIA's or the open-source one."))
+                .control(button::standard(tr("Open Drivers")).on_press(Msg::Open("iskra-hw"))),
         );
-        Col::new().push(text::title2("Drivers")).push(s)
+        Col::new().push(text::title2(tr("Drivers"))).push(s)
     }
 
     fn updates(&self) -> Col<'_> {
-        let busy = |l: &'static str| if self.busy { "Working…" } else { l };
+        let busy = |l: &'static str| if self.busy { tr("Working…") } else { l };
         let mut s = settings::section()
-            .title("Updates")
+            .title(tr("Updates"))
             .add(
-                settings::item::builder("Update the system")
-                    .description("A snapshot is taken first, so an update can be rolled back from the boot menu.")
-                    .control(button::suggested(busy("Update now")).on_press_maybe((!self.busy).then_some(Msg::Update))),
+                settings::item::builder(tr("Update the system"))
+                    .description(tr("A snapshot is taken first, so an update can be rolled back from the boot menu."))
+                    .control(button::suggested(busy(tr("Update now"))).on_press_maybe((!self.busy).then_some(Msg::Update))),
             );
         s = s.add(
-            settings::item::builder("Snapshot now")
-                .description("Keep the system as it is now.")
-                .control(button::standard(busy("Take snapshot")).on_press_maybe((!self.busy).then_some(Msg::Snapshot))),
+            settings::item::builder(tr("Snapshot now"))
+                .description(tr("Keep the system as it is now."))
+                .control(button::standard(busy(tr("Take snapshot"))).on_press_maybe((!self.busy).then_some(Msg::Snapshot))),
         );
-        let mut list = settings::section().title("Snapshots");
+        let mut list = settings::section().title(tr("Snapshots"));
         for snap in self.snapshots.iter().take(12) {
             let kind = snap["kind"].as_str().unwrap_or("");
             let what = snap["description"].as_str().filter(|d| !d.is_empty()).unwrap_or(kind);
             list = list.add(
-                settings::item::builder(what.to_string())
-                    .description(format!("#{} · {} · {kind}", snap["id"], snap["when"].as_str().unwrap_or("")))
+                settings::item::builder(tr_any(what).to_string())
+                    .description(format!("#{} · {} · {}", snap["id"], snap["when"].as_str().unwrap_or(""), tr_any(kind)))
                     .control(widget::Space::new().width(1)),
             );
         }
         if self.snapshots.is_empty() {
-            list = list.add(settings::item::builder("No snapshots yet").control(widget::Space::new().width(1)));
+            list = list.add(settings::item::builder(tr("No snapshots yet")).control(widget::Space::new().width(1)));
         }
-        Col::new().push(text::title2("Updates and snapshots")).push(s).push(list)
+        Col::new().push(text::title2(tr("Updates and snapshots"))).push(s).push(list)
     }
 
     /// Runs a command as root (pkexec) off the UI thread; `done` is shown when it succeeds.
@@ -309,21 +306,21 @@ impl Ui {
                 Ok(o) if o.status.success() => done.to_string(),
                 Ok(o) => {
                     let err = String::from_utf8_lossy(&o.stderr);
-                    err.lines().last().map_or_else(|| "Not authorized.".to_string(), str::to_string)
+                    err.lines().last().map_or_else(|| tr("Not authorized.").to_string(), str::to_string)
                 }
                 Err(e) => format!("pkexec: {e}"),
             };
             let _ = tx.send(r);
         });
-        cosmic::task::future(async move { Msg::Done(rx.await.unwrap_or_else(|_| "Stopped.".into())) })
+        cosmic::task::future(async move { Msg::Done(rx.await.unwrap_or_else(|_| tr("Stopped.").into())) })
     }
 }
 
 fn more<'a>() -> Element<'a, Msg> {
     settings::section()
         .add(
-            settings::item::builder("More settings")
-                .description("Displays, Wi-Fi, Bluetooth, sound, keyboard, users")
+            settings::item::builder(tr("More settings"))
+                .description(tr("Displays, Wi-Fi, Bluetooth, sound, keyboard, users"))
                 .control(button::standard("COSMIC Settings").on_press(Msg::Open("cosmic-settings"))),
         )
         .into()
@@ -462,9 +459,4 @@ mod tests {
         let o = o.unwrap();
         assert_eq!((o.name.as_str(), o.size, o.refresh.as_str(), s), ("Virtual-1", (2560, 1600), "60.000", Some(4)));
     }
-}
-
-/// Polish when the session's locale is.
-fn polish() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).is_some_and(|v| v.starts_with("pl"))
 }

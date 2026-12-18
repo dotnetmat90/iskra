@@ -5,6 +5,7 @@
 //! own `mcp add` where it has one, otherwise by parsing the agent's config file and writing it
 //! back with only that entry changed, after a `.bak` copy. A key is never written into an agent's
 //! config: "Use my Iskra key" passes it in the environment, and only when Iskra starts the agent.
+use crate::i18n::{tr, trf};
 use crate::{keys, providers, Config};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -121,7 +122,7 @@ pub fn edit_file(a: &AgentInfo, add: bool, path: &Path) -> Result<(), String> {
         Reg::Json { key, shape, .. } => edit_json(&text, key, shape, add)?,
         Reg::Toml { table, .. } => edit_toml(&text, table, add)?,
         Reg::Yaml { key, .. } => edit_yaml(&text, key, add),
-        Reg::Cli { .. } => return Err("this agent is connected with its own command".into()),
+        Reg::Cli { .. } => return Err(tr("this agent is connected with its own command").into()),
     };
     if old.as_deref() == Some(new.as_str()) {
         return Ok(());
@@ -142,15 +143,15 @@ fn read_json(path: &Path) -> Result<Value, String> {
 }
 
 fn edit_json(text: &str, key: &str, shape: Shape, add: bool) -> Result<String, String> {
-    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| format!("The config is not valid JSON ({e}); it was left as it is."))? };
-    let root = v.as_object_mut().ok_or("The config is not a JSON object; it was left as it is.")?;
+    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| trf("The config is not valid JSON ({}); it was left as it is.", &[&e.to_string()]))? };
+    let root = v.as_object_mut().ok_or(tr("The config is not a JSON object; it was left as it is."))?;
     if add {
         let entry = match shape {
             Shape::Command => json!({"command": "iskra-agent", "args": ["mcp"]}),
             Shape::Opencode => json!({"type": "local", "command": ["iskra-agent", "mcp"], "enabled": true}),
         };
         let group = root.entry(key).or_insert_with(|| json!({}));
-        group.as_object_mut().ok_or_else(|| format!("\"{key}\" is not an object; the config was left as it is."))?.insert("iskra".into(), entry);
+        group.as_object_mut().ok_or_else(|| trf("\"{}\" is not an object; the config was left as it is.", &[key]))?.insert("iskra".into(), entry);
     } else if let Some(g) = root.get_mut(key).and_then(Value::as_object_mut) {
         g.shift_remove("iskra");
     }
@@ -159,7 +160,7 @@ fn edit_json(text: &str, key: &str, shape: Shape, add: bool) -> Result<String, S
 
 fn edit_toml(text: &str, table: &str, add: bool) -> Result<String, String> {
     use toml_edit::{value, Array, DocumentMut, Item, Table};
-    let mut doc: DocumentMut = text.parse().map_err(|e| format!("The config is not valid TOML ({e}); it was left as it is."))?;
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| trf("The config is not valid TOML ({}); it was left as it is.", &[&e.to_string()]))?;
     if add {
         let mut entry = Table::new();
         entry["command"] = value("iskra-agent");
@@ -171,7 +172,7 @@ fn edit_toml(text: &str, table: &str, add: bool) -> Result<String, String> {
             t.set_implicit(true);
             Item::Table(t)
         });
-        group.as_table_mut().ok_or_else(|| format!("\"{table}\" is not a table; the config was left as it is."))?.insert("iskra", Item::Table(entry));
+        group.as_table_mut().ok_or_else(|| trf("\"{}\" is not a table; the config was left as it is.", &[table]))?.insert("iskra", Item::Table(entry));
     } else if let Some(g) = doc.get_mut(table).and_then(Item::as_table_mut) {
         g.remove("iskra");
     }
