@@ -551,6 +551,46 @@ github.com/rhboot/shim-review:
 - **Limits to write in docs/INSTALL.md:** some newer PCs block third-party Linux loaders until
   "Allow Microsoft 3rd-party UEFI CA" is switched on in the BIOS.
 
+### TR.7 Iskra Backup: Time Machine-style, to a USB disk or any storage (asked 2026-12-18)
+
+The hourly `/home` snapshots are on the same disk, so they are not backups (PLAN.md section 5). The
+release checklist (TR.5) needs a tested restore.
+
+- **Engine:** **rustic** (Rust, Apache-2.0/MIT, the restic repository format). The data is
+  encrypted on the PC before it leaves, deduplicated and compressed with zstd. Do not write a
+  backup format. restic itself is Go, and rclone is Go: do not ship either. Package rustic in the
+  Iskra repository (TR.2) if Arch's main repositories do not have it.
+- **Targets (one list in Settings › Backup):**
+  - a USB disk, used automatically when plugged in;
+  - SFTP, which covers a **Hetzner Storage Box**, a NAS or any server;
+  - S3-compatible storage: AWS S3, Hetzner Object Storage, Backblaze B2, Wasabi, MinIO;
+  - a restic REST server;
+  - **Iskra Cloud Backup** (D12), the same repository format on Iskra's servers.
+  rustic reaches these through OpenDAL (Rust), so each target is configuration, not code.
+- **Light on the PC (a hard requirement):**
+  - runs as a systemd service with `Nice=19`, `IOSchedulingClass=idle` and `CPUQuota=25%`;
+  - waits while on battery below 40%, on a metered connection, or in a full-screen app or call;
+  - reads from the newest read-only `/home` snapshot, so it never locks or races open files;
+  - only new or changed chunks are sent after the first backup;
+  - upload speed can be limited, and the default is "leave half the line free";
+  - Accept, measured: while the backup runs, a Writer edit and a 1080p video stay smooth, and the
+    CPU stays under the quota.
+- **Keep:** hourly for 24 hours, daily for 30 days, weekly for a year, and on a USB disk weekly until
+  it is full. The oldest backups go first.
+- **Keys:** the repository password is made by Iskra and kept in the user's keyring, and it is
+  shown once as a recovery code to print or write down. Without it, nobody can restore, Iskra
+  included. Target logins go to the keyring too, never to a file in `/home` in plain text.
+- **Restore:**
+  - P13 Rewind's timeline shows the snapshots and the backups together, marked "on this PC" or
+    "on Storage Box";
+  - restore a file, a folder or everything;
+  - the installer offers **Restore from backup** (shared with P10 Ghost Move).
+- **Files:** `apps/iskra-backup` (the rustic glue and the service, with no window), a Settings page
+  `apps/iskra-settings` › Backup, and the timeline in P13.
+- **Accept:** in a VM: back up to a USB image, to an SFTP container and to a MinIO container. Wipe
+  the VM, install with Restore from backup, and every file matches by checksum. A backup with a
+  wrong password or a damaged chunk fails loudly, never silently.
+
 ### ☑ CHECKPOINT R (Opus, then the user)
 
 Opus reads the update path and key handling line by line and runs the TR.2 update test. The user
@@ -1808,6 +1848,77 @@ cloud, no internet; the files never leave the room.
 **☑ CHECKPOINT DROP (Opus, then the user):** the safety review, then the user sends both ways with
 their own iPhone and an Android phone, 100 photos and one 2 GB video, and reports the speed.
 
+---
+
+## P16. Iskra Pro: certainty and help, never features held back (asked 2026-12-18)
+
+**The pitch:** "Iskra will work on *your* PC, and if it doesn't, a person fixes it." Iskra is GPL,
+so a Pro image may be shared like any other: what is sold is the testing, the guarantee and
+people's time. **Free Iskra stays complete.** Nothing that works in free Iskra moves behind Pro.
+
+**Needs:** ☑ B, ☑ R, TR.6 Secure Boot, TR.7 Backup, the signed repository (TR.2), and HARDWARE.md
+(TR.4). The subscription parts need a company and billing (D8, D13).
+
+### T16.1 Iskra Scanner (free; it is where the sales come from)
+
+- **What:** a small Windows `.exe` in Rust, with no installer. It reads the hardware IDs (PCI, USB,
+  ACPI: Wi-Fi, GPU, sound, touchpad, webcam, fingerprint reader) and the firmware state (Secure
+  Boot, "Allow Microsoft 3rd-party UEFI CA" if it can be read, BitLocker, RAID/VMD storage mode,
+  free disk space).
+- **Report:** one page, for each device ✅ works / ⚠️ works with a limit (said plainly) / ❌ does
+  not work, plus the steps before installing (for example "suspend BitLocker", "switch VMD off").
+  It ends with **Get Iskra for this PC** (free) and **Iskra Pro for this PC** (paid).
+- **Data:** the compatibility database is built from HARDWARE.md and from the live stick's own
+  scan (the same code, run on Linux). Scans are sent only with the user's yes, and only the device
+  IDs and the model name, never a serial number or a user name.
+- **Files:** `apps/iskra-scanner` (one crate, built for `x86_64-pc-windows-gnu` and for Linux),
+  `data/hardware.toml`.
+- **Accept:** run on 3 real Windows PCs (one with VMD, one with BitLocker); every ✅ device works
+  after an install, and every ❌ is a real failure.
+
+### T16.2 Pro Stick: an image tested for that model, with a guarantee
+
+- **What:** the buyer gives the scanner's report (or their model). They get an image tested on
+  that model, with its firmware files and known fixes (Wi-Fi, NVIDIA, Intel IPU webcams, sound,
+  suspend) and power settings tuned for it. Sold as a download or a pre-flashed USB stick.
+- **Guarantee:** if a ✅ or ⚠️ device does not work as the report said, Iskra fixes it or refunds.
+  Sold only to PCs the scanner rated ✅ or ⚠️; ❌ PCs are told so and not sold to.
+- **Files:** `linux/profiles/<model>.toml` (packages, kernel options, firmware, power profile) read
+  by `build-image.sh`; one profile per tested model in HARDWARE.md.
+- **Accept:** a profile for the test Vivobook builds, installs and passes LAPTOP-CHECKLIST.md.
+
+### T16.3 Install sessions and support (people's time)
+
+- **Install session:** a booked video call or remote session: install together, move files
+  (Ghost Move, P10), set up apps. One-off.
+- **Pro support:** chat and e-mail with a reply within 24 hours (working days), and priority for
+  bugs on the buyer's hardware.
+- **Remote help:** a **Get help** button in Settings starts a session only when the user clicks
+  it, shows a one-time code to read out, shows a red bar while someone is connected, and ends on
+  one click. **Never a standing service or a backdoor.** Use RustDesk's Rust client code with
+  Iskra's own relay server; no access without the code.
+- **Files:** `apps/iskra-settings` › Help, the relay's config in `services/`.
+- **Accept:** a VM session: the code is needed, the bar shows, End closes it, and after a reboot
+  nothing listens.
+
+### T16.4 The Pro subscription bundle
+
+- Pro support (T16.3) and remote help
+- Iskra Cloud Backup with a storage plan (TR.7, D12)
+- Iskra AI Plus (P9), once it is deployed
+- a Pro update channel: updates tested on the buyer's model before they arrive
+- **Later, for offices and schools:** a list of machines, policies (updates, backup), invoices
+  (faktura VAT). This comes only when there are reference users (section 9, route 5).
+
+### T16.5 Pro Laptop
+
+A refurbished laptop of a model in HARDWARE.md, Iskra preinstalled with its T16.2 profile, Pro for
+one year, and a rescue stick with its image (section 9, route 2: warranty and returns need local
+legal advice first).
+
+**☑ CHECKPOINT PRO (Opus, then the user):** a review of the scanner's data sent, the remote help's
+security and the guarantee's wording; the user sets prices (D13) and decides the launch.
+
 ## 7. Decisions for the user
 
 Until the user answers, the default is **don't build it**. As of 2026-12-17 only D6 is answered.
@@ -1826,6 +1937,8 @@ video playback loses users on its first day.
 | D8 | **Price of AI Plus, and which billing provider** | $8, $10 or $12 a month; Lemon Squeezy or Paddle | The user's call; it does not block P9's code |
 | D9 | **Local voice out (P11)** needs a text-to-speech engine. The good small ones (Piper, Kokoro) run on onnxruntime (C++) | (a) text-only answers; (b) allow one C++ exception for TTS, as Chromium; (c) a candle (pure Rust) port of a small TTS model, which is more work | (a) for the first release, then (c) if voice answers prove wanted |
 | D11 | **A local model on the live stick** for the smart installer's explanations (P14) | (a) none: the rules and fixed sentences only; (b) Qwen3.5-2B on the stick (+1.3 GB, the stick needs 16 GB) | (a) first: the rules make the installer smart, the model only adds chat |
+| D12 | **Iskra Cloud Backup:** run our own backup service? | (a) no: users bring their own storage (TR.7 covers that); (b) a thin service on Hetzner: Storage Boxes or Object Storage behind one Iskra login, sold as storage plans | (b) after ☑ R. The data is encrypted on the PC, so Iskra can never read it, and Hetzner costs about €2–4 per TB a month. Plans such as 100 GB for 9 zł and 1 TB for 29 zł a month. It needs a company, billing (D8) and a GDPR data-processing agreement with Hetzner first |
+| D13 | **Iskra Pro prices** (P16) | Pro Stick once; Pro monthly or yearly; install session once; Pro Laptop = laptop + margin | Pro Stick ~149 zł (30 days of support included); Pro ~29 zł a month or ~249 zł a year (support, remote help, 100 GB backup, AI Plus once live); install session ~199 zł; Pro Laptop: laptop price + ~400 zł with Pro for 1 year |
 | D10 | **Ghost Move's name and launch:** keep "Ghost Move", or another name; launch video before or with the first public release | | The user's call |
 
 ## 8. What is already done (by Opus, in this review's commit)
@@ -1848,6 +1961,8 @@ behind them; this is only the order.
 |---|---|---|---|
 | 1 | GitHub Sponsors and the pay-what-you-want download | The first public release (after ☑ R) | P8 |
 | 2 | Refurbished laptops with Iskra preinstalled: one model, tested | After that model passes docs/LAPTOP-CHECKLIST.md and is in HARDWARE.md | None yet. The user decides; selling brings warranty and returns duties, so get local legal advice first |
+| 2a | Iskra Pro: Scanner (free), Pro Stick with a guarantee, install sessions, then the Pro subscription | Scanner and Pro Stick after ☑ R; the subscription at about 50 paying users | P16 |
+| 2b | Iskra Cloud Backup: storage plans on Hetzner, end-to-end encrypted | After ☑ R and D12 | TR.7 (the client), then the service |
 | 3 | Iskra AI Plus | About 1,000 active users, and ☑ P | P9 |
 | 4 | Writer, Grid and Stage packaged for other Linux systems (a wider audience for 1 and 3) | After their v1 is stable | None yet |
 | 5 | Support contracts for schools and offices that want a European desktop | When there are reference users | None yet |
