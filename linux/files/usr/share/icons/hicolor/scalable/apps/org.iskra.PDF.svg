@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Iskra app icon, MIT. The family's rules: DESIGN.md, App icons. -->
+  <defs>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e0646a"/><stop offset="1" stop-color="#7e2433"/></linearGradient>
+    <linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".38"/><stop offset=".45" stop-color="#fff" stop-opacity=".07"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/></linearGradient>
+    <linearGradient id="p" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="52"><stop offset="0" stop-color="#fffdf9"/><stop offset="1" stop-color="#e3dcd1"/></linearGradient>
+    <linearGradient id="e" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffa869"/><stop offset="1" stop-color="#ff6a1a"/></linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#t)"/>
+  <g transform="translate(0 1.6)" fill="#000" opacity=".26"><path d="M19 9H36L48 21V51A4 4 0 0 1 44 55H19A4 4 0 0 1 15 51V13A4 4 0 0 1 19 9z"/></g>
+  <g fill="url(#p)"><path d="M19 9H36L48 21V51A4 4 0 0 1 44 55H19A4 4 0 0 1 15 51V13A4 4 0 0 1 19 9z"/></g><path d="M36 9V17A4 4 0 0 0 40 21H48z" fill="#b9a99c"/><path d="M22 41H41M22 47.5H34" stroke="#8d7b72" stroke-width="3" stroke-linecap="round"/>
+  <path transform="translate(30 27.5) scale(1.05)" d="M0-10C.9-3.7 3.7-.9 10 0 3.7.9.9 3.7 0 10-.9 3.7-3.7.9-10 0-3.7-.9-.9-3.7 0-10z" fill="url(#e)"/>
+  <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" fill="none" stroke="url(#r)"/>
+</svg>

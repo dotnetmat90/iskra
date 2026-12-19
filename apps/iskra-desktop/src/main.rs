@@ -101,6 +101,8 @@ impl Window {
 
 #[derive(Debug, Clone)]
 struct AppEntry {
+    /// The .desktop file's name, which is its windows' app id.
+    id: String,
     /// As shown: `Name[pl]` in Polish.
     name: String,
     /// The English name, which tells apps apart and matches windows to them.
@@ -560,10 +562,12 @@ fn apps() -> Vec<AppEntry> {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(s) = std::fs::read_to_string(entry.path()) else { continue };
             let (mut name, mut exec, mut hidden, mut keywords) = (None, None, false, String::new());
+            let mut icon = "";
             let (mut pl_name, mut pl_keywords) = (None, "");
             for line in s.lines() {
                 match line.split_once('=') {
                     Some(("name" | "Name", v)) if name.is_none() => name = Some(v.to_string()),
+                    Some(("Icon", v)) => icon = v,
                     Some(("Keywords", v)) => keywords = v.to_string(),
                     Some(("Name[pl]", v)) if pl_name.is_none() => pl_name = Some(v),
                     Some(("Keywords[pl]", v)) => pl_keywords = v,
@@ -581,7 +585,7 @@ fn apps() -> Vec<AppEntry> {
             }
             if let (Some(name), Some(exec), false) = (name, exec, hidden) {
                 if !out.iter().any(|a| a.en == name) {
-                    let icon = svg::Handle::from_memory(icons::for_app(&name));
+                    let icon = svg::Handle::from_memory(icons::for_app(&name, icon));
                     let kind = icons::kind(&name);
                     let en = name.clone();
                     let name = match pl_name.filter(|_| i18n::polish()) {
@@ -591,7 +595,8 @@ fn apps() -> Vec<AppEntry> {
                         }
                         None => name,
                     };
-                    out.push(AppEntry { name, en, exec, keywords, icon, kind });
+                    let id = entry.path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    out.push(AppEntry { id, name, en, exec, keywords, icon, kind });
                 }
             }
         }
@@ -1073,6 +1078,9 @@ impl App {
     }
 
     fn app_of(&self, w: &Window) -> Option<usize> {
+        if let Some(n) = self.apps.iter().position(|a| a.id.eq_ignore_ascii_case(&w.app)) {
+            return Some(n);
+        }
         match kind_of(w) {
             Kind::Other => {
                 let name = if w.app.is_empty() { &w.title } else { &w.app }.to_lowercase();
@@ -1139,10 +1147,10 @@ impl App {
     /// A tile's icon, name and windows.
     fn describe(&self, tile: &Tile) -> (svg::Handle, String, Vec<&Window>) {
         let windows: Vec<&Window> = tile.windows.iter().map(|i| &self.windows[*i]).collect();
-        let title = windows.first().map_or("", |w| w.title.as_str());
+        let (app, title) = windows.first().map_or(("", ""), |w| (w.app.as_str(), w.title.as_str()));
         match tile.app {
             Some(a) => (self.apps[a].icon.clone(), self.apps[a].name.clone(), windows),
-            None => (svg::Handle::from_memory(icons::for_app(title)), title.to_string(), windows),
+            None => (svg::Handle::from_memory(icons::for_app(title, app)), title.to_string(), windows),
         }
     }
 
@@ -2446,7 +2454,7 @@ mod tests {
         // apps() keeps one app per main kind: Writer must not be one, or it disappears.
         assert_eq!(icons::kind("Iskra Writer"), Kind::Other);
         assert_eq!(icons::kind("COSMIC Text Editor"), Kind::Editor);
-        assert_ne!(icons::for_app("Iskra Writer"), icons::for_app("Vim"), "Writer has its own drawing");
+        assert_ne!(icons::for_app("Iskra Writer", ""), icons::for_app("Vim", ""), "Writer has its own drawing");
     }
 
     #[test]

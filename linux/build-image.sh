@@ -223,7 +223,8 @@ UUID=$ROOT_UUID /.snapshots btrfs subvol=@snapshots,$BTRFS_OPTS 0 0
 UUID=$ESP_UUID /boot vfat rw,fmask=0077,dmask=0077 0 2
 F
 
-# The icon theme the panel reads (icons.rs: /usr/share/icons/Iskra/64/apps).
+# The icons the panel reads (icons.rs) for apps that are not Iskra's. Iskra's own come with
+# linux/files, in hicolor, where every launcher and libcosmic app finds them.
 mkdir -p /usr/share/icons/Iskra/64
 cp -rL /usr/share/icons/Papirus/64x64/apps /usr/share/icons/Iskra/64/
 
