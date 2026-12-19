@@ -584,7 +584,7 @@ impl Ui {
             let c = widget::container(r).padding([0, 14]).height(44).width(Length::Fill).align_y(Alignment::Center);
             steps = steps.push(if i == here { c.class(style::surface(EMBER_SOFT, 12., Some(EMBER))) } else { c });
         }
-        let side = widget::container(steps).padding(24).width(Length::Fixed(280.)).height(Length::Fill);
+        let side = widget::container(steps).padding(24).width(Length::Fixed(240.)).height(Length::Fill);
 
         let (title, sub, body) = self.page_view();
         let mut main = widget::column::with_capacity(6)
@@ -601,7 +601,7 @@ impl Ui {
             .push(side)
             .push(style::hairline(true))
             .push(widget::container(main).padding([32, 40]).width(Length::Fill).height(Length::Fill));
-        let panel = widget::container(panel).max_width(1040).max_height(640).class(style::surface(SURFACE_1, 20., Some(LINE)));
+        let panel = widget::container(panel).max_width(1160).max_height(640).class(style::surface(SURFACE_1, 20., Some(LINE)));
         widget::container(panel).center(Length::Fill).padding(24).class(style::surface(BG, 0., None)).into()
     }
 }
@@ -809,7 +809,7 @@ impl Ui {
         let value = |v: String, why: String| -> Element<'static, Msg> {
             widget::column::with_capacity(2).spacing(2).push(text(v).size(14).class(cosmic::theme::Text::Color(TEXT_1))).push(style::meta(why)).into()
         };
-        let mut left = widget::column::with_capacity(8).spacing(14);
+        let mut left = widget::column::with_capacity(8).spacing(10);
         let Some(d) = &self.detected else {
             left = left.push(style::meta(self.t("Looking at this computer…")));
             return self.quick_columns(left);
@@ -862,7 +862,7 @@ impl Ui {
             left = left.push(item("Local AI", value(ai, self.why(&s.model_why))));
             if !s.apps.is_empty() {
                 let apps = s.apps.iter().map(|(w, i)| format!("{w} → {i}")).collect::<Vec<_>>().join(", ");
-                left = left.push(item("Your apps", value(apps, self.t("What you used on Windows, and what does it here.").into())));
+                left = left.push(item("Your apps", text(apps).size(14).class(cosmic::theme::Text::Color(TEXT_1)).into()));
             }
         }
         self.quick_columns(left)
@@ -870,7 +870,7 @@ impl Ui {
 
     fn quick_columns<'a>(&'a self, left: widget::Column<'a, Msg, cosmic::Theme>) -> Element<'a, Msg> {
         let mut right = widget::column::with_capacity(8)
-            .spacing(12)
+            .spacing(8)
             .push(self.field("Your name", widget::text_input("Anna Kowalska", &self.cfg.full_name).on_input(Msg::FullName)))
             .push(self.field("Password", widget::secure_input("", &self.cfg.password, Some(Msg::Show), !self.show).on_input(Msg::Password)))
             .push(self.field("Password again", widget::secure_input("", &self.password2, Some(Msg::Show), !self.show).on_input(Msg::Password2)));
@@ -1266,7 +1266,6 @@ const PL: &[(&str, &str)] = &[
     ("{}, when you turn AI on", "{}, gdy włączysz AI"),
     ("AI in the cloud, when you turn it on", "AI w chmurze, gdy ją włączysz"),
     ("Your apps", "Twoje programy"),
-    ("What you used on Windows, and what does it here.", "Czego używasz w Windows i co robi to tutaj."),
     ("The system is copied; it finishes when you press Install now.", "System jest skopiowany; reszta po kliknięciu „Zainstaluj teraz”."),
     ("Copying the system in the meantime", "W międzyczasie kopiuję system"),
     ("There is no other system on this disk.", "Na tym dysku nie ma innego systemu."),
