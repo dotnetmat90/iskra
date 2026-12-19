@@ -1,6 +1,7 @@
-//! Icons, as SVG: apps from the Iskra icon theme (Papirus, recipes/iskra-icons), Iskra's own
-//! drawings for the others (MIT), and white symbols: from Lucide (ISC, icons/LICENSE-lucide), and
-//! Iskra's own in its style (wifi, bluetooth, moon, bell-off, sun; MIT).
+//! Icons, as SVG: Iskra's apps from hicolor (DESIGN.md, App icons), other apps from the Iskra icon
+//! theme (Papirus, linux/build-image.sh), Iskra's own drawings for the rest (MIT), and white
+//! symbols: from Lucide (ISC, icons/LICENSE-lucide), and Iskra's own in its style (wifi, bluetooth,
+//! moon, bell-off, sun; MIT).
 
 /// A 48 px app icon: a soft shadow, a rounded tile with light from above, and `art` on it.
 /// `defs` are more gradients for the art.
@@ -71,8 +72,13 @@ pub fn kind(name: &str) -> Kind {
     }
 }
 
-/// The icon for an app, from its name and command.
-pub fn for_app(name: &str) -> Vec<u8> {
+/// The icon for an app: Iskra's own by its .desktop file's `Icon`, else from its name.
+pub fn for_app(name: &str, icon: &str) -> Vec<u8> {
+    if icon.starts_with("org.iskra.") {
+        if let Ok(own) = std::fs::read(format!("/usr/share/icons/hicolor/scalable/apps/{icon}.svg")) {
+            return own;
+        }
+    }
     let themed = match kind(name) {
         Kind::Files => "system-file-manager",
         Kind::Terminal => "utilities-terminal",

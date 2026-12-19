@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Iskra app icon, MIT. The family's rules: DESIGN.md, App icons. -->
+  <defs>
+    <linearGradient id="t" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#95a0b5"/><stop offset="1" stop-color="#3c4556"/></linearGradient>
+    <linearGradient id="r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".38"/><stop offset=".45" stop-color="#fff" stop-opacity=".07"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/></linearGradient>
+    <linearGradient id="p" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="52"><stop offset="0" stop-color="#fffdf9"/><stop offset="1" stop-color="#e3dcd1"/></linearGradient>
+    <linearGradient id="e" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffa869"/><stop offset="1" stop-color="#ff6a1a"/></linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="15" fill="url(#t)"/>
+  <path d="M14.5 18H49.5M14.5 32H49.5M14.5 46H49.5" stroke="#000" stroke-opacity=".34" stroke-width="6" stroke-linecap="round"/><path d="M14.5 18H24M14.5 32H40M14.5 46H29" stroke="#f1ebe2" stroke-opacity=".6" stroke-width="6" stroke-linecap="round"/>
+  <g transform="translate(0 1.6)" fill="#000" opacity=".26"><circle cx="24" cy="18" r="6.8"/><circle cx="28" cy="46" r="6.8"/></g>
+  <g fill="url(#p)"><circle cx="24" cy="18" r="6.8"/><circle cx="28" cy="46" r="6.8"/></g>
+  <g transform="translate(0 1.6)" fill="#000" opacity=".26"><circle cx="42" cy="32" r="10"/></g>
+  <g fill="#1b1f28"><circle cx="42" cy="32" r="10"/></g>
+  <path transform="translate(42 32) scale(1.1)" d="M0-10C.9-3.7 3.7-.9 10 0 3.7.9.9 3.7 0 10-.9 3.7-3.7.9-10 0-3.7-.9-.9-3.7 0-10z" fill="url(#e)"/>
+  <rect x="4.5" y="4.5" width="55" height="55" rx="14.5" fill="none" stroke="url(#r)"/>
+</svg>
