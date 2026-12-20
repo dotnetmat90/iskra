@@ -293,7 +293,9 @@ impl cosmic::Application for Ui {
         &mut self.core
     }
 
-    fn init(core: Core, _: ()) -> (Self, Task<Msg>) {
+    fn init(mut core: Core, _: ()) -> (Self, Task<Msg>) {
+        // Full screen on the live medium (Msg::Opened): no title bar either.
+        core.window.show_headerbar = !live();
         // Polish first when the system already speaks it.
         let system = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).unwrap_or_default();
         let lang = if system.to_lowercase().starts_with("pl") { "pl_PL.UTF-8" } else { "en_US.UTF-8" };
