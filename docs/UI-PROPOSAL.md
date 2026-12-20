@@ -94,7 +94,8 @@ Każde ma zrzut i plik, z którego wynika.
    pamięć i najbardziej zajęty proces. Osobie z Windows mówi to niewiele, a napis
    „cosmic-comp 100%" niepokoi. Plik: `apps/iskra-desktop/src/main.rs` (`top_bar`),
    `config.rs` (`top_bar: true`).
-7. **Aplikacje Iskry są po angielsku w polskim systemie.** Writer, Grid, Stage, Zdjęcia,
+7. **(Błędne, patrz sprostowanie przy zmianie 10: aplikacje mają polskie napisy, a nośnik live
+   po prostu startuje po angielsku.)** ~~Aplikacje Iskry są po angielsku w polskim systemie.~~ Writer, Grid, Stage, Zdjęcia,
    Odtwarzacz, PDF i Ustawienia mają angielskie napisy
    ([Ustawienia](media/ui-review/14-settings.jpg), [Stage](media/ui-review/13-stage.jpg)). Po
    polsku są tylko instalator i powłoka. Dla osoby odchodzącej z Windows to powód, żeby zamknąć
@@ -254,7 +255,7 @@ Rozmiar: mała (do pół dnia), średnia (1–3 dni), duża (tydzień i więcej)
 | 7 | Instalator na cały ekran, bez pasków, z „Wypróbuj bez instalacji" | `apps/iskra-install/src/gui.rs`, `session-start` | średnia |
 | 8 | Przypięte programy w pasku zadań; otwarte z podpisem | `apps/iskra-desktop/src/main.rs` (`tiles`, `panel`) | średnia |
 | 9 | Hub: 660 px, 12 przypiętych, Ustawienia Iskry zamiast COSMIC, menu zasilania przy Hubie | `apps/iskra-desktop/src/main.rs` (`hub`, `PINNED`, `power_menu`, `calendar`) | średnia |
-| 10 | Polskie napisy we wszystkich aplikacjach Iskry | `src/` w Writer, Grid, Stage, Zdjęcia, Odtwarzacz, PDF, Ustawienia, Sterowniki | duża (mechaniczna) |
+| 10 | ~~Polskie napisy we wszystkich aplikacjach Iskry~~ **Sprostowanie 2026-12-20:** aplikacje mają już polskie napisy (`i18n.rs` w każdej) i biorą język z `/etc/locale.conf`. Oglądałem je na nośniku live, który startuje po angielsku, stąd błędny wniosek. Do zrobienia zostają tylko pojedyncze braki, jeśli wyjdą w teście po polsku. | `i18n.rs` w aplikacjach | mała |
 | 11 | Akcent tylko tam, gdzie trzeba: neutralne menu i nagłówki COSMIC, cienka ramka aktywnego okna | `linux/files/etc/skel/.config/cosmic/com.system76.CosmicTheme.Dark*` | mała |
 | 12 | Jeden pasek tytułu z narzędziami w aplikacjach Iskry | `apps/iskra-photos/src/style.rs`, każda aplikacja | średnia; **częściowo wymaga łatki libcosmic** |
 | 13 | Przyciski okna 40 px i czerwone zamykanie | libcosmic | **wymaga łatki libcosmic** (znana luka z `DESIGN.md`) |

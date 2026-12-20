@@ -77,7 +77,13 @@ Rules:
 - **Taskbar:** 56 px, full width at the bottom, `desktop` at 94%.
   - Left to right: the spark button (`ember-soft` with an ember border), labelled window pills
     (app mark plus title; the active one gets `surface-3`, `line-strong` and a 2 px ember line
-    under it), the History button, then the tray (Wi-Fi, volume, clock).
+    under it), the pinned apps that are not open (their app icon alone, 44 px wide; one opens
+    into a labelled pill), the History button, then the tray (Wi-Fi, volume, clock).
+  - There is no second bar: the top bar (title, CPU, memory) is off unless the user turns it on.
+    With it off, the tray shows "CPU n%" only while the CPU stays busy; a click lists the processes.
+- **Wallpaper:** "Żar" (`tools/wallpaper/zar.svg`): `desktop`-dark sky, a planet's edge with an
+  ember glow behind it and one spark. The same picture on the desktop, the login and the lock
+  screen. The glow is the wallpaper's only colour; UI surfaces stay flat.
 - **Chips:** pill-shaped, 13 px text, 8×12 padding. AI chips use the ember tint.
 - **Kbd hints:** 12 px, `line-strong` border, 6 px radius.
 - **Icons:** 1.8 px stroke outline icons, 18–20 px, in `text-2`. Never emoji, never filled
@@ -150,13 +156,16 @@ Do:
 Don't:
 - Use more than one accent, gradients on UI surfaces, neon or glow.
 - Copy Windows, macOS or any brand's assets, logos or fonts.
-- Use bare icon-only taskbar items (window pills are labelled), or text under 12 px.
+- Use bare icon-only taskbar items for open windows (their pills are labelled; only pinned apps
+  that are not open are icons), or text under 12 px.
 - Show AI as a separate chatbot. AI lives in the ask bar, the chips and the side panels.
 - Record private windows or password apps in History.
 
 ## 8. Responsive behaviour
 
 - Designed at a logical 1280×800 (2560×1600 at scale 2). It must work from 1024×640 to 4K.
+- A window starts no larger than 1200×720, so that it fits a 1280×800 screen above the taskbar
+  (`style::settings`). The installer on the live medium is the exception: it is full screen.
 - Below 1100 px wide, the Hub drops to 2 continue cards and the History side column moves
   under the main panel.
 - Scale 1, 1.5 and 2 must all be pixel-crisp: align borders to whole pixels at every scale.
