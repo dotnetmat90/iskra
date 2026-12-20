@@ -263,6 +263,9 @@ Rozmiar: mała (do pół dnia), średnia (1–3 dni), duża (tydzień i więcej)
 | 16 | Najczęstsze ustawienia (Wi‑Fi, ekran, dźwięk) w Ustawieniach Iskry | `apps/iskra-settings` | duża |
 | 17 | Instalator nie pokazuje `zram` jako dysku | `apps/iskra-install/src/lib.rs` | mała |
 | 18 | Terminal nieprzezroczysty | `linux/files/etc/skel/.config/cosmic/com.system76.CosmicTerm/v1/opacity` | mała |
+| 19 | „Tryb dewelopera": wskaźnik CPU i pamięci w zasobniku, panel „Ten komputer" z procesami (kod z górnego paska) | `apps/iskra-desktop/src/main.rs` (`processes`, `panel`), `procs.rs`, `config.rs`, `apps/iskra-settings` | mała |
+| 20 | Panel: otwarte porty na `localhost`, kliknięcie otwiera przeglądarkę | `apps/iskra-desktop/src/procs.rs` | mała |
+| 21 | Panel: kontenery (lista, start, stop, logi, terminal w środku), czytane z polecenia `podman` albo `docker`, jeśli jest zainstalowane | `apps/iskra-desktop/src`, narzędzia w `apps/iskra-agent` | średnia |
 
 Co wymaga łatek, a co nie:
 
@@ -283,7 +286,48 @@ Co wymaga łatek, a co nie:
 
 Po tych pięciu pulpit jest gotowy do zdjęć na stronę. Następne w kolejce: 6, 7 i 8.
 
-## 7. Czego nie proponuję
+## 7. Panel dla deweloperów (dopisane 2026-12-20)
+
+Jeden przełącznik „Tryb dewelopera" w Ustawieniach, domyślnie wyłączony. Po włączeniu w zasobniku
+jest mały wskaźnik procesora i pamięci, a kliknięcie otwiera panel „Ten komputer".
+
+![Panel dewelopera](media/ui-proposal/a-dev.jpg)
+
+- **System:** procesor, pamięć, dysk, temperatura i najcięższe procesy z „Zakończ". To obecny kod
+  górnego paska w nowym miejscu.
+- **Kontenery:** nazwa, obraz, port, zużycie; logi, terminal w środku, stop i start.
+- **Otwarte porty:** co nasłuchuje na `localhost`, z otwarciem w przeglądarce.
+- **Pasek pytań:** „Pokaż logi sklep-api z ostatnich 5 minut" trafia do asystenta.
+
+Podmana ani Dockera nie ma dziś w obrazie. Panel czyta je, jeśli użytkownik sam je zainstaluje;
+sekcja kontenerów jest wtedy widoczna, a bez nich znika. Dołożenie Podmana do obrazu to nowy
+pakiet i osobna decyzja. Widżetów przypinanych do pulpitu nie proponuję: zasłaniają je okna.
+
+## 8. Iskra AI a ChatGPT Skydive (sprawdzone w wątku pobocznym 2026-12-20)
+
+Opis Skydive pochodzi ze stron OpenAI i z prasy; sam go nie uruchamiałem. To tryb aplikacji
+ChatGPT na komputer: mówisz albo piszesz, a model ogląda ekran na żywo i sam klika, pisze i
+przewija, także wtedy, gdy jeszcze mówisz. Ruch myszą go zatrzymuje. Według relacji obraz ekranu
+i dźwięk idą do chmury OpenAI, a tryb wymaga płatnego planu.
+
+| Skydive | Iskra dziś |
+|---|---|
+| Widzi ekran, klika, pisze, przewija, przełącza programy | Jest: `screenshot`, `pointer_click`, `type_text`, `press_keys`, `scroll`, `window_action`, `launch_app` w `apps/iskra-agent/src/main.rs`; pętla w `apps/iskra-desktop/src/ai.rs` |
+| Polecenia pisane | Jest (Hub) |
+| Polecenia głosem | Częściowo: dyktowanie lokalnym Whisperem (`iskra-voice`); rozmowa z asystentem jest w planie (T11.2) |
+| Obraz na żywo, działanie w trakcie mówienia, przerywanie w pół ruchu | Nie ma. Iskra działa krok po kroku, z jednego zrzutu na krok |
+| Ustąpienie, gdy ruszysz myszą; Stop albo dwa razy Esc | Nie znalezione w kodzie; do zrobienia |
+| Wskazywanie i rysowanie po ekranie | Nie ma i nie ma w planie; potrzebna warstwa w powłoce |
+
+Czego Skydive nie ma, a Iskra ma: działanie w całości na komputerze albo u europejskiego
+dostawcy, narzędzia do samych aplikacji (pewniejsze niż klikanie po pikselach), Historię i kopie
+z cofaniem jako narzędzia asystenta.
+
+Najkrótsza droga do „jak Skydive": P11 z planu (T11.1, T11.2), przycisk Stop z ustępowaniem przy
+ruchu myszy i widoczny znacznik „Iskra pracuje". Szybkość Skydive wymaga modelu czasu
+rzeczywistego w chmurze; lokalny model zrobi to samo wolniej, krok po kroku.
+
+## 9. Czego nie proponuję
 
 - Nowych funkcji w Writerze, Gridzie i Stage (są wstrzymane na v1). Punkt 14 to sam układ.
 - Nowych pakietów w C. Foldery użytkownika robię plikami w `skel`, nie przez `xdg-user-dirs`.
