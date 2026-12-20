@@ -96,7 +96,9 @@ pub fn theme() -> Theme {
 /// App settings with the Iskra theme and font. A window starts no larger than what is free on
 /// the smallest screen Iskra is designed for (DESIGN.md §8: 1280×800, less the 56 px taskbar).
 pub fn settings(w: f32, h: f32) -> cosmic::app::Settings {
-    cosmic::app::Settings::default().size(cosmic::iced::Size::new(w.min(START_W), h.min(START_H))).theme(theme()).default_font(FONT)
+    // A largest size is stated so cosmic-comp keeps the starting size: with none it shrinks a new window to 2/3 of the screen.
+    let limits = cosmic::iced::Limits::NONE.min_width(360.).min_height(180.).max_width(16384.).max_height(16384.);
+    cosmic::app::Settings::default().size(cosmic::iced::Size::new(w.min(START_W), h.min(START_H))).size_limits(limits).theme(theme()).default_font(FONT)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -28,7 +28,7 @@ COSMIC Settings, Sterowniki, Iskra Run. O nich niczego tu nie oceniam.
 emulacji:
 
 - Powiadomienie: system przyjął testowe powiadomienie (dostało numer), ale przez 40 sekund nic nie
-  pojawiło się na ekranie.
+  pojawiło się na ekranie. (Sprostowanie: powiadomienia działają, patrz rozdział 9.)
 - Blokada ekranu: po poleceniu blokady (`loginctl lock-sessions`) przez 45 sekund ekran blokady się
   nie pojawił.
 
@@ -343,10 +343,10 @@ Widziane na działającym systemie:
 - menu i nagłówki Plików COSMIC są neutralne, nie pomarańczowe.
 
 Co wyszło w testach:
-- **Powiadomienia nie działają i to jest błąd, nie wolna emulacja.** `cosmic-notifications`
-  przyjmuje powiadomienie (zwraca numer), ale przez 48 s nic nie rysuje; w dzienniku sesji jest
-  „Overlap notify subscription cannot be created for surface. No matching layer surface found".
-  Nie naprawione w tej partii.
+- **Powiadomienia działają; wcześniejszy wniosek „to błąd" był mój i błędny.** Zwykłe
+  powiadomienie znika po 5 s, a zrzut robiłem później. Powiadomienie pilne (nie znika samo)
+  rysuje się u góry ekranu ([zrzut](media/ui-proposal/po/10-powiadomienie.jpg)). Zwykłego nie
+  złapałem na zrzucie: emulacja jest za wolna na 5 sekund. Nic nie trzeba było naprawiać.
 - **Blokada na nośniku live nic nie pokazuje, bo konto live ma puste hasło**: ekran blokady od razu
   się odblokowuje („has blank password; authenticated without it"). Na zainstalowanym systemie działa.
 - **Ekran logowania przed pierwszym logowaniem** pokazuje obraz COSMIC wbudowany w
@@ -354,8 +354,11 @@ Co wyszło w testach:
   da się to obejść: instalator przekazuje nowemu kontu zapis tapety z sesji live. Kod jest i testy
   przechodzą, ale tej ścieżki nie widziałem jeszcze w maszynie (wymaga kolejnej, dwugodzinnej
   instalacji). Napis „Password:" po angielsku zostaje: to tekst `cosmic-greeter`.
-- **Writer otwiera się w rozmiarze około 850×495** zamiast 1180×720 (mieści się, ale wstążka się
-  przewija); Zdjęcia z tym samym ustawieniem dostają 1180×720. Przyczyna nieznana.
+- **Writer otwierał się w rozmiarze 852×496 zamiast 1180×720. Naprawione.** `cosmic-comp`
+  zmniejsza nowe okno do 2/3 wolnego ekranu, gdy program nie poda największego rozmiaru okna.
+  Wspólne ustawienia (`style::settings`) teraz go podają i Writer z nich korzysta
+  ([zrzut](media/ui-proposal/po/9-writer-rozmiar.jpg)). Przy 1180 px ostatnia grupa wstążki
+  („Editing") nadal jest ucięta: to punkt 14.
 - **Pliki COSMIC nadal wchodzą pod pasek zadań**: rozmiar ich okna ustawia sam program.
 - **Pusty ekran przy starcie live:** instalator czytał dyski (`lsblk`) przed pokazaniem okna; teraz
   czyta je po otwarciu okna i jest wznawiany, gdy padnie. Nie umiem potwierdzić, że to była

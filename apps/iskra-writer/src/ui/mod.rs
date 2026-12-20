@@ -46,7 +46,7 @@ const HIGHLIGHTS: [u32; 8] = [0xFFFF00, 0x00FF00, 0x00FFFF, 0xFF00FF, 0x0000FF, 
 const PAPERS: [(&str, f32, f32); 5] = [("A4", 595.3, 841.9), ("A5", 419.5, 595.3), ("A3", 841.9, 1190.6), ("Letter", 612.0, 792.0), ("Legal", 612.0, 1008.0)];
 
 pub fn run(path: Option<PathBuf>) -> cosmic::iced::Result {
-    let settings = cosmic::app::Settings::default().size(Size::new(1180.0, style::START_H)).exit_on_close(false).theme(style::theme());
+    let settings = style::settings(1180.0, style::START_H).exit_on_close(false);
     cosmic::app::run::<App>(settings, path)
 }
 
