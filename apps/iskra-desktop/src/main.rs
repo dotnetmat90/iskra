@@ -40,8 +40,11 @@ const CARD_W: u32 = 300;
 const MENU_W: u32 = 230;
 const ROW_H: u32 = 36;
 const CARD_ROWS: usize = 8;
-/// Pinned to the dock, in this order, if they are installed.
-const PINNED: [Kind; 5] = [Kind::Files, Kind::Web, Kind::Terminal, Kind::Editor, Kind::Settings];
+/// Pinned to the Hub and the taskbar, in this order, if installed (the .desktop files' names).
+const PINNED: [&str; 7] =
+    ["org.iskra.Writer", "com.system76.CosmicFiles", "chromium", "org.iskra.Photos", "org.iskra.Grid", "org.iskra.Player", "org.iskra.Settings"];
+/// With the top bar off, the tray shows the CPU's load once it stays this high (percent).
+const BUSY: u8 = 85;
 /// How long an app may take to open its window before the dock stops waiting for it.
 const STARTING: Duration = Duration::from_secs(45);
 /// The corners of popups and cards.
@@ -1074,6 +1077,13 @@ impl App {
                 tiles.push(Tile { app, windows: Vec::new() });
             }
         }
+        // The pinned apps that are not open: icons after the open ones.
+        for id in PINNED {
+            let app = self.apps.iter().position(|a| a.id.eq_ignore_ascii_case(id));
+            if app.is_some() && !tiles.iter().any(|t| t.app == app) {
+                tiles.push(Tile { app, windows: Vec::new() });
+            }
+        }
         tiles
     }
 
@@ -1236,7 +1246,7 @@ impl App {
                 self.all_apps = false;
                 (left, bottom) = (24, 24);
                 let room = self.screen.1.saturating_sub(self.config.size + self.top_h() + 48);
-                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (680, room.clamp(400, 620)))
+                ("iskra-launcher", Anchor::BOTTOM | Anchor::LEFT, (760, room.clamp(400, 620)))
             }
             // The tray's popups: the bottom right corner, above the clock.
             Popup::Calendar => ("iskra-calendar", Anchor::BOTTOM | Anchor::RIGHT, (320, 330)),
@@ -1253,8 +1263,8 @@ impl App {
                 ("iskra-ai", Anchor::BOTTOM | Anchor::RIGHT, (440, height))
             }
             Popup::Panel => ("iskra-panel-settings", Anchor::BOTTOM | Anchor::RIGHT, (460, 330)),
-            // Under the top bar's numbers.
-            Popup::Processes => ("iskra-processes", Anchor::TOP | Anchor::RIGHT, (400, 110 + PROCS as u32 * (ROW_H + 4))),
+            // Under the top bar's numbers, or above the tray's.
+            Popup::Processes => ("iskra-processes", if self.config.top_bar { Anchor::TOP } else { Anchor::BOTTOM } | Anchor::RIGHT, (400, 110 + PROCS as u32 * (ROW_H + 4))),
             // The start button's other menu (its right click).
             Popup::Power => ("iskra-power", Anchor::BOTTOM | Anchor::LEFT, (190, 16 + 5 * ROW_H)),
             Popup::Menu(n) => {
@@ -1679,6 +1689,11 @@ impl App {
 
         let pills = Row::with_children(self.tiles().iter().enumerate().map(|(n, tile)| {
             let (handle, name, windows) = self.describe(tile);
+            // Pinned and not open: only its icon. (Starting has no window yet either, but a pill.)
+            if windows.is_empty() && !tile.app.is_some_and(|a| self.starting.iter().any(|(e, _)| *e == self.apps[a].exec)) {
+                let press = button(container(icon(&handle, 24.0)).center_x(44).center_y(h)).padding(0).style(pill(false));
+                return container(press.on_press(Message::Tile(n))).center_y(size).into();
+            }
             let active = windows.iter().any(|w| w.active);
             let title = match windows.iter().find(|w| w.active).or(windows.first()) {
                 Some(w) if !w.title.is_empty() => w.title.clone(),
@@ -1712,6 +1727,12 @@ impl App {
         let history = row![icon(&self.icons.history, 18.0), label(tr("History").into(), TEXT_2)].spacing(8).align_y(middle);
         let history = button(container(history).padding([0, 12]).center_y(h)).padding(0).style(pill(false));
         right = right.push(history.on_press(Message::Launch("iskra-history show".into())));
+        // With the top bar off, a CPU that stays busy shows here; the click lists what uses it.
+        let busy = self.cpu_history.len() >= 3 && self.cpu_history.iter().rev().take(3).all(|c| *c >= BUSY);
+        if let Some(st) = self.stats.as_ref().filter(|_| !self.config.top_bar && (busy || open(Popup::Processes))) {
+            let load = button(container(label(format!("CPU {}%", st.cpu), TEXT_2)).padding([0, 12]).center_y(h)).padding(0);
+            right = right.push(load.style(square(open(Popup::Processes))).on_press(Message::Toggle(Popup::Processes)));
+        }
         let mut tray = row![].spacing(12).align_y(middle);
         if let Some(b) = self.battery {
             let low = b.discharging && b.percent <= 10;
@@ -2173,13 +2194,9 @@ impl App {
         .into()
     }
 
-    /// Six apps for the Hub: Iskra Writer, then the main kinds.
+    /// The Hub's pinned apps.
     fn pinned(&self) -> Vec<&AppEntry> {
-        let writer = self.apps.iter().find(|a| a.name.contains("Writer"));
-        let mut list: Vec<&AppEntry> = writer.into_iter().chain(PINNED.iter().filter_map(|k| self.apps.iter().find(|a| a.kind == *k))).collect();
-        list.dedup_by_key(|a| a.exec.clone());
-        list.truncate(6);
-        list
+        PINNED.iter().filter_map(|id| self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id))).collect()
     }
 
     /// Every app, A to Z under their first letters.

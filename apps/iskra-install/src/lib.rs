@@ -116,10 +116,11 @@ pub fn disks() -> R<Vec<Disk>> {
     let live = live_root_uuid();
     let mut disks = vec![];
     for d in v["blockdevices"].as_array().into_iter().flatten() {
-        if d["type"] != "disk" {
+        let path = st(&d["name"]);
+        // zram is the swap in memory, never a place to install to.
+        if d["type"] != "disk" || path.starts_with("/dev/zram") {
             continue;
         }
-        let path = st(&d["name"]);
         let size = num(&d["size"]);
         let mut parts = vec![];
         let mut used = vec![];
@@ -604,6 +605,15 @@ fn run(cfg: &Config, plan: &Plan, rest: &mut dyn FnMut() -> R<Config>, on: &mut 
     add.push(&cfg.user);
     chroot(&root, &add, None)?;
     chroot(&root, &["chpasswd"], Some(&format!("{}:{}\n", cfg.user, cfg.password)))?;
+    // The login screen shows a user's wallpaper from what cosmic-bg noted in their last session (per
+    // screen name), and COSMIC's own picture before the first one. The live session ran on this
+    // PC's screens, so its note goes to the new user: Iskra's wallpaper at the very first login.
+    let note = ".local/state/cosmic/com.system76.CosmicBackground/v1/wallpapers";
+    if let Ok(text) = fs::read_to_string(format!("/home/iskra/{note}")) {
+        let rel = format!("home/{}/{note}", cfg.user);
+        write(&root, &rel, &text)?;
+        chroot(&root, &["chown", "-R", &format!("{0}:{0}", cfg.user), &format!("/home/{}/.local", cfg.user)], None)?;
+    }
     if let Some(toml) = ai_toml(&cfg) {
         let rel = format!("home/{}/.config/iskra", cfg.user);
         write(&root, &format!("{rel}/ai.toml"), toml)?;

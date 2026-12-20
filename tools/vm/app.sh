@@ -24,18 +24,21 @@ fi
 echo "$$ $(date +%F_%T) $*" > $L.holder
 STEP=${1:?build|test|check}; APP=${2:?app name, e.g. iskra-writer}
 R=/home/mattryznar/arch/buildroot; REPO=/home/mattryznar/iskra
+# ISKRA_SRC: a git worktree under the repo to build instead of the main checkout
+# (sudo ISKRA_SRC=/home/mattryznar/iskra/.claude/worktrees/NAME tools/vm/app.sh test APP).
+SRC=${ISKRA_SRC:-$REPO}
 mountpoint -q $R || mount --bind $R $R
 mountpoint -q $R/src/iskra || mount --bind $REPO $R/src/iskra
 # We hold the lock, so nobody else is inside: drop API mounts a killed arch-chroot left behind
 # (else the next one fails with "sys already mounted").
 for m in tmp run dev proc sys; do while mountpoint -q $R/$m; do umount -R $R/$m || break; done; done
-DIR=/src/iskra/apps/$APP
+DIR=/src/iskra${SRC#"$REPO"}/apps/$APP
 if [ "$APP" = iskra-desktop ]; then
     # Its Cargo.toml patches softbuffer from ../source (cloned once, as the image build does).
     D=$R/var/tmp/panel/iskra-desktop
     rm -rf $D/crate $D/iskra-ai; mkdir -p $D/crate $D/iskra-ai  # tar, not rsync: the VM has none
-    tar -C $REPO/apps/iskra-desktop --exclude=target -cf - . | tar -C $D/crate -xf -
-    tar -C $REPO/apps/iskra-ai --exclude=target -cf - . | tar -C $D/iskra-ai -xf -  # ../iskra-ai of its Cargo.toml
+    tar -C $SRC/apps/iskra-desktop --exclude=target -cf - . | tar -C $D/crate -xf -
+    tar -C $SRC/apps/iskra-ai --exclude=target -cf - . | tar -C $D/iskra-ai -xf -  # ../iskra-ai of its Cargo.toml
     DIR=/var/tmp/panel/iskra-desktop/crate
 fi
 case $STEP in build) C="cargo build --release" ;; test) C="cargo test --release" ;; check) C="cargo check --release" ;; *) echo "build|test|check"; exit 2 ;; esac

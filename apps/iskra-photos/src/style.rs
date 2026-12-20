@@ -57,6 +57,9 @@ pub const FS_META: u16 = 12;
 
 pub const FONT: cosmic::font::Font = cosmic::font::Font::with_name("Inter");
 /// Headings (DESIGN.md): Space Grotesk, vendored in linux/files/usr/share/fonts/space-grotesk.
+/// The largest size a window starts at (see `settings`).
+pub const START_W: f32 = 1200.;
+pub const START_H: f32 = 720.;
 pub const HEADING: cosmic::font::Font =
     cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..cosmic::font::Font::with_name("Space Grotesk") };
 pub const BOLD: cosmic::font::Font = cosmic::font::Font { weight: cosmic::iced::font::Weight::Semibold, ..FONT };
@@ -90,9 +93,12 @@ pub fn theme() -> Theme {
     Theme::custom(std::sync::Arc::new(t))
 }
 
-/// App settings with the Iskra theme and font.
+/// App settings with the Iskra theme and font. A window starts no larger than what is free on
+/// the smallest screen Iskra is designed for (DESIGN.md §8: 1280×800, less the 56 px taskbar).
 pub fn settings(w: f32, h: f32) -> cosmic::app::Settings {
-    cosmic::app::Settings::default().size(cosmic::iced::Size::new(w, h)).theme(theme()).default_font(FONT)
+    // A largest size is stated so cosmic-comp keeps the starting size: with none it shrinks a new window to 2/3 of the screen.
+    let limits = cosmic::iced::Limits::NONE.min_width(360.).min_height(180.).max_width(16384.).max_height(16384.);
+    cosmic::app::Settings::default().size(cosmic::iced::Size::new(w.min(START_W), h.min(START_H))).size_limits(limits).theme(theme()).default_font(FONT)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

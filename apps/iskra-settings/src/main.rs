@@ -348,7 +348,13 @@ fn set_theme() -> Result<(), String> {
         b.window_hint = b.accent;
         b.write_entry(&config).map_err(|e| e.to_string())?;
         let theme = if dark { Theme::dark_config() } else { Theme::light_config() }.map_err(|e| e.to_string())?;
-        b.build().write_entry(&theme).map_err(|e| e.to_string())?;
+        let mut built = b.build();
+        // Accent text stays neutral in the dark theme (as style::theme(); skel's theme has the same).
+        if dark {
+            let t = style::TEXT_1;
+            built.accent_text = Some(cosmic::cosmic_theme::palette::Srgba::new(t.r, t.g, t.b, 1.0));
+        }
+        built.write_entry(&theme).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

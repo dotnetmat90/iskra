@@ -1,8 +1,8 @@
 {
     (1): (
         name: "Iskra Dusk",
-        foreground: "#ebe9fb",
-        background: "#1e1c36",
+        foreground: "#ecedef",
+        background: "#101216",
         cursor: "#ffb49b",
         bright_foreground: "#ffffff",
         dim_foreground: "#b5b2d6",

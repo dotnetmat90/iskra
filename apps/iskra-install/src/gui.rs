@@ -82,6 +82,8 @@ enum Msg {
     Progress(u64, String, u32),
     Finished(u64, Result<(), String>),
     Reboot,
+    /// "Try without installing": closes the installer; the Hub opens it again.
+    Try,
     Opened(cosmic::iced::window::Id),
 }
 
@@ -291,7 +293,9 @@ impl cosmic::Application for Ui {
         &mut self.core
     }
 
-    fn init(core: Core, _: ()) -> (Self, Task<Msg>) {
+    fn init(mut core: Core, _: ()) -> (Self, Task<Msg>) {
+        // Full screen on the live medium (Msg::Opened): no title bar either.
+        core.window.show_headerbar = !live();
         // Polish first when the system already speaks it.
         let system = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).unwrap_or_default();
         let lang = if system.to_lowercase().starts_with("pl") { "pl_PL.UTF-8" } else { "en_US.UTF-8" };
@@ -306,7 +310,8 @@ impl cosmic::Application for Ui {
             keytest: String::new(),
             tz_search: String::new(),
             timezones: ii::timezones(),
-            disks: ii::disks().unwrap_or_default(),
+            // Read once the window is up (Msg::Opened): a slow drive must not hold the window back.
+            disks: vec![],
             passphrase2: String::new(),
             password2: String::new(),
             show: false,
@@ -340,7 +345,13 @@ impl cosmic::Application for Ui {
         // Full screen like DESIGN.md's full-screen views: the panel centred on bg. Only once the
         // window exists: asked for in init, it was ignored and cosmic-comp kept it at 2/3 size.
         if let Msg::Opened(id) = msg {
-            return cosmic::iced::window::maximize(id, true);
+            self.disks = ii::disks().unwrap_or_default();
+            // On the live medium the installer is the whole screen, over the taskbar.
+            return if live() {
+                cosmic::iced::window::set_mode(id, cosmic::iced::window::Mode::Fullscreen)
+            } else {
+                cosmic::iced::window::maximize(id, true)
+            };
         }
         let page = self.page;
         let t = self.update_page(msg);
@@ -362,6 +373,7 @@ impl Ui {
         self.error = None;
         match msg {
             Msg::Opened(_) => {}
+            Msg::Try => std::process::exit(0),
             Msg::Language(i) => {
                 self.cfg.language = ii::LANGUAGES[i].0.into();
                 let pl = self.pl();
@@ -616,7 +628,11 @@ impl Ui {
                 .on_press_maybe(msg)
                 .into()
         };
-        let mut r = widget::row::with_capacity(3).spacing(12).push(widget::Space::new().width(Length::Fill));
+        let mut r = widget::row::with_capacity(4).spacing(12);
+        if self.page == Page::Language && live() {
+            r = r.push(b("Try without installing", Kind::Outline, Some(Msg::Try)));
+        }
+        r = r.push(widget::Space::new().width(Length::Fill));
         match self.page {
             Page::Installing => match &self.result {
                 Some(Ok(())) => r = r.push(b("Restart now", Kind::Primary, Some(Msg::Reboot))),
@@ -1083,6 +1099,11 @@ fn as_root(args: &[&str]) -> Result<std::process::Child, String> {
 }
 
 /// What this PC has, as root (so Windows can be looked into), else as the user.
+/// Started from the live medium (its kernel command line says so).
+fn live() -> bool {
+    std::fs::read_to_string("/proc/cmdline").is_ok_and(|c| c.split_whitespace().any(|w| w == "iskra.live"))
+}
+
 fn detect() -> Task<Msg> {
     let (tx, rx) = cosmic::iced::futures::channel::oneshot::channel();
     std::thread::spawn(move || {
@@ -1153,6 +1174,7 @@ const PL: &[(&str, &str)] = &[
     ("AI: off until you turn it on in Settings", "AI: wyłączona, dopóki nie włączysz jej w Ustawieniach"),
     ("When I turn AI on, use European AI only", "Gdy włączę AI, używaj tylko europejskiej AI"),
     ("Quick install", "Szybka instalacja"),
+    ("Try without installing", "Wypróbuj bez instalacji"),
     ("Advanced setup", "Ustawienia zaawansowane"),
     ("Iskra uses sensible settings for this computer. You only give your name and a password.", "Iskra dobierze rozsądne ustawienia dla tego komputera. Podajesz tylko imię i hasło."),
     ("Drivers", "Sterowniki"),
