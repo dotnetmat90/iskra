@@ -81,7 +81,7 @@ Rules:
 - **Chips:** pill-shaped, 13 px text, 8×12 padding. AI chips use the ember tint.
 - **Kbd hints:** 12 px, `line-strong` border, 6 px radius.
 - **Icons:** 1.8 px stroke outline icons, 18–20 px, in `text-2`. Never emoji, never filled
-  multicolour icons in the chrome.
+  multicolour icons in the chrome. (App icons are not chrome: see App icons.)
 - **Window title bars (cosmic-comp theme):** 36 px, `surface-1`, title 13/500.
   - Minimise, maximise and close are on the right, as 40 px-wide flat hit areas.
   - Close hovers to `#C4453A`.
@@ -92,6 +92,27 @@ Rules:
 - **Settings and forms:** label above the field; fields are `surface-3`, 44 px tall, 14 radius;
   sections are `surface-1` cards with an h2.
 - **Lists:** rows of at least 44 px, separated by gaps or hairlines, not boxed cards inside cards.
+
+### App icons
+
+One SVG per app, named after its app id:
+`linux/files/usr/share/icons/hicolor/scalable/apps/org.iskra.Foo.svg`. Start from an existing one.
+
+- **Tile:** a 64×64 canvas with a 56×56 tile, radius 15, 4 px in from every edge. A vertical
+  gradient of one hue, lighter on top, and a 1 px light rim. Each app has its own hue: Writer blue,
+  Grid green, Stage violet, PDF red, Photos ochre, Player plum, Settings slate, Run teal, Drivers
+  olive. Ember is only for Install, which is Iskra itself. (The muted app
+  colours in section 2 stay for app marks inside the UI.)
+- **Symbol:** one solid object in paper white (`#FFFDF9` to `#E3DCD1`), known by its outline alone,
+  with a hard shadow 1.6 px below it. No letters and no thin outlines.
+- **Spark:** exactly one ember spark per icon, and it does the app's job: the sun in Photos, the
+  lit cell in Grid, the record's centre in Player. On Install's ember tile it is paper white. It may light
+  a dark screen around it with a soft radial gradient, never the tile.
+- **Sizes:** one drawing for all sizes. Nothing that matters is thinner than 4 px on the canvas
+  (1 px at 16). Check it at 16, 24, 32, 48, 64 and 128 px on `#14161B` and on a light background.
+- **SVG:** shapes, linear and radial gradients and clip paths only. No text, bitmaps or filters. It
+  must render in resvg, which both the panel and libcosmic use.
+- Never another brand's icon, logo or letter-on-a-page mark.
 
 ## 5. Layout principles
 
