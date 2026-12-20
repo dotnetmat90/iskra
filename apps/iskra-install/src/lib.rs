@@ -116,10 +116,11 @@ pub fn disks() -> R<Vec<Disk>> {
     let live = live_root_uuid();
     let mut disks = vec![];
     for d in v["blockdevices"].as_array().into_iter().flatten() {
-        if d["type"] != "disk" {
+        let path = st(&d["name"]);
+        // zram is the swap in memory, never a place to install to.
+        if d["type"] != "disk" || path.starts_with("/dev/zram") {
             continue;
         }
-        let path = st(&d["name"]);
         let size = num(&d["size"]);
         let mut parts = vec![];
         let mut used = vec![];

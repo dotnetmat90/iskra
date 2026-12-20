@@ -25,8 +25,16 @@ keep cosmic-idle &
 # The polkit agent (cosmic-osd): asks for the password when Settings, Drivers or the assistant
 # change the system through pkexec.
 keep cosmic-osd &
-# The live medium (linux/build-live.sh) opens the installer by itself.
-grep -qw iskra.live /proc/cmdline && iskra-install &
+# The live medium (linux/build-live.sh) opens the installer by itself. If it fails (closing it and
+# "Try without installing" end it with 0), it is started again, a few times.
+live_install() {
+    n=0
+    while up && [ $n -lt 5 ]; do
+        iskra-install && break
+        n=$((n + 1)); echo "session-start: iskra-install failed ($n), starting it again"; sleep 2
+    done
+}
+grep -qw iskra.live /proc/cmdline && live_install &
 sleep 0.5
 while up; do
     iskra-desktop && break
