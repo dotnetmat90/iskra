@@ -328,7 +328,42 @@ Najkrótsza droga do „jak Skydive": P11 z planu (T11.1, T11.2), przycisk Stop 
 ruchu myszy i widoczny znacznik „Iskra pracuje". Szybkość Skydive wymaga modelu czasu
 rzeczywistego w chmurze; lokalny model zrobi to samo wolniej, krok po kroku.
 
-## 9. Czego nie proponuję
+## 9. Co zbudowano (kierunek A, partia 1, 2026-12-20)
+
+Zmiany 1–9, 11, 17 i 18 z listy są w gałęzi `claude/ui-ux-review-c7f7ec`. Obraz live z tej gałęzi
+został zbudowany i uruchomiony w testowej maszynie (QEMU, arm64); zrzuty „przed i po" są w
+`media/ui-proposal/po/`.
+
+Widziane na działającym systemie:
+- start live: tapeta, pasek z przypiętymi programami, potem instalator na pełnym ekranie z
+  „Wypróbuj bez instalacji"; instalator, Hub, Writer, Zdjęcia i Pliki po polsku;
+- instalacja na pusty dysk (po polsku) i start zainstalowanego systemu: polskie foldery domowe
+  (Dokumenty, Obrazy, Pobrane…), nowa tapeta, przypięte programy;
+- ekran blokady na zainstalowanym systemie: działa, z tapetą „Żar" i białym zegarem;
+- menu i nagłówki Plików COSMIC są neutralne, nie pomarańczowe.
+
+Co wyszło w testach:
+- **Powiadomienia nie działają i to jest błąd, nie wolna emulacja.** `cosmic-notifications`
+  przyjmuje powiadomienie (zwraca numer), ale przez 48 s nic nie rysuje; w dzienniku sesji jest
+  „Overlap notify subscription cannot be created for surface. No matching layer surface found".
+  Nie naprawione w tej partii.
+- **Blokada na nośniku live nic nie pokazuje, bo konto live ma puste hasło**: ekran blokady od razu
+  się odblokowuje („has blank password; authenticated without it"). Na zainstalowanym systemie działa.
+- **Ekran logowania przed pierwszym logowaniem** pokazuje obraz COSMIC wbudowany w
+  `cosmic-greeter` (podmiana pliku w `/usr/share/backgrounds/cosmic` nic nie zmienia). Bez łatki
+  da się to obejść: instalator przekazuje nowemu kontu zapis tapety z sesji live. Kod jest i testy
+  przechodzą, ale tej ścieżki nie widziałem jeszcze w maszynie (wymaga kolejnej, dwugodzinnej
+  instalacji). Napis „Password:" po angielsku zostaje: to tekst `cosmic-greeter`.
+- **Writer otwiera się w rozmiarze około 850×495** zamiast 1180×720 (mieści się, ale wstążka się
+  przewija); Zdjęcia z tym samym ustawieniem dostają 1180×720. Przyczyna nieznana.
+- **Pliki COSMIC nadal wchodzą pod pasek zadań**: rozmiar ich okna ustawia sam program.
+- **Pusty ekran przy starcie live:** instalator czytał dyski (`lsblk`) przed pokazaniem okna; teraz
+  czyta je po otwarciu okna i jest wznawiany, gdy padnie. Nie umiem potwierdzić, że to była
+  przyczyna szarego ekranu w UTM: w mojej maszynie okno pojawiało się zawsze, tylko późno.
+- Pasek tytułu instalatora na pełnym ekranie usunąłem po zbudowaniu obrazu: przechodzi testy, nie
+  ma go na zrzutach.
+
+## 10. Czego nie proponuję
 
 - Nowych funkcji w Writerze, Gridzie i Stage (są wstrzymane na v1). Punkt 14 to sam układ.
 - Nowych pakietów w C. Foldery użytkownika robię plikami w `skel`, nie przez `xdg-user-dirs`.
