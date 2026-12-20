@@ -11,7 +11,9 @@ keep() { while up; do "$@"; rc=$?; up && echo "session-start: $1 stopped ($rc), 
 keep iskra-agent daemon &
 keep iskra-history daemon &
 keep cosmic-bg &
-mkdir -p "$HOME/Desktop"
+# The home folders (Documents, Pictures, Music…), named in the system's language; the desktop's too.
+xdg-user-dirs-update
+mkdir -p "$(xdg-user-dir DESKTOP)"
 keep cosmic-files-applet &
 keep cosmic-notifications &
 # Alt+Tab's switcher (system_actions' WindowSwitcher asks this one).

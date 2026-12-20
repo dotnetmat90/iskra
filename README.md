@@ -21,8 +21,8 @@ Iskra's own assets.
 - **Settings:** appearance (accent, dark, light or by time of day, scale), history and privacy,
   drivers, updates and snapshots, and AI (any provider or a model on this computer, European AI
   only, coding agents; docs/AI.md); COSMIC Settings for the rest.
-- **Top bar:** the active window's title, a CPU graph, memory use and the busiest process. Click
-  it for a process list with End buttons.
+- **Top bar** (off by default; the taskbar's settings turn it on): the active window's title, a CPU
+  graph, memory use and the busiest process. Click it for a process list with End buttons.
 - **Login and lock:** cosmic-greeter, in the same theme.
 - **Keys:** Super opens the Hub. Super+arrows snap the window to that side. Super+H starts
   dictation.

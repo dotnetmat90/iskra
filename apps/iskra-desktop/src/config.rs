@@ -24,7 +24,7 @@ impl Default for Config {
             opacity: 94,
             color: COLORS[0],
             blur: true,
-            top_bar: true,
+            top_bar: false,
         }
     }
 }
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_damage() {
-        let c = Config { size: 64, color: 0x3d2350, top_bar: false, ..Config::default() };
+        let c = Config { size: 64, color: 0x3d2350, top_bar: true, ..Config::default() };
         assert_eq!(Config::parse(&c.text()), c);
         let damaged = Config::parse("size=9999\nwide=x\ncolor=zz\n???\nopacity=-4");
         assert_eq!(damaged, Config { size: 88, ..Config::default() });
